@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BaseSession, groupRules } from "../../core/base-session.js";
+import { DraftTracker } from "../../core/draft.js";
 import type { MemberSpec, SessionOptions } from "../../core/types.js";
 import { API_DEFAULTS, type ApiProviderConfig } from "../../shared/api-providers.js";
 import { describeApiError, isAbort, isContextOverflow, isRetryable, isToolRejection, retryAfterMs } from "./errors.js";
@@ -53,10 +54,14 @@ export function apiSystemPrompt(m: MemberSpec, chatOnly: boolean, tools: ToolSpe
 }
 
 export class ApiSession extends BaseSession {
+  /** 这一轮有没有群聊工具：只聊天或运行中降级时没有，最后的回答代发时 @ 照常算 */
+  hasGroupTools = true;
   private history: NeutralMessage[] = [];
   private steers: string[] = [];
   private turnCtrl: AbortController | undefined;
   private aborted = false;
+  /** 第几次请求模型，用来给正在写的群消息编号 */
+  private stepSeq = 0;
   private approvals = new Map<string, (d: "allow" | "deny") => void>();
   private forceCompact = false;
 
@@ -134,9 +139,12 @@ export class ApiSession extends BaseSession {
     const m = this.member;
     const chatOnly = cfg.toolSupport[m.model] === "no";
     let tools = toolSpecs(m.permissionTier, chatOnly);
+    this.hasGroupTools = tools.length > 0;
     const system = apiSystemPrompt(m, chatOnly, tools);
     const maxSteps = Math.max(1, cfg.maxSteps || API_DEFAULTS.maxSteps);
     const usage: StepUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+    let lastContext = 0;
+    const contextWindow = cfg.models.find((x) => x.id === m.model)?.contextWindow;
     const signal = this.turnCtrl!.signal;
     const ctx: ToolCtx = { member: m, host: this.deps.host, signal, approve: (action, detail) => this.approve(action, detail) };
     let stopReason = "end_turn";
@@ -153,7 +161,10 @@ export class ApiSession extends BaseSession {
           break;
         }
         this.flushSteers();
-        const r = await this.request(system, tools, signal, (t) => (tools = t));
+        const r = await this.request(system, tools, signal, (t) => {
+          tools = t;
+          this.hasGroupTools = t.length > 0;
+        });
         if (!r) {
           stopReason = "interrupted";
           break;
@@ -161,6 +172,7 @@ export class ApiSession extends BaseSession {
         usage.inputTokens += r.usage.inputTokens;
         usage.outputTokens += r.usage.outputTokens;
         usage.cachedInputTokens += r.usage.cachedInputTokens;
+        if (r.usage.inputTokens) lastContext = r.usage.inputTokens + r.usage.outputTokens;
         this.history.push({ role: "assistant", text: r.text, toolCalls: r.toolCalls });
         if (r.text) this.emit({ kind: "text", text: r.text, delta: false });
         if (!r.toolCalls.length) {
@@ -201,7 +213,7 @@ export class ApiSession extends BaseSession {
     }
     this.repairHistory();
     this.save();
-    this.emit({ kind: "turn_end", stopReason, usage });
+    this.emit({ kind: "turn_end", stopReason, usage: { ...usage, ...(lastContext ? { contextTokens: lastContext } : {}), ...(contextWindow ? { contextWindow } : {}) } });
     this.emit({ kind: "status", state: "idle" });
   }
 
@@ -220,6 +232,8 @@ export class ApiSession extends BaseSession {
       const messages = this.fitContext(system, tools, cfg);
       let emitted = false;
       let reasoning = "";
+      const drafts = new DraftTracker();
+      const step = ++this.stepSeq;
       try {
         const r = await this.deps.wire().step(
           {
@@ -235,7 +249,17 @@ export class ApiSession extends BaseSession {
               emitted = true;
               this.emit({ kind: "text", text: d, delta: true });
             },
-            onReasoning: (d) => (reasoning += d),
+            onReasoning: (d) => {
+              reasoning += d;
+              this.emit({ kind: "thinking", text: d });
+            },
+            onToolStart: (key, name) => {
+              if (GROUP_TOOL_NAMES.has(name)) drafts.start(key, name);
+            },
+            onToolArgs: (key, chunk) => {
+              const text = drafts.push(key, chunk);
+              if (text !== undefined) this.emit({ kind: "draft", callId: `step${step}-${key}`, text });
+            },
           },
         );
         if (reasoning.trim()) this.emit({ kind: "worklog", text: reasoning.trim() });

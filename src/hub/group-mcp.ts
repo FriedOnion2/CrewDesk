@@ -10,7 +10,7 @@ export interface GroupPost {
   ts: number;
   memberId: string;
   memberName: string;
-  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "conclusion";
+  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "conclusion" | "handoff";
   body: Record<string, unknown>;
 }
 
@@ -43,10 +43,12 @@ export interface GroupBackend {
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
-  readHistory(who: Identity, since: number | undefined, limit: number): Promise<unknown[]>;
+  readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean): Promise<unknown>;
   createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
   /** 主持人给讨论写结论 */
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
+  /** 把手上的工作交接给另一个成员 */
+  handOff(who: Identity, args: { to: string; summary: string; task_codes?: string[] }): Promise<string>;
 }
 
 /** 内存后端：M0 和单测用，行为和最初的版本一致 */
@@ -80,7 +82,7 @@ export class MemoryGroupBackend implements GroupBackend {
     const p = this.record(who, "approval_request", { ...args });
     return new Promise((resolve) => this.approvalResolvers.set(p.seq, resolve));
   }
-  async readHistory(_who: Identity, since: number | undefined, limit: number): Promise<unknown[]> {
+  async readHistory(_who: Identity, since: number | undefined, limit: number): Promise<unknown> {
     const items = since !== undefined ? this.posts.filter((p) => p.seq > since).slice(0, limit) : this.posts.slice(-limit);
     return items.map((p) => ({ seq: p.seq, from: p.memberName, kind: p.kind, ...p.body }));
   }
@@ -89,6 +91,10 @@ export class MemoryGroupBackend implements GroupBackend {
   }
   async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
     return `结论已记下（#${this.record(who, "conclusion", { conclusion }).seq}）`;
+  }
+
+  async handOff(who: Identity, args: { to: string; summary: string; task_codes?: string[] }): Promise<string> {
+    return `已交接给 ${args.to}（#${this.record(who, "handoff", args).seq}）`;
   }
 }
 
@@ -269,9 +275,11 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_history",
-    description: "按序号读取群里的记录（你所在话题）。since 为上次读到的序号，默认读最近 20 条。",
-    shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional() },
-    run: (b, who, { since, limit }: { since?: number; limit?: number }) => b.readHistory(who, since, limit ?? 20).then((items) => JSON.stringify(items)),
+    description:
+      "按序号读取群里的记录（你所在话题）。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
+    shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional() },
+    run: (b, who, { since, limit, includeMeta }: { since?: number; limit?: number; includeMeta?: boolean }) =>
+      b.readHistory(who, since, limit ?? 20, includeMeta ?? false).then((items) => JSON.stringify(items)),
   },
   {
     name: "create_task",
@@ -290,6 +298,13 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       "主持人专用：讨论结束后给讨论写结论（Markdown）：共识、分歧、各方理由、建议写进 SPEC 的决议。只在 Hub 请你写结论时调用；结论由用户决定是否采纳。",
     shape: { conclusion: z.string().min(1) },
     run: (b, who, { conclusion }: { conclusion: string }) => b.concludeDiscussion(who, conclusion),
+  },
+  {
+    name: "hand_off",
+    description:
+      "把你手上的工作交接给群里另一个成员（to 填名字）：你的任务改派给它，你分支上的改动会合进它的分支，它会带着你写的 summary 被叫醒。summary 写清楚做到哪了、还差什么、改过哪些文件、要注意什么。task_codes 不填就是你手上所有没做完的任务。交接后不要再改文件。",
+    shape: { to: z.string().min(1), summary: z.string().min(1), task_codes: z.array(z.string()).optional() },
+    run: (b, who, args: { to: string; summary: string; task_codes?: string[] }) => b.handOff(who, args),
   },
 ];
 

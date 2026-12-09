@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { GroupEvent, MessagePayload, SystemPayload, TaskUpdatePayload, ToolCallPayload, WorklogPayload } from "../../../../shared/types.js";
+import type { DeliveryState, GroupEvent, MessagePayload, StreamView, SystemPayload, TaskUpdatePayload, ToolCallPayload, WorklogPayload } from "../../../../shared/types.js";
 import { cx, fmtFull, fmtHM, prettyCommand, prettyPath, TASK_STATUS_LABEL } from "../../util";
 import { Badge } from "../common";
 import { IAlert, ICheck, IChevronRight, IEdit, IErrorCircle, IFile, IGlobe, IInfo, ISearch, ISpinner, ISubagent, ITerminal, IThought, ITool, IX } from "../icons";
@@ -14,6 +14,7 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
     <>
       {p.text && <Markdown text={p.text} names={ctx.names} />}
       {p.attachments && <AttachmentList items={p.attachments} />}
+      {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
       {(p.fallback || p.steered) && (
         <div className="msg-tags">
           {p.fallback && (
@@ -32,11 +33,81 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   );
 }
 
-/** 正在打字：流式文字 + 光标 */
-export function StreamingBody({ text, ctx }: { text: string; ctx: EvCtx }) {
+const DELIVERY_LABEL: Record<DeliveryState, string> = {
+  queued: "排队中",
+  working: "处理中",
+  replied: "已回复",
+  done: "已处理",
+  failed: "没跑完",
+  suppressed: "没叫醒",
+  cancelled: "已取消",
+};
+const DELIVERY_HINT: Record<DeliveryState, string> = {
+  queued: "已经叫醒，在它的队列里等着",
+  working: "这条消息已经在它这一轮的提示里，正在处理",
+  replied: "处理完了，并在群里回了话",
+  done: "处理完了，但没在群里公开回话（比如只改了文件或只更新了任务）",
+  failed: "那一轮出错或被打断了，看群里的系统提示；可以再 @ 它一次",
+  suppressed: "AI 互相 @ 的跳数用完了，没有叫醒；它下次醒来会看到",
+  cancelled: "你取消了这次唤醒，或急停清掉了排队；它下次醒来仍会在记录里看到这条消息",
+};
+
+/** 送达回执：@ 到的每个成员现在到哪一步 */
+function Receipts({ delivery, ctx }: { delivery: Record<string, DeliveryState>; ctx: EvCtx }) {
+  const rows = Object.entries(delivery)
+    .map(([id, s]) => ({ id, s, name: ctx.members.find((m) => m.id === id)?.name }))
+    .filter((r): r is { id: string; s: DeliveryState; name: string } => !!r.name);
+  if (!rows.length) return null;
+  return (
+    <div className="receipts" aria-label="送达状态">
+      {rows.map((r) => (
+        <span key={r.id} className={cx("receipt", `r-${r.s}`)} title={`${r.name}：${DELIVERY_HINT[r.s]}`}>
+          {r.s === "working" ? <ISpinner size={11} /> : r.s === "replied" || r.s === "done" ? <ICheck size={11} /> : r.s === "failed" ? <IX size={11} /> : <i className="receipt-dot" />}
+          {r.name} {DELIVERY_LABEL[r.s]}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 打字气泡头上的状态：在写群消息 / 在想 / 在输入 */
+export function typingLabel(v: StreamView): string {
+  if (v.mode === "post") return "正在写群消息";
+  if (!v.text && v.thinking) return "正在想";
+  return "正在输入";
+}
+
+/** 只留最后几十个字：思考和过程话只是让你看到它在干什么，完整内容结束后在工作日志里 */
+const lastBit = (s: string, n: number) => (s.length > n ? "…" + s.slice(-n).replace(/^…/, "") : s);
+
+/**
+ * 正在打字。正文是会发进群的内容（正在写的群消息，或者可能被代发的这段回答）；
+ * 过程话和思考是灰色小字，不会发进群，结束后收进工作日志。
+ */
+export function StreamingBody({ view, ctx }: { view: StreamView; ctx: EvCtx }) {
   return (
     <div className="streaming">
-      {text ? <Markdown text={text} names={ctx.names} streaming /> : <span className="typing-dots" aria-label="正在输入"><i /><i /><i /></span>}
+      {view.thinking && (
+        <div className="stream-aside think" title="正在想的内容，想完后记在工作日志里">
+          <IThought size={12} />
+          <span>{lastBit(view.thinking, 160)}</span>
+        </div>
+      )}
+      {view.process && (
+        <div className="stream-aside" title={view.mode === "post" ? "写这条群消息之前说的话，不会发到群里" : "过程话，不会发到群里"}>
+          <span className="stream-aside-label">过程</span>
+          <span>{lastBit(view.process, 160)}</span>
+        </div>
+      )}
+      {view.text ? (
+        <Markdown text={view.text} names={ctx.names} streaming />
+      ) : (
+        <span className="typing-dots" aria-label={typingLabel(view)}>
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
     </div>
   );
 }
@@ -234,6 +305,34 @@ export function ActivityStrip({ events, live }: { events: GroupEvent[]; live: bo
         </span>
       </button>
       {open && <Steps events={events} />}
+    </div>
+  );
+}
+
+/** 挂在发言下面的收尾备注：这一轮发过言后，最后的回答没发到群里，多半是把发过的话复述一遍 */
+export function TailNotes({ events }: { events: GroupEvent[] }) {
+  const [open, setOpen] = useState(false);
+  const texts = events.map((e) => (e.payload as WorklogPayload).text);
+  return (
+    <div className={cx("tail-note", open && "open")}>
+      <button
+        className="tail-note-head"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title="这一轮发过言以后，最后的回答没有发到群里（一般是复述），收在这里备查"
+      >
+        <span>收尾备注（未发到群里）</span>
+        {!open && <span className="tail-note-last">{clip(texts[texts.length - 1]!, 60)}</span>}
+        <span className="act-chev">
+          <IChevronRight size={12} />
+        </span>
+      </button>
+      {open &&
+        texts.map((t, i) => (
+          <div key={events[i]!.id} className="tail-note-text">
+            {t}
+          </div>
+        ))}
     </div>
   );
 }

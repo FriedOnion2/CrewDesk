@@ -32,7 +32,7 @@ import { AgyAcpProcess, resolveAgyExe, type AgyProcessOptions, type SessionRoute
 const EFFORT_ORDER: Effort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const EFFORT_SUFFIX = /^(.*)-(low|medium|high|xhigh|max|ultra)$/;
 const GROUP_SERVER_NAME = "group_chat";
-const GROUP_TOOLS = ["post_message", "share_artifact", "update_task", "request_approval", "read_history", "create_task", "conclude_discussion"];
+const GROUP_TOOLS = ["post_message", "share_artifact", "update_task", "request_approval", "read_history", "create_task", "conclude_discussion", "hand_off"];
 /** readonly 档位下自动拒绝的工具种类 */
 const WRITE_KINDS = new Set<string>(["edit", "delete", "move", "execute"]);
 /**
@@ -52,11 +52,29 @@ export interface AgyAdapterOptions extends AgyProcessOptions {
 }
 
 export class AgyAdapter implements ProviderAdapter {
-  readonly id = "agy";
-  readonly label = "Antigravity CLI";
+  readonly id: string = "agy";
   private shared: AgyAcpProcess | undefined;
 
-  constructor(private readonly opts: AgyAdapterOptions = {}) {}
+  constructor(protected readonly opts: AgyAdapterOptions = {}) {}
+
+  get label(): string {
+    return "Antigravity CLI";
+  }
+
+  /** 通用 ACP 智能体：不套 agy 专有的模型列表和档位后缀 */
+  get generic(): boolean {
+    return false;
+  }
+
+  /** 每次起新进程时用的参数（通用 ACP 智能体的命令可能被改过） */
+  protected processOptions(): AgyProcessOptions {
+    return this.opts;
+  }
+
+  /** 配置改了：之后的会话起新进程；正在用旧进程的会话用完自然释放 */
+  resetProcess(): void {
+    this.shared = undefined;
+  }
 
   async listModels(): Promise<ModelInfo[]> {
     const out = await new Promise<string>((resolve, reject) => {
@@ -75,10 +93,10 @@ export class AgyAdapter implements ProviderAdapter {
   acquireProcess(): AgyAcpProcess {
     let p: AgyAcpProcess;
     if ((this.opts.processMode ?? "shared") === "shared") {
-      if (!this.shared || this.shared.dead) this.shared = new AgyAcpProcess(this.opts);
+      if (!this.shared || this.shared.dead) this.shared = new AgyAcpProcess(this.processOptions());
       p = this.shared;
     } else {
-      p = new AgyAcpProcess(this.opts);
+      p = new AgyAcpProcess(this.processOptions());
     }
     p.refs++;
     return p;
@@ -122,6 +140,8 @@ class AgySession extends BaseSession {
   private replaying = false;
   private cancelTimer: NodeJS.Timeout | undefined;
   private disposed = false;
+  /** usage_update 报的上下文占用 */
+  private context: { used: number; size: number } | undefined;
 
   constructor(
     member: MemberSpec,
@@ -164,7 +184,7 @@ class AgySession extends BaseSession {
             this.replaying = false;
           }
         } else {
-          throw new Error("agy 未声明 session/resume 或 session/load 能力，无法接续会话");
+          throw new Error(`${this.adapter.label} 未声明 session/resume 或 session/load 能力，无法接续会话`);
         }
         this.preamble = undefined; // 续接的会话已经拿到过群规则
         this.emit({ kind: "session", sessionId: resumeId });
@@ -199,7 +219,7 @@ class AgySession extends BaseSession {
     }
     this.proc.agent
       .request("session/prompt", { sessionId, prompt: [{ type: "text", text: body }] })
-      .then((res) => this.finishTurn(res.stopReason, toUsage(res)))
+      .then((res) => this.finishTurn(res.stopReason, withContext(toUsage(res), this.context)))
       .catch((e: unknown) => {
         this.flushThought();
         this.clearCancelTimer();
@@ -262,7 +282,7 @@ class AgySession extends BaseSession {
     const { url, token } = this.member.groupMcp;
     if (!this.caps?.mcpCapabilities?.http) {
       // `agy acp` 不接受 --settings，也不允许改全局 MCP 列表，所以没有退路
-      throw new Error("agy 未声明 HTTP MCP 能力，无法挂载群聊 MCP");
+      throw new Error(`${this.adapter.label} 不支持 HTTP 方式的 MCP，接不上群聊工具（发言、派活、审批都靠它），所以没法当群成员`);
     }
     return [{ type: "http", name: GROUP_SERVER_NAME, url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] }];
   }
@@ -279,6 +299,7 @@ class AgySession extends BaseSession {
   }
 
   private async configure(): Promise<void> {
+    if (this.adapter.generic) return this.configureGeneric();
     const { base } = splitModelId(this.member.model);
     const model = findOption(this.configOptions, "model");
     if (model) {
@@ -301,6 +322,36 @@ class AgySession extends BaseSession {
     const mode = findOption(this.configOptions, "mode");
     const wantMode = TIER_MODE[this.member.permissionTier];
     if (mode && selectValues(mode).includes(wantMode) && mode.currentValue !== wantMode) await this.setOption(mode.id, wantMode);
+  }
+
+  /** 通用 ACP 智能体：模型选「默认」就不动；有 model 选项就按选项设，没有就试 session/set_model */
+  private async configureGeneric(): Promise<void> {
+    const want = this.member.model;
+    if (want && want !== ACP_DEFAULT_MODEL) {
+      const model = findOption(this.configOptions, "model");
+      if (model) {
+        const values = selectValues(model);
+        if (!values.includes(want)) throw new Error(`${this.adapter.label} 不提供模型 ${want}（可选：${values.join(", ")}）`);
+        if (model.currentValue !== want) await this.setOption(model.id, want);
+      } else {
+        try {
+          await this.proc!.agent.request("session/set_model", { sessionId: this.sessionId, modelId: want });
+        } catch (e) {
+          this.emit({ kind: "worklog", text: `[提示] ${this.adapter.label} 没接受切换到模型 ${want}，这一轮用它自己的默认模型：${errMsg(e)}` });
+        }
+      }
+    }
+    const thought = findOption(this.configOptions, "thought_level");
+    if (thought) {
+      const level = nearestEffort(this.member.effort, selectValues(thought));
+      if (level && thought.currentValue !== level) await this.setOption(thought.id, level);
+    }
+    const mode = findOption(this.configOptions, "mode");
+    if (mode) {
+      const values = selectValues(mode);
+      const wantMode = genericMode(this.member.permissionTier, values);
+      if (wantMode && mode.currentValue !== wantMode) await this.setOption(mode.id, wantMode);
+    }
   }
 
   private async setOption(configId: string, value: string): Promise<void> {
@@ -344,7 +395,10 @@ class AgySession extends BaseSession {
         }
         break;
       case "agent_thought_chunk":
-        if (u.content.type === "text") this.thought += u.content.text;
+        if (u.content.type === "text" && u.content.text) {
+          this.thought += u.content.text;
+          this.emit({ kind: "thinking", text: u.content.text });
+        }
         break;
       case "tool_call":
       case "tool_call_update": {
@@ -364,6 +418,9 @@ class AgySession extends BaseSession {
         break;
       case "config_option_update":
         this.configOptions = u.configOptions;
+        break;
+      case "usage_update":
+        this.context = { used: u.used, size: u.size };
         break;
       default:
         // user_message_chunk / available_commands_update / current_mode_update / usage_update / session_info_update 等不外发
@@ -408,7 +465,7 @@ class AgySession extends BaseSession {
     this.emit({ kind: "tool_result", callId: id, ok: status === "completed", summary: summarizeToolOutput(content, rawOutput) });
     // agy 的 Auto 预设 / 自动审查可能不发权限请求就直接写文件，适配器拦不住，只能事后报出来
     if (status === "completed" && this.member.permissionTier === "readonly" && st.kind && ["edit", "delete", "move"].includes(st.kind)) {
-      this.emit({ kind: "worklog", text: `[警告] 只读成员的写操作未经审批就被 agy 执行了：${st.title}` });
+      this.emit({ kind: "worklog", text: `[警告] 只读成员的写操作未经审批就被 ${this.adapter.label} 执行了：${st.title}` });
     }
   }
 
@@ -460,6 +517,20 @@ class AgySession extends BaseSession {
 
 // ---------- 纯函数 ----------
 
+/** 通用 ACP 智能体的「用它自己的默认模型」 */
+export const ACP_DEFAULT_MODEL = "default";
+
+/**
+ * 通用 ACP 智能体的会话模式：各家叫法不一样，只认几个常见的名字。
+ * 只读和命令审批都要「每次都问」的模式，写工作区要「自动接受编辑」的模式；找不到就不动。
+ * 绝不选 bypass / yolo 一类跳过审批的模式。
+ */
+export function genericMode(tier: PermissionTier, values: string[]): string | undefined {
+  const pick = (names: string[]) => values.find((v) => names.includes(v.toLowerCase().replace(/[-_\s]/g, "")));
+  if (tier === "workspace") return pick(["acceptedits", "autoedit", "autoaccept"]) ?? pick(["default", "ask", "normal"]);
+  return pick(["default", "ask", "normal"]);
+}
+
 export function splitModelId(id: string): { base: string; effort?: Effort } {
   const m = EFFORT_SUFFIX.exec(id);
   return m ? { base: m[1]!, effort: m[2] as Effort } : { base: id };
@@ -501,12 +572,12 @@ export function parseModelList(out: string): ModelInfo[] {
   return [...byBase.values()];
 }
 
-function findOption(opts: acp.SessionConfigOption[], category: string): (acp.SessionConfigOption & { type: "select" }) | undefined {
+export function findOption(opts: acp.SessionConfigOption[], category: string): (acp.SessionConfigOption & { type: "select" }) | undefined {
   const o = opts.find((x) => x.category === category || x.id === category);
   return o && o.type === "select" ? (o as acp.SessionConfigOption & { type: "select" }) : undefined;
 }
 
-function selectValues(o: { options: acp.SessionConfigSelectOptions }): string[] {
+export function selectValues(o: { options: acp.SessionConfigSelectOptions }): string[] {
   const out: string[] = [];
   for (const x of o.options as Array<acp.SessionConfigSelectOption | acp.SessionConfigSelectGroup>) {
     if ("group" in x) out.push(...x.options.map((y) => y.value));
@@ -573,6 +644,11 @@ function summarizeToolOutput(content: acp.ToolCallContent[] | null | undefined, 
     parts.push(typeof rawOutput === "string" ? rawOutput : JSON.stringify(rawOutput));
   }
   return clip(parts.join("\n"), 400);
+}
+
+function withContext(u: Usage | undefined, ctx: { used: number; size: number } | undefined): Usage | undefined {
+  if (!ctx) return u;
+  return { ...(u ?? {}), contextTokens: ctx.used, ...(ctx.size ? { contextWindow: ctx.size } : {}) };
 }
 
 function toUsage(res: acp.PromptResponse): Usage | undefined {

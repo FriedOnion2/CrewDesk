@@ -84,7 +84,7 @@ export function buildCleanCodexHome(sourceToml: string): { configToml: string; e
   kept.set("windows", [CLEAN_HOME_WINDOWS_SANDBOX, ...(kept.get("windows") ?? [])]);
 
   const configToml = [
-    "# AI 工作群自动生成：Codex 群成员的干净模式配置。每次启动成员都会重写，别手改。",
+    "# 群匠自动生成：Codex 群成员的干净模式配置。每次启动成员都会重写，别手改。",
     "notify = []",
     ...top,
     "",

@@ -1,6 +1,6 @@
 {
   "name": "ai-workgroup",
-  "version": "0.1.1",
+  "version": "0.1.9",
   "private": true,
   "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
   "type": "module",
@@ -24,6 +24,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "openai": "7.71.0",
+    "qrcode-generator": "2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "4.6.7"
@@ -43,7 +44,7 @@
   "main": "./out/main/index.js",
   "build": {
     "appId": "local.ai-workgroup",
-    "productName": "AI 工作群",
+    "productName": "群匠",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -56,7 +57,7 @@
       "node_modules/@anthropic-ai/claude-agent-sdk-*/**"
     ],
     "win": {
-      "icon": "build/icon.png",
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -76,11 +77,11 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "AI 工作群",
-      "artifactName": "AI-Workgroup-Setup-${version}.${ext}"
+      "shortcutName": "群匠",
+      "artifactName": "CrewDesk-Setup-${version}.${ext}"
     },
     "portable": {
-      "artifactName": "AI-Workgroup-${version}-portable.${ext}"
+      "artifactName": "CrewDesk-${version}-portable.${ext}"
     }
   }
 }

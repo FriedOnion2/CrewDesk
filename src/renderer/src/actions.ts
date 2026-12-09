@@ -123,6 +123,33 @@ export async function loadEarlier(topicId: string): Promise<boolean> {
   }
 }
 
+/**
+ * 跳到群里的某条记录（搜索结果用）：切到它的话题，没加载到就往前翻页，滚过去闪一下。
+ * 返回是否找到了。
+ */
+export async function jumpToEvent(ev: GroupEvent): Promise<boolean> {
+  dispatch({ type: "select_topic", topicId: ev.topicId });
+  for (let i = 0; i < 80; i++) {
+    const s = getState();
+    if (!s.snap || s.snap.group.id !== ev.groupId) return false;
+    if (s.snap.events.some((e) => e.id === ev.id) || !s.hasMore[ev.topicId]) break;
+    if (!(await loadEarlier(ev.topicId))) break;
+  }
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => requestAnimationFrame(() => r(null)));
+    const el = document.querySelector<HTMLElement>(`[data-evs~="${ev.id}"]`);
+    if (!el) continue;
+    el.scrollIntoView({ block: "center" });
+    el.classList.remove("flash");
+    void el.offsetWidth;
+    el.classList.add("flash");
+    setTimeout(() => el.classList.remove("flash"), 2200);
+    return true;
+  }
+  toast(`界面上找不到 #${ev.id}`, "info");
+  return false;
+}
+
 /** 把 Hub 返回的新版事件直接落地（不等推送） */
 export function patchEventLocally(ev: GroupEvent): void {
   dispatch({ type: "hub", u: { type: "event_patch", event: ev } });

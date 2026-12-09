@@ -286,14 +286,44 @@ export function ISpinner({ size = 16 }: { size?: number }) {
 }
 
 /** 应用标志：三位成员围着一张桌子，你在中间 */
+/** 群匠的 @：三段彩色外圈是群里的几位成员，@ 谁谁开工（和 build/icon-small.svg 同一套画法） */
 export function AppMark({ size = 20 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" className="app-mark">
-      <rect x="0.5" y="0.5" width="19" height="19" rx="5" fill="var(--ink)" />
-      <circle cx="10" cy="5.6" r="1.9" fill="var(--v-claude)" />
-      <rect x="3.55" y="11.95" width="3.6" height="3.6" rx=".6" transform="rotate(45 5.35 13.75)" fill="var(--v-codex)" />
-      <path d="M14.65 11.6 16.75 15.3h-4.2z" fill="var(--v-agy)" />
-      <circle cx="10" cy="11.2" r="1.35" fill="var(--accent)" />
+    <svg width={size} height={size} viewBox="0 0 256 256" aria-hidden="true" className="app-mark">
+      <rect x="4" y="4" width="248" height="248" rx="52" fill="#111a2d" />
+      <g fill="none">
+        <path d="M168.37 203.93A86 86 0 0 1 42.05 125" stroke="#FF7A59" strokeWidth="32" />
+        <path d="M42.05 125A86 86 0 0 1 173.57 55.07" stroke="#4ADE80" strokeWidth="32" />
+        <path d="M173.57 55.07A86 86 0 0 1 213.53 136.99" stroke="#60A5FA" strokeWidth="32" />
+        <circle cx="120" cy="128" r="30" stroke="#fff" strokeWidth="30" />
+        <path d="M150 98V140C150 158 169.8 156.3 186 150" stroke="#fff" strokeWidth="30" strokeLinecap="round" />
+      </g>
     </svg>
   );
 }
+
+export const IPause = svg(
+  <>
+    <path d="M5.5 3.5v9M10.5 3.5v9" />
+  </>,
+);
+
+export const IPlay = svg(
+  <>
+    <path d="M5 3.2v9.6L12.5 8z" />
+  </>,
+);
+
+export const IHandoff = svg(
+  <>
+    <path d="M2.5 5.5h9M9 3l2.5 2.5L9 8" />
+    <path d="M13.5 10.5h-9M7 8l-2.5 2.5L7 13" />
+  </>,
+);
+
+export const IPhone = svg(
+  <>
+    <rect x="4.25" y="1.75" width="7.5" height="12.5" rx="1.75" />
+    <path d="M7 12h2" />
+  </>,
+);

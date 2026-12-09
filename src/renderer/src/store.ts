@@ -1,6 +1,6 @@
 // 单一的外部 store：纯函数 reduce + useSyncExternalStore。所有 HubUpdate 都在这里落地。
 import { useSyncExternalStore } from "react";
-import type { Card, Group, GroupEvent, GroupSnapshot, HubUpdate, MemberRuntime, ProviderView, Role } from "../../shared/types.js";
+import type { Card, Group, GroupEvent, GroupSnapshot, HubUpdate, MemberRuntime, ProviderView, Role, StreamView } from "../../shared/types.js";
 import { eventPreview } from "./util";
 
 export interface Toast {
@@ -22,7 +22,7 @@ export interface ConfirmRequest {
 export interface StreamState {
   memberId: string;
   topicId: string;
-  text: string;
+  view: StreamView;
 }
 
 export interface AppState {
@@ -48,6 +48,8 @@ export interface AppState {
   lastAt: Record<string, number>;
   toasts: Toast[];
   confirm: ConfirmRequest | null;
+  /** 手机审批开着（侧栏显示小绿点） */
+  remoteOn: boolean;
 }
 
 export type Action =
@@ -84,6 +86,7 @@ export const initialState: AppState = {
   lastAt: {},
   toasts: [],
   confirm: null,
+  remoteOn: false,
 };
 
 function upsert<T>(list: T[], item: T, same: (a: T) => boolean): T[] {
@@ -163,8 +166,8 @@ function applyHub(s: AppState, u: HubUpdate): AppState {
     case "stream": {
       if (!open) return s;
       const streams = { ...s.streams };
-      if (u.text === null) delete streams[u.memberId];
-      else streams[u.memberId] = { memberId: u.memberId, topicId: u.topicId, text: u.text };
+      if (u.view === null) delete streams[u.memberId];
+      else streams[u.memberId] = { memberId: u.memberId, topicId: u.topicId, view: u.view };
       return { ...s, streams };
     }
     case "runtime": {
@@ -201,6 +204,8 @@ function applyHub(s: AppState, u: HubUpdate): AppState {
       return { ...s, roles: u.roles };
     case "cards":
       return { ...s, cards: u.cards };
+    case "remote":
+      return { ...s, remoteOn: u.status.enabled };
   }
 }
 

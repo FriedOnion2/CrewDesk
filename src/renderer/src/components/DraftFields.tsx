@@ -4,8 +4,9 @@ import type { Card, Effort, MemberDraft, ModelInfo, PermissionTier, ProviderView
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../../shared/types.js";
 import { hub } from "../actions";
 import { dispatch, useApp } from "../store";
-import { ALL_EFFORTS, cx, providerOptionLabel, splitGlobs, providerUsable, suggestedTierFor } from "../util";
+import { ALL_EFFORTS, cx, providerOptionLabel, splitGlobs, providerUsable, suggestedTierFor, setupDisclosure } from "../util";
 import { Badge } from "./common";
+import { IRefresh, ISpinner } from "./icons";
 
 /** 默认名字里的公司名：三家 CLI 用厂商，导入的 API 用你起的名字 */
 const COMPANY: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", agy: "Google" };
@@ -126,6 +127,18 @@ export function DraftFields({
   const roles = useApp((s) => s.roles);
   const cards = useApp((s) => s.cards);
   const [addingModel, setAddingModel] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
+  const refreshModels = async () => {
+    if (!provider) return;
+    setRefreshingModels(true);
+    try {
+      await hub("refreshModels", provider.id);
+    } catch {
+      /* 已弹 toast */
+    } finally {
+      setRefreshingModels(false);
+    }
+  };
   const [manualId, setManualId] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
   const [scopeText, setScopeText] = useState((draft.scopeGlobs ?? []).join("\n"));
@@ -229,7 +242,7 @@ export function DraftFields({
           {provider?.api && <Badge tone="info">{provider.label} · {provider.api.kind === "anthropic" ? "Anthropic" : "OpenAI"} 格式</Badge>}
           {provider?.api && provider.api.toolSupport[draft.model] === "no" && <Badge tone="warn">只聊天</Badge>}
         </span>
-        <div className="row-gap">
+        <div className="row-gap model-row">
           <select value={draft.model} onChange={(e) => changeModel(e.target.value)}>
             {!model && <option value={draft.model}>{draft.model ? `${draft.model}（不在列表里）` : "（没有可用模型）"}</option>}
             {models.map((m) => (
@@ -239,6 +252,16 @@ export function DraftFields({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            className="btn icon"
+            disabled={!provider || refreshingModels}
+            onClick={() => void refreshModels()}
+            title={provider?.discoveryError ? `上次获取失败：${provider.discoveryError}。点一下重新获取` : "重新获取模型列表"}
+            aria-label="刷新模型列表"
+          >
+            {refreshingModels ? <ISpinner size={14} /> : <IRefresh size={14} />}
+          </button>
         </div>
         {addingModel ? (
           <div className="row-gap">
@@ -329,8 +352,11 @@ export function DraftFields({
       <div className="field full">
         <label className="check">
           <input type="checkbox" checked={draft.inheritPersonalSetup ?? true} onChange={(e) => set({ inheritPersonalSetup: e.target.checked })} /> 带上我的插件、MCP 和技能（推荐）
-          {draft.inheritPersonalSetup === false && <span className="hint">精简模式：省 token，但成员用不了你装的插件和 MCP（比如 Codex 的电脑操作）</span>}
         </label>
+        <span className="hint">
+          {setupDisclosure(draft.providerId, draft.inheritPersonalSetup ?? true)}
+          {draft.inheritPersonalSetup === false ? " 省 token，但成员用不了你装的插件和 MCP（比如 Codex 的电脑操作）。" : ""}
+        </span>
       </div>
       )}
       <div className="field full">

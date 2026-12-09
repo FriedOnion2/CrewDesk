@@ -6,17 +6,15 @@ import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
 import { Avatar, Badge, Skeleton, VendorTag } from "./common";
 import { ApprovalCard, ArtifactCard } from "./events/Cards";
 import { DiscussionCard } from "./events/DiscussionCard";
-import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TaskUpdateLine } from "./events/EventItems";
+import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TailNotes, TaskUpdateLine, typingLabel } from "./events/EventItems";
 import { whoOf, type EvCtx } from "./events/shared";
 import { IArrowDown, IStar } from "./icons";
+import { buildUnits, type Unit as BaseUnit } from "./event-units";
 
 /** 同一作者相隔多久以内算同一组 */
 const GROUP_GAP = 5 * 60_000;
 
-type Unit =
-  | { t: "ev"; ev: GroupEvent }
-  | { t: "act"; key: string; memberId: string; events: GroupEvent[] }
-  | { t: "stream"; s: StreamState };
+type Unit = BaseUnit<StreamState>;
 
 type Row =
   | { t: "block"; key: string; author: string; memberId: string | null; human: boolean; units: Unit[]; at: number }
@@ -25,6 +23,12 @@ type Row =
 
 function unitTime(u: Unit): number {
   return u.t === "ev" ? u.ev.createdAt : u.t === "act" ? u.events[0]!.createdAt : Date.now();
+}
+/** 这个单元里有哪些事件（搜索跳转用 [data-evs~=id] 找） */
+function unitIds(u: Unit): string | undefined {
+  if (u.t === "ev") return [u.ev.id, ...(u.notes ?? []).map((n) => n.id)].join(" ");
+  if (u.t === "act") return u.events.map((e) => e.id).join(" ");
+  return undefined;
 }
 function unitKey(u: Unit): string {
   return u.t === "ev" ? `e${u.ev.id}` : u.t === "act" ? u.key : `s-${u.s.memberId}`;
@@ -37,25 +41,7 @@ function unitKey(u: Unit): string {
  * - 系统消息、任务更新、讨论卡、日期分隔单独成行。
  */
 function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
-  const units: Unit[] = [];
-  const openAct = new Map<string, { u: Extract<Unit, { t: "act" }>; rootId: number | null }>();
-  for (const ev of events) {
-    if (ev.kind === "worklog" || ev.kind === "tool_call") {
-      const mid = ev.memberId ?? "hub";
-      const cur = openAct.get(mid);
-      if (cur && cur.rootId === ev.rootId) cur.u.events.push(ev);
-      else {
-        const u: Extract<Unit, { t: "act" }> = { t: "act", key: `a${ev.id}`, memberId: mid, events: [ev] };
-        units.push(u);
-        openAct.set(mid, { u, rootId: ev.rootId });
-      }
-      continue;
-    }
-    if (ev.memberId === null && ev.kind === "message") openAct.clear();
-    else if (ev.memberId !== null) openAct.delete(ev.memberId);
-    units.push({ t: "ev", ev });
-  }
-  for (const s of typing) units.push({ t: "stream", s });
+  const units = buildUnits(events, typing);
 
   const rows: Row[] = [];
   let block: Extract<Row, { t: "block" }> | null = null;
@@ -89,11 +75,18 @@ function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
 
 function UnitBody({ u, ctx, live }: { u: Unit; ctx: EvCtx; live: boolean }) {
   if (u.t === "act") return <ActivityStrip events={u.events} live={live} />;
-  if (u.t === "stream") return <StreamingBody text={u.s.text} ctx={ctx} />;
+  if (u.t === "stream") return <StreamingBody view={u.s.view} ctx={ctx} />;
   const ev = u.ev;
   switch (ev.kind) {
     case "message":
-      return <MessageBody ev={ev} ctx={ctx} />;
+      return u.notes?.length ? (
+        <>
+          <MessageBody ev={ev} ctx={ctx} />
+          <TailNotes events={u.notes} />
+        </>
+      ) : (
+        <MessageBody ev={ev} ctx={ctx} />
+      );
     case "artifact":
       return <ArtifactCard ev={ev} ctx={ctx} />;
     case "approval":
@@ -127,7 +120,7 @@ const Block = memo(function Block({
           <span>你</span>
         </div>
         {row.units.map((u, i) => (
-          <div key={unitKey(u)} className={cx("u me-u", isNew(u) && "enter")}>
+          <div key={unitKey(u)} className={cx("u me-u", isNew(u) && "enter")} data-evs={unitIds(u)}>
             {i > 0 && (
               <time className="hover-time" title={fmtFull(unitTime(u))}>
                 {fmtHM(unitTime(u))}
@@ -147,7 +140,7 @@ const Block = memo(function Block({
   return (
     <div className="blk ai">
       {row.units.map((u, i) => (
-        <div key={unitKey(u)} className={cx("u", i === 0 && "first", isNew(u) && "enter", u.t === "stream" && "is-stream")}>
+        <div key={unitKey(u)} className={cx("u", i === 0 && "first", isNew(u) && "enter", u.t === "stream" && "is-stream")} data-evs={unitIds(u)}>
           <div className="gut">
             {i === 0 ? (
               m ? (
@@ -176,13 +169,13 @@ const Block = memo(function Block({
                 )}
                 {m?.removed && <Badge tone="mute">已离群</Badge>}
                 {u.t === "stream" ? (
-                  <span className="typing-label">正在输入</span>
+                  <span className="typing-label">{typingLabel(u.s.view)}</span>
                 ) : (
                   <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
                 )}
               </div>
             )}
-            {i > 0 && u.t === "stream" && <div className="typing-label solo">正在输入</div>}
+            {i > 0 && u.t === "stream" && <div className="typing-label solo">{typingLabel(u.s.view)}</div>}
             <UnitBody u={u} ctx={ctx} live={live} />
           </div>
         </div>
@@ -196,7 +189,11 @@ function LineRow({ ev, ctx, enter }: { ev: GroupEvent; ctx: EvCtx; enter: boolea
   if (ev.kind === "system") body = <SystemLine ev={ev} />;
   else if (ev.kind === "task_update") body = <TaskUpdateLine ev={ev} ctx={ctx} />;
   else if (ev.kind === "discussion") body = <DiscussionCard ev={ev} ctx={ctx} />;
-  return <div className={cx("line-row", enter && "enter")}>{body}</div>;
+  return (
+    <div className={cx("line-row", enter && "enter")} data-evs={String(ev.id)}>
+      {body}
+    </div>
+  );
 }
 
 export function StreamSkeleton() {
@@ -247,7 +244,7 @@ export function EventStream({ snap, topicId }: { snap: GroupSnapshot; topicId: s
     }),
     [snap.members, providers, roles, snap.tasks, names, snap.discussions, snap.topics, snap.group.id, snap.group.hostMemberId],
   );
-  const typingSig = typing.map((t) => `${t.memberId}:${t.text.length}`).join("|");
+  const typingSig = typing.map((t) => `${t.memberId}:${t.view.mode}:${t.view.text.length}:${t.view.process?.length ?? 0}:${t.view.thinking ? 1 : 0}`).join("|");
 
   // 进来时已经有的事件不做入场动画
   const enterAfter = useRef<number>(events[events.length - 1]?.id ?? 0);

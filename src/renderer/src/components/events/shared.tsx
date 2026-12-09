@@ -1,6 +1,7 @@
 import type { Discussion, Member, ProviderView, Role, Task, TaskStatus, Topic } from "../../../../shared/types.js";
 import { cx, memberColor, providerLabel } from "../../util";
 import { ICheck, IX } from "../icons";
+import type { DLine } from "../../../../shared/diff.js";
 
 /** 渲染事件需要的上下文 */
 export interface EvCtx {
@@ -66,3 +67,35 @@ export function TaskStatusIcon({ status, size = 14 }: { status: TaskStatus; size
     </span>
   );
 }
+
+export function DiffTable({ lines }: { lines: DLine[] }) {
+  return (
+    <div className="dt-wrap">
+      <table className="dt">
+        <tbody>
+          {lines.map((l, i) =>
+            l.t === "hunk" || l.t === "note" ? (
+              <tr key={i} className={`dt-${l.t}`}>
+                <td className="ln" />
+                <td className="ln" />
+                <td className="code" colSpan={1}>
+                  {l.text}
+                </td>
+              </tr>
+            ) : (
+              <tr key={i} className={`dt-${l.t}`}>
+                <td className="ln">{l.o ?? ""}</td>
+                <td className="ln">{l.n ?? ""}</td>
+                <td className="code">
+                  <span className="sign">{l.t === "add" ? "+" : l.t === "del" ? "−" : " "}</span>
+                  {l.text || " "}
+                </td>
+              </tr>
+            ),
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+

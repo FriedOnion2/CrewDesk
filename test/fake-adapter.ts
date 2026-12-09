@@ -13,12 +13,22 @@ export interface FakeCtx {
   say(text: string): void;
   /** 流式片段 */
   stream(text: string): void;
+  /** 正在想的片段（推理过程） */
+  think(text: string): void;
+  /** 正在写群消息：到目前为止的正文 */
+  draft(callId: string, text: string): void;
   /** 调群聊 MCP 工具，返回工具结果文本 */
   tool(name: string, args: Record<string, unknown>): Promise<string>;
   /** 在自己的工作目录里写文件 */
   write(rel: string, content: string): void;
+  /** CLI 自己的工具调用（不是群聊工具），比如 Read、shell */
+  cli(name: string, input: Record<string, unknown>, ok?: boolean): void;
   /** CLI 自己的权限请求，等 Hub 批复 */
   cliApproval(action: string): Promise<"allow" | "deny">;
+  /** 这一轮以出错结束（CLI 报错） */
+  fail(message: string): void;
+  /** 这一轮结束时报的上下文占用 */
+  context(used: number, window?: number): void;
   /** 被打断时变成 true */
   readonly interrupted: boolean;
   /** 这一轮里收到的插话 */
@@ -72,11 +82,19 @@ class FakeSession extends BaseSession {
     this.emit({ kind: "status", state: "running" });
     this.log.prompts.push({ name: this.member.name, prompt });
     const self = this;
+    let ctxUsed = 0;
+    let ctxWindow: number | undefined;
     const ctx: FakeCtx = {
+      context: (used, window) => {
+        ctxUsed = used;
+        ctxWindow = window;
+      },
       spec: this.member,
       prompt,
       say: (text) => this.emit({ kind: "text", text, delta: false }),
       stream: (text) => this.emit({ kind: "text", text, delta: true }),
+      think: (text) => this.emit({ kind: "thinking", text }),
+      draft: (callId, text) => this.emit({ kind: "draft", callId, text }),
       tool: async (name, args) => {
         const r = (await (await this.mcp()).callTool({ name, arguments: args })) as { content: { text: string }[] };
         return r.content.map((c) => c.text).join("");
@@ -85,6 +103,12 @@ class FakeSession extends BaseSession {
         const p = join(this.member.cwd, rel);
         mkdirSync(dirname(p), { recursive: true });
         writeFileSync(p, content);
+      },
+      fail: (message) => this.emit({ kind: "error", message }),
+      cli: (name, input, ok = true) => {
+        const callId = `cli-${++this.seq}`;
+        this.emit({ kind: "tool_call", callId, name, input, viaGroupMcp: false });
+        this.emit({ kind: "tool_result", callId, ok, summary: "ok" });
       },
       cliApproval: (action) =>
         new Promise((resolve) => {
@@ -107,7 +131,7 @@ class FakeSession extends BaseSession {
         this.emit({ kind: "worklog", text: `脚本出错：${e instanceof Error ? e.message : e}` });
       }
       if (!this.turnInFlight) return;
-      this.emit({ kind: "turn_end", stopReason: this.interrupted ? "interrupted" : "end_turn", usage: { inputTokens: 100, outputTokens: 10 } });
+      this.emit({ kind: "turn_end", stopReason: this.interrupted ? "interrupted" : "end_turn", usage: { inputTokens: 100, outputTokens: 10, ...(ctxUsed ? { contextTokens: ctxUsed } : {}), ...(ctxWindow ? { contextWindow: ctxWindow } : {}) } });
       this.emit({ kind: "status", state: "idle" });
     })();
     return done;

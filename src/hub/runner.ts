@@ -2,9 +2,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
-import type { EventPayload, Group, GroupEvent, Member, MemberRuntime, Task, Topic } from "../shared/types.js";
-import { buildDigest, buildWakePrompt } from "./context.js";
+import { changesTitle, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type StreamView, type Task, type Topic } from "../shared/types.js";
+import { approvalSummary } from "./approval-summary.js";
+import { buildWakePrompt, digestWithIds } from "./context.js";
+import { isApiProviderId } from "../shared/api-providers.js";
 import type { MemberState, Store } from "./store.js";
+import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
+import { isReadOnlyToolCall } from "./readonly-tools.js";
 import { diffSnapshots, openReadonlyWorkspace, openWriterWorkspace, snapshotDir, type ReadonlyWorkspace, type WriterWorkspace } from "./workspace.js";
 
 /** 一次唤醒请求 */
@@ -22,15 +26,63 @@ export interface WakeRequest {
   onDone?: () => void;
   /** 安静的一轮（比如问主持人「有没有共识」）：没调用 post_message 时回答只进工作日志，不代发 */
   quiet?: boolean;
+  /**
+   * 为什么叫醒：只有 message（群里有人 @ 它）会被合并和去重；
+   * 任务、讨论、任务完成通知主持人、被打断后重跑都各跑各的。
+   */
+  kind?: "message" | "task" | "host_task" | "discussion" | "resume";
+  /** 合并后的全部触发消息（含 triggerEventId） */
+  triggerIds?: number[];
+  /** 排队编号（Runner 分配，取消用） */
+  seq?: number;
+  /** 开跑前先做的事（交接时把上一位的分支合进来）；返回的话追加到唤醒原因后面。只跑一次 */
+  beforeTurn?: () => Promise<string | undefined>;
 }
+
+/** 一次唤醒的全部触发消息 */
+export function triggersOf(req: WakeRequest): number[] {
+  return req.triggerIds ?? (req.triggerEventId !== null ? [req.triggerEventId] : []);
+}
+
+/** 可以合并 / 去重的普通 @ 唤醒 */
+function isPlainMessageWake(req: WakeRequest): boolean {
+  return req.kind === "message" && req.triggerEventId !== null && !req.onDone && !req.quiet;
+}
+
+/** CLI 报的这些错多半是厂商那边忙：没开始干活时可以安全地重试 */
+const TRANSIENT_ERROR =
+  /overloaded|over capacity|capacity|rate.?limit|too many requests|\b(429|500|502|503|504|529)\b|temporarily unavailable|try again later|stream disconnected|stream (error|closed)|bad_response_status_code|upstream|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|fetch failed|network error|服务繁忙|过载|限流|网络错误/i;
+/** CLI 临时错误最多自动重试几次，每次等多久 */
+/** 上下文占到窗口的多少时提醒；降到多少以下再重新计 */
+const CONTEXT_WARN = 0.85;
+const CONTEXT_REARM = 0.7;
+const fmtK = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`);
+
+export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 
 interface TurnCtx {
   req: WakeRequest;
   posted: boolean;
+  /** 这一轮用 post_message 发过的正文：收尾时最后的回答跟它们重复就不再记（SPEC #4） */
+  postedTexts: string[];
+  /** 提示里实际写进去的事件 id（正常跑完才算它看过） */
+  shown: Set<number>;
+  /** 构造提示时全群最新的事件 id：正常跑完后已读位置推进到这里 */
+  seenUpTo: number;
+  /** sendTurn 正常返回、没被打断也没超时 */
+  ok: boolean;
+  /** 出错了 */
+  failed: boolean;
+  /** 被用户打断、急停或「立即生效」 */
+  interrupted: boolean;
   /** 这一轮里已经完整的回答（按顺序） */
   finals: string[];
   /** 正在流式输出的那一段 */
   live: string;
+  /** 正在写的群消息（post_message 的正文写到哪了）；发出去或者工具返回后清掉 */
+  draft?: { callId: string; text: string };
+  /** 正在想的内容；开始写字、调工具或者想完（记成工作日志）就清掉 */
+  thinking: string;
   toolEvents: Map<string, number>;
   timedOut: boolean;
 }
@@ -48,17 +100,50 @@ export interface RunnerHost {
   appendEvent(e: Omit<GroupEvent, "id" | "createdAt">): GroupEvent;
   patchEvent(id: number, payload: EventPayload): GroupEvent;
   /** 成员发言（包括兜底代发）之后按 @ 唤醒别人 */
-  routeMessage(event: GroupEvent, explicitMentions: string[]): void;
+  routeMessage(event: GroupEvent, explicitMentions: string[], body?: "all" | "filtered" | "none"): void;
   registerCliApproval(eventId: number, runner: MemberRunner, requestId: string): void;
   /** 同一接入方式的并发上限：拿到名额才能开跑，返回释放函数 */
   acquireSlot(providerId: string): Promise<() => void>;
   /** 把写代码成员的改动提交并发一张 diff 卡 */
   createDiffCard(runner: MemberRunner, title: string, note: string | undefined): Promise<GroupEvent | null>;
   emitRuntime(runner: MemberRunner): void;
-  emitStream(groupId: string, topicId: string, memberId: string, text: string | null): void;
+  emitStream(groupId: string, topicId: string, memberId: string, view: StreamView | null): void;
+  /** 成员现在的负责范围（基础范围 + 手上没做完的任务的范围） */
+  effectiveScope(m: Member): string[];
+  /** 更新消息上这位成员的送达状态（只改已经在跟踪它的消息） */
+  markDelivery(eventIds: Iterable<number>, memberId: string, state: "working" | "replied" | "done" | "failed" | "cancelled"): void;
+  /** 模型列表里记的上下文窗口（接入方式这一轮没报时用） */
+  contextWindowOf(providerId: string, model: string): number | undefined;
+  /** 这位成员继承模式下会读的本机配置文件 */
+  personalConfigFiles(m: Member): string[];
 }
 
 const STREAM_THROTTLE_MS = 120;
+/** 打字气泡里最多带多少字的思考内容、过程话（只显示最后几行，多了白白占推送） */
+const THINKING_KEEP = 600;
+const PROCESS_KEEP = 600;
+
+const tail = (s: string, n: number): string => (s.length > n ? "…" + s.slice(-n) : s);
+
+/**
+ * 打字气泡里放什么。只把会真正发进群的内容当正文，其余算过程话（灰色）：
+ * - 正在写群消息（post_message）：正文就是它；之前那段回答是过程话
+ * - 这一轮已经用 post_message 发过言：后面的回答不会再代发，只算过程话
+ * - 还没发过言：最后这段回答可能被代发，是正文；它前面那段已经是过程话
+ */
+export function streamView(t: Pick<TurnCtx, "finals" | "live" | "draft" | "posted" | "thinking">): StreamView {
+  const segs = [...t.finals, t.live].map((s) => s.trim()).filter(Boolean);
+  const last = segs.at(-1);
+  let view: StreamView;
+  if (t.draft) view = { text: t.draft.text, mode: "post", process: last };
+  else if (t.posted) view = { text: "", mode: "reply", process: last };
+  else view = { text: last ?? "", mode: "reply", process: segs.at(-2) };
+  if (view.process) view.process = tail(view.process, PROCESS_KEEP);
+  else delete view.process;
+  const thinking = t.thinking.trim();
+  if (thinking) view.thinking = tail(thinking, THINKING_KEEP);
+  return view;
+}
 
 function isWriter(m: Member): boolean {
   return m.permissionTier !== "readonly";
@@ -89,6 +174,15 @@ export class MemberRunner {
   private turnTimer: NodeJS.Timeout | undefined;
   /** 「立即生效」时把被打断的这一轮重新排到队首 */
   private requeueCurrent = false;
+  /** 已经在正常跑完的一轮里看过的消息：之后排到的、同样由它们触发的唤醒直接跳过 */
+  private delivered = new Set<number>();
+  /** 急停之后的等待重试要作废 */
+  private stopSeq = 0;
+  /** 这一轮开始时的负责范围：出 diff 卡时按它检查越界 */
+  turnScope: string[] | null = null;
+  /** 你暂停了它：排队的留着，不开新的一轮 */
+  paused = false;
+  private seqCounter = 0;
 
   constructor(
     member: Member,
@@ -107,7 +201,14 @@ export class MemberRunner {
       usage: this.state.usage,
       turns: this.state.turns,
       lastError: null,
+      ...(this.state.daily ? { today: this.state.daily } : {}),
+      ...(this.state.context ? { context: { used: this.state.context.used, window: this.state.context.window } } : {}),
     };
+  }
+
+  /** 开软件时先比一次，成员卡上能直接看到「本机配置变了」 */
+  init(): void {
+    this.checkPersonalConfig(undefined, false);
   }
 
   get busy(): boolean {
@@ -121,25 +222,47 @@ export class MemberRunner {
       req.onDone?.();
       return;
     }
-    const dup = req.triggerEventId !== null && this.queue.some((q) => q.triggerEventId === req.triggerEventId);
-    if (dup || (req.triggerEventId !== null && this.turn?.req.triggerEventId === req.triggerEventId)) {
+    const id = req.triggerEventId;
+    const dup = id !== null && (this.queue.some((q) => triggersOf(q).includes(id)) || (this.turn ? triggersOf(this.turn.req).includes(id) : false));
+    if (dup) {
       req.onDone?.();
       return;
     }
+    // 同一话题、同一条消息链里还没开跑的 @：并成一轮，提示里列出全部触发
+    if (isPlainMessageWake(req)) {
+      const same = this.queue.find((q) => isPlainMessageWake(q) && q.topicId === req.topicId && q.rootId === req.rootId);
+      if (same) {
+        same.triggerIds = [...triggersOf(same), id!];
+        same.reason = `${same.reason}\n另外：${req.reason}`;
+        same.hops = Math.max(same.hops, req.hops);
+        this.updateRuntime();
+        return;
+      }
+    }
+    req.seq = ++this.seqCounter;
     this.queue.push(req);
     this.updateRuntime();
-    void this.pump();
+    this.pumping = this.pump();
   }
 
+  /** 正在跑的 pump：关软件时等它收尾（写工作日志、回执），再关数据库 */
+  private pumping: Promise<void> = Promise.resolve();
+
   private async pump(): Promise<void> {
-    if (this.running) return;
+    if (this.running) return this.pumping;
     this.running = true;
     try {
-      while (this.queue.length && !this.disposed && !this.host.group(this.member.groupId).frozen) {
+      while (this.queue.length && !this.paused && !this.disposed && !this.host.group(this.member.groupId).frozen) {
         const req = this.queue.shift()!;
         this.updateRuntime();
+        // 触发它的消息都已经在之前正常跑完的一轮里看过了（比如排队时它正好在跑，提示里已经带上）：不再跑一遍
+        if (isPlainMessageWake(req) && triggersOf(req).every((t) => this.delivered.has(t))) continue;
         try {
           await this.runTurn(req);
+          if (this.resetAfterTurn) {
+            this.resetAfterTurn = false;
+            await this.disposeSession();
+          }
         } finally {
           // 「立即生效」把这一轮重排到了队首：等重跑完再通知
           if (!req.onDone || this.queue[0]?.onDone !== req.onDone) req.onDone?.();
@@ -163,6 +286,7 @@ export class MemberRunner {
     const dropped = this.queue.filter(match);
     if (!dropped.length) return;
     this.queue = this.queue.filter((r) => !match(r));
+    for (const r of dropped) this.host.markDelivery(triggersOf(r), this.member.id, "cancelled");
     for (const r of dropped) r.onDone?.();
     this.updateRuntime();
   }
@@ -183,8 +307,22 @@ export class MemberRunner {
     return this.turn?.req.topicId === topicId;
   }
 
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    this.updateRuntime();
+    if (!paused) this.pumping = this.pump();
+  }
+
   private updateRuntime(): void {
     this.runtime.queued = this.queue.length;
+    this.runtime.paused = this.paused || undefined;
+    this.runtime.queue = this.queue.map((q) => ({
+      seq: q.seq ?? 0,
+      topicId: q.topicId,
+      reason: q.reason.split("\n")[0]!.slice(0, 160),
+      kind: q.kind ?? "other",
+      triggers: triggersOf(q).length,
+    }));
     if (!this.running && this.queue.length) this.runtime.state = "queued";
     else if (!this.running && this.runtime.state === "queued") this.runtime.state = this.session ? "idle" : "stopped";
     this.host.emitRuntime(this);
@@ -192,32 +330,55 @@ export class MemberRunner {
 
   // ---------- 一轮 ----------
 
-  private async runTurn(req: WakeRequest, retried = false): Promise<void> {
+  private async runTurn(req: WakeRequest): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      const retry = await this.runTurnOnce(req, attempt);
+      if (!retry) return;
+      const seq = this.stopSeq;
+      await new Promise((r) => setTimeout(r, retry));
+      if (this.disposed || seq !== this.stopSeq || this.host.group(this.member.groupId).frozen) return;
+    }
+  }
+
+  /** 跑一次；返回要等多少毫秒再重试（0 表示不重试） */
+  private async runTurnOnce(req: WakeRequest, attempt: number): Promise<number> {
     // 同一个账号的额度是共享的：先排队拿名额
     this.runtime.state = "queued";
     this.host.emitRuntime(this);
     const release = await this.host.acquireSlot(this.member.providerId);
     try {
-      if (this.disposed || this.host.group(this.member.groupId).frozen) return;
-      await this.runTurnWithSlot(req, retried);
+      if (this.disposed || this.host.group(this.member.groupId).frozen) return 0;
+      return await this.runTurnWithSlot(req, false, attempt);
     } finally {
       release();
     }
   }
 
-  private async runTurnWithSlot(req: WakeRequest, retried: boolean): Promise<void> {
+  private async runTurnWithSlot(req: WakeRequest, retried: boolean, attempt: number): Promise<number> {
     const m = this.member;
     const group = this.host.group(m.groupId);
     let resumed = false;
     try {
+      this.turnScope = this.host.effectiveScope(m);
       const ws = await this.ensureWorkspace(group);
       this.dirBefore = group.useGit === false && isWriter(m) ? await snapshotDir(group.rootDir).catch(() => null) : null;
       resumed = await this.ensureSession(ws.cwd);
       const session = this.session!;
+      this.checkPersonalConfig(req.topicId, true);
+      if (req.beforeTurn) {
+        const hook = req.beforeTurn;
+        req.beforeTurn = undefined;
+        const extra = await hook().catch((e: unknown) => `（准备工作出错：${e instanceof Error ? e.message : String(e)}）`);
+        if (extra) req.reason = `${req.reason}\n\n${extra}`;
+      }
 
       // 已读位置按话题记：在 A 话题被叫醒，不该让 B 话题里没看过的消息被跳过
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
       const events = this.host.store.listEvents(m.groupId, { topicId: req.topicId, afterId: seen, limit: 300 });
+      const triggers = triggersOf(req)
+        .map((id) => this.host.store.getEvent(id))
+        .filter((e): e is GroupEvent => !!e);
+      const digest = digestWithIds(events, m.id, (id) => this.host.nameOf(id), triggers);
       const latest = this.host.store.latestEventId(m.groupId);
       const tasks = this.host.store
         .listTasks(m.groupId)
@@ -226,17 +387,16 @@ export class MemberRunner {
         member: m,
         roleCard: this.host.roleCard(m),
         spec: readSpec(group.rootDir),
-        digest: buildDigest(events, m.id, (id) => this.host.nameOf(id)),
+        digest: digest.text,
         tasks,
         reason: req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
         workspaceNote: ws.note,
       });
-      this.state.lastSeenEventId = latest;
-      this.state.lastSeenByTopic = { ...(this.state.lastSeenByTopic ?? {}), [req.topicId]: latest };
-      this.saveState();
+      // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, posted: false, finals: [], live: "", toolEvents: new Map(), timedOut: false };
+      this.turn = { req, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false };
+      this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       const limitMs = Math.max(1, group.turnTimeoutMin) * 60_000;
       this.turnTimer = setTimeout(() => {
@@ -246,28 +406,109 @@ export class MemberRunner {
         void session.interrupt().catch(() => undefined);
       }, limitMs);
       await session.sendTurn(prompt);
+      const t = this.turn as TurnCtx | undefined;
+      if (t && !t.interrupted && !t.timedOut && !this.requeueCurrent) t.ok = true;
+      return 0;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       // 关软件、移出成员时会话被收掉：不算出错
-      if (this.disposed) return;
+      if (this.disposed) return 0;
+      const t = this.turn as TurnCtx | undefined;
+      // 这一轮已经发过言、跑过工具或说了话：结果不明，不能悄悄从头重跑（可能重复发言或重复执行命令）
+      const started = !!t && (t.posted || t.toolEvents.size > 0 || t.finals.length > 0 || !!t.live.trim());
       // 续接旧会话失败：丢掉旧会话 id，开新会话重来一次
-      if (resumed && !retried) {
+      if (resumed && !retried && !started) {
         this.clearTurn();
         this.state.cliSessionId = null;
         this.saveState();
         await this.disposeSession();
         this.system(`${m.name} 的旧会话续不上了，已开新会话（${msg}）`, "warn", req.topicId);
-        return this.runTurnWithSlot(req, true);
+        return this.runTurnWithSlot(req, true, attempt);
+      }
+      if (t) t.failed = true;
+      // CLI 报厂商繁忙、还没开始干活：等一会儿自动重试（API 成员在请求层已经重试过，不再套一层）。
+      // 已经动过手、但只读过东西（没发言、没改文件、没出卡片）也能安全重跑（SPEC P2-10）
+      const delay = CLI_RETRY_DELAYS_MS[attempt];
+      if (delay && TRANSIENT_ERROR.test(msg) && !isApiProviderId(m.providerId)) {
+        const readOnly = started && !!t && (await this.turnWasReadOnly(t));
+        if (!started || readOnly) {
+          this.clearTurn();
+          await this.disposeSession();
+          const what = readOnly ? "这一轮只读过东西，没发言也没改文件，" : "";
+          this.system(
+            `${m.name} 那边暂时出错（${msg.slice(0, 120)}），${what}${delay / 1000} 秒后自动重试（第 ${attempt + 1}/${CLI_RETRY_DELAYS_MS.length} 次，急停可取消）`,
+            "warn",
+            req.topicId,
+          );
+          return delay;
+        }
       }
       this.runtime.lastError = msg;
-      this.system(`${m.name} 出错：${msg}`, "error", req.topicId);
+      this.system(
+        `${m.name} 出错：${msg}${started ? "。这一轮已经动过手，没有自动重跑，看一下现状再叫它继续" : ""}`,
+        "error",
+        req.topicId,
+      );
       // 会话可能已经坏了，下次唤醒时重建
       await this.disposeSession();
+      return 0;
     } finally {
       if (this.turnTimer) clearTimeout(this.turnTimer);
       this.turnTimer = undefined;
       await this.finishTurn();
     }
+  }
+
+  /** 这一轮到出错为止是不是只看没改：没发言、没出卡片和审批、没改文件，工具调用全是只读的 */
+  private async turnWasReadOnly(t: TurnCtx): Promise<boolean> {
+    if (t.posted) return false;
+    const m = this.member;
+    const mine = this.host.store.listEvents(m.groupId, { afterId: t.seenUpTo, limit: 2000 }).filter((e) => e.memberId === m.id);
+    if (mine.some((e) => e.kind !== "worklog" && e.kind !== "tool_call")) return false;
+    for (const id of t.toolEvents.values()) {
+      const p = this.host.store.getEvent(id)?.payload as { name?: string; input?: unknown } | undefined;
+      if (!p?.name || !isReadOnlyToolCall(p.name, p.input)) return false;
+    }
+    try {
+      if (this.rw && isWriter(m) && (await this.rw.isDirty())) return false;
+      if (this.dirBefore && isWriter(m)) {
+        const after = await snapshotDir(this.host.group(m.groupId).rootDir);
+        if (!after || diffSnapshots(this.dirBefore, after).length) return false;
+      }
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  /** 继承的本机配置在开会话以后改过：成员卡标出来，开跑时在群里提醒一次 */
+  private checkPersonalConfig(topicId: string | undefined, announce: boolean): void {
+    const m = this.member;
+    const files = m.inheritPersonalSetup ? this.host.personalConfigFiles(m) : [];
+    const prev = this.runtime.configStale;
+    if (!files.length || !this.state.cliSessionId) {
+      this.runtime.configStale = undefined;
+    } else {
+      const now = configStamp(files);
+      if (!this.state.config) {
+        // 旧版没记过：从现在开始算
+        this.state.config = { stamp: now };
+        this.saveState();
+      }
+      const changed = changedConfigFiles(this.state.config.stamp, now);
+      this.runtime.configStale = changed.length ? changed.map(tildePath) : undefined;
+      const sig = changed.map((f) => `${f}:${now[f]}`).join("|");
+      if (changed.length && announce && this.state.config.warnedFor !== sig) {
+        this.state.config.warnedFor = sig;
+        this.saveState();
+        this.system(
+          `${m.name} 带上的本机配置在它开会话以后改过（${this.runtime.configStale!.join("、")}），它续用的会话里可能还是旧的。要生效，在成员卡上点「开新会话」，它会靠群聊记录接上。`,
+          "warn",
+          topicId,
+        );
+      }
+    }
+    if (String(prev) !== String(this.runtime.configStale)) this.host.emitRuntime(this);
   }
 
   private clearTurn(): void {
@@ -285,17 +526,42 @@ export class MemberRunner {
     const m = this.member;
     this.host.emitStream(m.groupId, t.req.topicId, m.id, null);
 
+    if (t.ok) {
+      // 正常跑完：推进已读位置，记下它看过哪些消息
+      this.state.lastSeenEventId = Math.max(this.state.lastSeenEventId, t.seenUpTo);
+      this.state.lastSeenByTopic = { ...(this.state.lastSeenByTopic ?? {}), [t.req.topicId]: t.seenUpTo };
+      this.saveState();
+      for (const id of t.shown) this.delivered.add(id);
+      for (const id of triggersOf(t.req)) this.delivered.add(id);
+      if (this.delivered.size > 5000) this.delivered = new Set([...this.delivered].slice(-2000));
+    }
+    // 出错或被打断时正在流式输出的那段是半截话：只进工作日志，不代发
+    const aborted = t.failed || t.interrupted || t.timedOut;
+    if (aborted && t.live.trim()) {
+      this.appendOwn("worklog", { text: `（没说完）${t.live.trim()}` }, t.req);
+      t.live = "";
+    }
     const finals = [...t.finals, ...(t.live.trim() ? [t.live] : [])].filter((s) => s.trim());
     const last = finals.pop();
     for (const earlier of finals) this.appendOwn("worklog", { text: earlier }, t.req);
+    let replied = t.posted;
     if (last) {
-      if (!t.posted && !t.req.quiet) {
+      if (isSkipReply(last)) {
+        // 成员表示这一轮没什么要说的：什么都不发（SPEC 接口约定 · 醒了但不说话）
+      } else if (!t.posted && !t.req.quiet) {
+        replied = true;
         const ev = this.appendOwn("message", { text: last.trim(), mentions: [], fallback: true }, t.req);
-        this.host.routeMessage(ev, []);
-      } else {
-        this.appendOwn("worklog", { text: last }, t.req);
+        // 有群工具的成员要叫人应该用 post_message；代发的回答里的 @ 多半是在叙述（SPEC #8）。
+        // 没有群工具的（只聊天）只能这样叫人：跳过代码和引用照常算
+        this.host.routeMessage(ev, [], this.session?.hasGroupTools === false ? "filtered" : "none");
+      } else if (!t.postedTexts.some((p) => sameReply(p, last))) {
+        // 这一轮已经发过言（或是安静的一轮）：最后的回答不代发，记成收尾日志，界面并回这一轮的发言下面
+        this.appendOwn("worklog", { text: last, tail: true }, t.req);
       }
+      // 跟已经发到群里的话重复：直接丢掉，不然界面上像又回了一次（SPEC #4）
     }
+    // 送达状态：正常跑完算处理了（在群里回没回话分开记），出错或被打断算失败
+    this.host.markDelivery(t.shown, m.id, t.ok ? (replied ? "replied" : "done") : "failed");
 
     // 写代码的成员这一轮改了东西：提交到它的分支，发 diff 卡
     if (this.rw && isWriter(m) && !this.disposed) {
@@ -327,9 +593,10 @@ export class MemberRunner {
             kind: "artifact",
             payload: {
               type: "changes",
-              title: `${m.name} 改了 ${files.length} 个文件`,
+              title: changesTitle({ files }),
               path: group.rootDir,
               files,
+              attribution: "workspace-window",
               ...(last?.trim() ? { note: last.trim().slice(0, 300) } : {}),
             },
             rootId: t.req.rootId,
@@ -341,9 +608,16 @@ export class MemberRunner {
       }
     }
 
+    this.turnScope = null;
     if (this.requeueCurrent) {
       this.requeueCurrent = false;
-      this.queue.unshift({ ...t.req, triggerEventId: null });
+      this.queue.unshift({
+        ...t.req,
+        kind: "resume",
+        triggerEventId: null,
+        triggerIds: [],
+        reason: `${t.req.reason}\n（你的配置刚改过，上一轮被打断了。${t.posted || t.toolEvents.size ? "上一轮已经发过的话、做过的事不要重复，" : ""}从停下的地方接着做。）`,
+      });
     }
   }
 
@@ -372,8 +646,13 @@ export class MemberRunner {
   }
 
   /** 成员通过群聊 MCP 发过言：这一轮结束时不再代发 */
-  markPosted(): void {
-    if (this.turn) this.turn.posted = true;
+  markPosted(text?: string): void {
+    if (!this.turn) return;
+    this.turn.posted = true;
+    if (text?.trim()) this.turn.postedTexts.push(text);
+    // 正在写的那条已经成了真消息：气泡里不再显示它
+    this.turn.draft = undefined;
+    this.scheduleStream();
   }
 
   // ---------- 工作目录 ----------
@@ -384,7 +663,8 @@ export class MemberRunner {
       // 不建仓库：大家都在项目目录本身里工作
       this.runtime.cwd = group.rootDir;
       this.runtime.branch = null;
-      const scope = m.scopeGlobs.length ? `只改负责范围内的文件：${m.scopeGlobs.join(", ")}。` : "";
+      const own = this.host.effectiveScope(m);
+      const scope = own.length ? `只改负责范围内的文件：${own.join(", ")}。` : "";
       return {
         cwd: group.rootDir,
         note: isWriter(m)
@@ -400,7 +680,8 @@ export class MemberRunner {
       this.rw ??= await openWriterWorkspace(group.rootDir, m.id, branchFor(m));
       this.runtime.cwd = this.rw.cwd;
       this.runtime.branch = this.rw.branch;
-      const scope = m.scopeGlobs.length ? `只改负责范围内的文件：${m.scopeGlobs.join(", ")}。` : "";
+      const own = this.host.effectiveScope(m);
+      const scope = own.length ? `只改负责范围内的文件：${own.join(", ")}。` : "";
       return {
         cwd: this.rw.cwd,
         note: `你在自己的 git worktree 里工作（分支 ${this.rw.branch}），改动不会直接进主分支。${scope}这一轮结束时 Hub 会自动提交你的改动并发 diff 卡等用户合并。`,
@@ -464,6 +745,17 @@ export class MemberRunner {
       return this.ensureSession(cwd);
     }
     this.state.sessionMode = mode;
+    // 新会话：记下这时候本机配置的样子，之后改了才知道要提醒
+    if (!resumeId) {
+      const files = m.inheritPersonalSetup ? this.host.personalConfigFiles(m) : [];
+      this.state.config = files.length ? { stamp: configStamp(files) } : undefined;
+      this.runtime.configStale = undefined;
+    }
+    // 新会话：上一个会话的上下文占用不再算数
+    if (!resumeId && this.state.context) {
+      this.state.context = undefined;
+      this.runtime.context = undefined;
+    }
     this.saveState();
     return resumeId !== undefined;
   }
@@ -489,8 +781,20 @@ export class MemberRunner {
         this.state.cliSessionId = ev.sessionId;
         this.saveState();
         break;
+      case "thinking":
+        if (!t) break;
+        t.thinking = (t.thinking + ev.text).slice(-THINKING_KEEP);
+        this.scheduleStream();
+        break;
+      case "draft":
+        if (!t) break;
+        t.draft = { callId: ev.callId, text: ev.text };
+        t.thinking = "";
+        this.scheduleStream();
+        break;
       case "text":
         if (!t) break;
+        t.thinking = "";
         if (ev.delta) t.live += ev.text;
         else {
           t.finals.push(ev.text);
@@ -500,8 +804,16 @@ export class MemberRunner {
         break;
       case "worklog":
         if (req && ev.text.trim()) this.appendOwn("worklog", { text: ev.text }, req);
+        if (t?.thinking) {
+          t.thinking = "";
+          this.scheduleStream();
+        }
         break;
       case "tool_call": {
+        if (t?.thinking) {
+          t.thinking = "";
+          this.scheduleStream();
+        }
         if (ev.viaGroupMcp || !req || !t) break;
         const e = this.host.appendEvent({
           groupId: this.member.groupId,
@@ -516,6 +828,11 @@ export class MemberRunner {
         break;
       }
       case "tool_result": {
+        // 群聊工具返回了（发出去了或者报错了）：正在写的那条不再显示
+        if (t?.draft) {
+          t.draft = undefined;
+          this.scheduleStream();
+        }
         const id = t?.toolEvents.get(ev.callId);
         if (id === undefined) break;
         const prev = this.host.store.getEvent(id);
@@ -528,7 +845,7 @@ export class MemberRunner {
           topicId: req?.topicId ?? this.host.store.listTopics(this.member.groupId)[0]!.id,
           memberId: this.member.id,
           kind: "approval",
-          payload: { action: ev.action, detail: ev.detail, source: "cli" },
+          payload: { action: ev.action, detail: ev.detail, source: "cli", safeSummary: approvalSummary(ev.action, ev.detail) },
           rootId: req?.rootId ?? null,
           hops: req?.hops ?? 0,
         });
@@ -543,7 +860,18 @@ export class MemberRunner {
           acc.outputTokens = (acc.outputTokens ?? 0) + (u.outputTokens ?? 0);
           acc.cachedInputTokens = (acc.cachedInputTokens ?? 0) + (u.cachedInputTokens ?? 0);
         }
+        if (u?.contextTokens) this.recordContext(u.contextTokens, u.contextWindow);
         this.state.turns += 1;
+        const day = localDay();
+        const d = this.state.daily?.day === day ? this.state.daily : { day, usage: {}, turns: 0 };
+        d.usage = {
+          inputTokens: (d.usage.inputTokens ?? 0) + (u?.inputTokens ?? 0),
+          outputTokens: (d.usage.outputTokens ?? 0) + (u?.outputTokens ?? 0),
+          cachedInputTokens: (d.usage.cachedInputTokens ?? 0) + (u?.cachedInputTokens ?? 0),
+        };
+        d.turns += 1;
+        this.state.daily = d;
+        this.runtime.today = { ...d };
         this.runtime.usage = this.state.usage;
         this.runtime.turns = this.state.turns;
         this.saveState();
@@ -563,8 +891,7 @@ export class MemberRunner {
       this.streamTimer = undefined;
       const t = this.turn;
       if (!t) return;
-      const text = [...t.finals, t.live].filter((s) => s.trim()).join("\n\n");
-      this.host.emitStream(this.member.groupId, t.req.topicId, this.member.id, text);
+      this.host.emitStream(this.member.groupId, t.req.topicId, this.member.id, streamView(t));
     }, STREAM_THROTTLE_MS);
   }
 
@@ -579,17 +906,60 @@ export class MemberRunner {
     this.member = m;
     if (opts.applyNow && this.turn && this.session) {
       this.requeueCurrent = true;
+      this.turn.interrupted = true;
       void this.session.interrupt().catch(() => undefined);
     }
     this.host.emitRuntime(this);
   }
 
-  async interrupt(): Promise<void> {
-    if (this.turn && this.session) await this.session.interrupt();
+  /** 记下上下文占用；第一次过 85% 时在群里提醒一次，降回 70% 以下（压缩过或开了新会话）再重新计 */
+  private recordContext(used: number, reported: number | undefined): void {
+    const m = this.member;
+    const window = reported ?? this.host.contextWindowOf(m.providerId, m.model);
+    const prev = this.state.context;
+    let warned = prev?.warned ?? false;
+    const ratio = window ? used / window : 0;
+    if (ratio < CONTEXT_REARM) warned = false;
+    if (window && ratio >= CONTEXT_WARN && !warned) {
+      warned = true;
+      const selfCompact = ["claude", "codex"].includes(m.providerId) || isApiProviderId(m.providerId);
+      this.system(
+        `${m.name} 的上下文快满了：已用 ${Math.round(ratio * 100)}%（约 ${fmtK(used)} / ${fmtK(window)}）。${selfCompact ? "它会自己压缩旧对话，细节可能丢一些；" : ""}也可以在成员卡菜单里「开新会话」，下次叫醒时它靠群聊记录接上。`,
+        "warn",
+        this.turn?.req.topicId,
+      );
+    }
+    this.state.context = { used, ...(window ? { window } : {}), warned };
+    this.runtime.context = { used, ...(window ? { window } : {}) };
   }
 
-  /** 急停：清空队列并打断正在跑的这一轮 */
+  /** 开新会话：丢掉旧会话 id 和上下文记录；正在跑的这一轮先打断 */
+  async resetSession(): Promise<void> {
+    if (this.turn) await this.interrupt().catch(() => undefined);
+    this.state.cliSessionId = null;
+    this.state.context = undefined;
+    this.runtime.context = undefined;
+    this.state.config = undefined;
+    this.runtime.configStale = undefined;
+    this.saveState();
+    if (!this.running) await this.disposeSession();
+    else this.resetAfterTurn = true;
+    this.host.emitRuntime(this);
+  }
+
+  /** 开新会话时它正在收尾：这一轮结束后再收掉旧会话 */
+  private resetAfterTurn = false;
+
+  async interrupt(): Promise<void> {
+    if (this.turn && this.session) {
+      this.turn.interrupted = true;
+      await this.session.interrupt();
+    }
+  }
+
+  /** 急停：清空队列并打断正在跑的这一轮（等待中的自动重试也作废） */
   async stop(): Promise<void> {
+    this.stopSeq++;
     this.dropQueue(() => true);
     this.requeueCurrent = false;
     this.updateRuntime();
@@ -604,6 +974,8 @@ export class MemberRunner {
     this.disposed = true;
     await this.stop();
     await this.disposeSession();
+    // 这一轮被打断后还要写收尾（工作日志、回执）：等它写完，最多 5 秒
+    await Promise.race([this.pumping.catch(() => undefined), new Promise((r) => setTimeout(r, 5000).unref())]);
     if (this.ro) await this.ro.dispose().catch(() => undefined);
     this.ro = undefined;
     if (this.rw && !opts.keepWriterWorktree) {
@@ -627,4 +999,47 @@ export function readSpec(rootDir: string): string {
   } catch {
     return "";
   }
+}
+
+/** 本机日期 YYYY-MM-DD */
+export function localDay(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** 成员表示「这一轮不发言」的最后回答 */
+export const SKIP_REPLY = "[不发言]";
+export function isSkipReply(s: string): boolean {
+  const core = s.replace(/[\s\p{P}\p{S}]+/gu, "").toLowerCase();
+  return core === "不发言" || core === "本轮不发言" || core === "skip" || core === "pass";
+}
+
+/** 去掉空白、@名字和标点，只留正文 */
+function replyCore(s: string): string {
+  return s
+    .replace(/@[^\s@，。,.!！?？:：;；]+/g, "")
+    .replace(/[\s\p{P}\p{S}]+/gu, "")
+    .toLowerCase();
+}
+
+function editDistance(a: string, b: string): number {
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length]!;
+}
+
+/** 最后的回答跟这一轮发过的话算不算同一句：一方包含另一方，或者改动不超过较短那段的 20% */
+export function sameReply(posted: string, last: string): boolean {
+  const a = replyCore(posted);
+  const b = replyCore(last);
+  if (!a || !b) return !b;
+  if (a.includes(b) || b.includes(a)) return true;
+  const short = Math.min(a.length, b.length);
+  if (Math.abs(a.length - b.length) > short * 0.2) return false;
+  // 很长的两段只比开头，避免平方级的开销
+  const cap = 2000;
+  return editDistance(a.slice(0, cap), b.slice(0, cap)) <= Math.min(short, cap) * 0.2;
 }

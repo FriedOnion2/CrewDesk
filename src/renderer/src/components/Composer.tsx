@@ -5,8 +5,9 @@ import { hub, toast, updateMemberWithConfirm } from "../actions";
 import { dispatch, getState, useApp } from "../store";
 import { cx, fmtBytes, fmtHM, initials, memberColor, roleName } from "../util";
 import { PendingFiles, type PendingFile } from "./Attachments";
+import { INSERT_EVENT } from "./FilesPanel";
 import { Avatar, Kbd, StateDot } from "./common";
-import { IAt, IClip, IDiscuss, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
+import { IAt, IClip, IDiscuss, IMonitor, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
 
 interface MentionState {
   /** @ 所在位置 */
@@ -91,6 +92,20 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     }
     setFiles(next);
     ta.current?.focus();
+  };
+  // 让只读的验收成员看到界面（SPEC #17）：你主动截，先放进待发附件，看过再发
+  const captureWindow = async () => {
+    try {
+      const up = await hub("captureWindow");
+      addFiles([new File([up.data as Uint8Array<ArrayBuffer>], up.name, { type: up.mime ?? "image/png" })]);
+      const blind = snap.members.filter((m) => !m.removed && m.providerId.startsWith("api-"));
+      toast(
+        `已截取当前窗口，放进了待发附件。发之前看一眼有没有不想给成员看的内容。${blind.length ? `API 成员（${blind.map((m) => m.name).join("、")}）只能拿到图片路径，看不到画面。` : ""}`,
+        "info",
+      );
+    } catch {
+      /* 已弹 toast */
+    }
   };
   const removeFile = (id: number) =>
     setFiles((fs) => {
@@ -198,6 +213,22 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       ta.current?.focus();
       ta.current?.setSelectionRange(pos, pos);
     });
+
+  // 文件区点「引用到输入框」：插到光标处
+  useEffect(() => {
+    const onInsert = (e: Event) => {
+      const piece = String((e as CustomEvent<string>).detail ?? "");
+      const el = ta.current;
+      const start = el ? el.selectionStart : text.length;
+      const end = el ? el.selectionEnd : text.length;
+      const before = text.slice(0, start);
+      const glue = before && !/s$/.test(before) ? " " : "";
+      setText(before + glue + piece + text.slice(end));
+      setCaret(start + glue.length + piece.length);
+    };
+    window.addEventListener(INSERT_EVENT, onInsert);
+    return () => window.removeEventListener(INSERT_EVENT, onInsert);
+  });
 
   const refreshPop = (value: string, caret: number) => {
     setSel(0);
@@ -447,6 +478,15 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             aria-label="添加附件"
           >
             <IClip />
+          </button>
+          <button
+            className="icon-btn sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void captureWindow()}
+            title="截取这个窗口，作为图片附件（只截应用窗口，不截桌面；发之前可以先看一眼再移除）"
+            aria-label="截取群窗口"
+          >
+            <IMonitor />
           </button>
           <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret("@")} title="提及成员" aria-label="提及成员">
             <IAt />

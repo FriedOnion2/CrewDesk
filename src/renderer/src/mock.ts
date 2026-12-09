@@ -1,3 +1,4 @@
+import type { AcpTestResult } from "../../shared/acp-agents.js";
 // 内存里的假 Hub：在普通浏览器里预览界面用。实现 HubApi 的全部方法，并模拟实时推送（打字、工作日志、回复）。
 import {
   API_DEFAULTS,
@@ -15,6 +16,12 @@ import {
 } from "../../shared/api-providers.js";
 import type {
   ThemeMode,
+  RemoteStatus,
+  HandOffInput,
+  InboxItem,
+  DirEntry,
+  FilePreview,
+  GroupFileItem,
   Attachment,
   AttachmentUpload,
   AiwgBridge,
@@ -46,6 +53,10 @@ import type {
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../shared/types.js";
 import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf } from "../../shared/roles.js";
 import { EARLIER_PAGE, SNAPSHOT_LIMIT } from "./store";
+import { matchesTerms, searchIdOf, searchTerms } from "../../shared/search.js";
+/** 本机今天的日期 */
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
 
 const clone = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
 const sleep = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
@@ -290,10 +301,10 @@ class MockHub implements HubApi {
     ].join("\n");
     for (let i = 2; i <= full.length; i += 1) {
       if (!alive()) break;
-      this.emit({ type: "stream", groupId: astra.groupId, topicId: "t-main", memberId: astra.id, text: full.slice(0, i) });
+      this.emit({ type: "stream", groupId: astra.groupId, topicId: "t-main", memberId: astra.id, view: { text: full.slice(0, i), mode: "reply" } });
       await sleep(260);
     }
-    this.emit({ type: "stream", groupId: astra.groupId, topicId: "t-main", memberId: astra.id, text: null });
+    this.emit({ type: "stream", groupId: astra.groupId, topicId: "t-main", memberId: astra.id, view: null });
     if (!alive()) return;
     Object.assign(call.payload, { ok: true, summary: "16/16 通过" });
     this.patchEvent(call);
@@ -450,7 +461,7 @@ class MockHub implements HubApi {
       main.id,
       null,
       "message",
-      { text: "@Neon 先通读仓库，把模块地图写进 SPEC。@Astra 等地图出来后做登录页。@Opus 负责评审。", mentions: ["Neon", "Astra", "Opus"] },
+      { text: "@Neon 先通读仓库，把模块地图写进 SPEC。@Astra 等地图出来后做登录页。@Opus 负责评审。", mentions: ["Neon", "Astra", "Opus"], delivery: { [neon.id]: "replied", [astra.id]: "working", [opus.id]: "queued" } },
       { createdAt: tick(), silent: true },
     );
     const r = { rootId: root.id, silent: true as const };
@@ -477,6 +488,8 @@ class MockHub implements HubApi {
     this.tasks.push(t1, t2, t3, t4);
 
     this.addEvent(g.id, main.id, opus.id, "task_update", { taskId: t3.id, status: "doing", note: "派给 Astra" }, { ...r, hops: 1, createdAt: tick() });
+    // Neon 这一轮收得晚：最后的回答只是把发过的话复述一遍，挂在她那条发言下面（SPEC P1-4b）
+    this.addEvent(g.id, main.id, neon.id, "worklog", { text: "已在群里发了模块地图并 @Astra，SPEC.md 也更新了。", tail: true }, { ...r, hops: 1, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "worklog", { text: "按 T-3 改 Login.tsx，跑测试" }, { ...r, hops: 2, createdAt: tick(3) });
     this.addEvent(g.id, main.id, astra.id, "tool_call", { name: "shell", input: { cmd: "npm test" }, callId: "c4", ok: true, summary: "14/14 通过" }, { ...r, hops: 2, createdAt: tick() });
     this.addEvent(
@@ -544,7 +557,7 @@ class MockHub implements HubApi {
     this.addEvent(g.id, main.id, null, "system", { text: "Neon 的 worktree 有误写文件，已清理：src/tmp.txt", level: "error" }, { createdAt: tick(), silent: true });
 
     // UI 话题
-    this.addEvent(g.id, ui.id, null, "message", { text: "@Neon 看一下登录页的截图，挑挑视觉问题。", mentions: ["Neon"] }, { createdAt: tick(), silent: true });
+    this.addEvent(g.id, ui.id, null, "message", { text: "@Neon 看一下登录页的截图，挑挑视觉问题。", mentions: ["Neon"], delivery: { [neon.id]: "replied" } }, { createdAt: tick(), silent: true });
     this.addEvent(g.id, ui.id, neon.id, "message", { text: "三处问题：按钮对比度不够、错误提示没有图标、移动端输入框太矮。@Astra 第一处最急。", mentions: ["Astra"] }, { createdAt: tick(), silent: true, hops: 1 });
 
     // 一场已经结束、有结论但还没采纳的讨论
@@ -579,9 +592,9 @@ class MockHub implements HubApi {
     d1.cardEventId = this.addEvent(g.id, main.id, null, "discussion", this.discPayload(d1), { createdAt: t, silent: true }).id;
 
     this.specs.set(g.id, SPEC);
-    Object.assign(this.runtimes.get(opus.id)!, { usage: { inputTokens: 182_400, outputTokens: 12_900 }, turns: 6 });
-    Object.assign(this.runtimes.get(astra.id)!, { state: "running", queued: 1, usage: { inputTokens: 341_000, outputTokens: 48_200 }, turns: 9 });
-    Object.assign(this.runtimes.get(neon.id)!, { state: "error", lastError: "agy acp 进程意外退出（code 1），下次唤醒时会重启", usage: { inputTokens: 96_000, outputTokens: 7_400 }, turns: 3 });
+    Object.assign(this.runtimes.get(opus.id)!, { usage: { inputTokens: 182_400, outputTokens: 12_900 }, turns: 6, today: { day: today(), usage: { inputTokens: 64_200, outputTokens: 4_100 }, turns: 2 }, context: { used: 412_000, window: 1_000_000 } });
+    Object.assign(this.runtimes.get(astra.id)!, { state: "running", queued: 1, queue: [{ seq: 1, topicId: ui.id, reason: "Neon 在 #24 里 @ 了你，请回应（这是 AI 之间的第 2 跳，最多 3 跳）", kind: "message", triggers: 2 }], usage: { inputTokens: 341_000, outputTokens: 48_200 }, turns: 9, today: { day: today(), usage: { inputTokens: 128_000, outputTokens: 15_600, cachedInputTokens: 92_000 }, turns: 4 }, configStale: ["~/.codex/AGENTS.md"], context: { used: 236_000, window: 272_000 } });
+    Object.assign(this.runtimes.get(neon.id)!, { state: "error", lastError: "agy acp 进程意外退出（code 1），下次唤醒时会重启", usage: { inputTokens: 96_000, outputTokens: 7_400 }, turns: 3, context: { used: 38_500 } });
 
     // 第二个群
     const g2: Group = {
@@ -611,7 +624,8 @@ class MockHub implements HubApi {
       "artifact",
       {
         type: "changes",
-        title: "Neon 改了 4 个文件",
+        title: "这一轮期间项目目录有 4 个文件变化",
+        attribution: "workspace-window",
         path: g2.rootDir,
         note: "图 3 换成统一配色，重新导出 svg。",
         files: [
@@ -654,7 +668,16 @@ class MockHub implements HubApi {
     await sleep(400);
     if (!alive()) return;
     this.setRuntime(member.id, { state: "running" });
-    this.addEvent(g, topicId, member.id, "worklog", { text: "看一下相关文件和最近的讨论" }, { rootId, hops });
+    // 先想一会儿：气泡里滚动显示思考内容
+    const thought = "用户想让我看看这件事。先确认 SPEC 里接口是怎么约定的，再看最近大家讨论到哪了，别重复别人已经说过的。";
+    for (let i = 4; i < thought.length; i += 4) {
+      if (!alive()) return;
+      this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, view: { text: "", mode: "reply", thinking: thought.slice(0, i) } });
+      await sleep(70);
+    }
+    this.addEvent(g, topicId, member.id, "worklog", { text: thought }, { rootId, hops });
+    const narration = "我先看一下 SPEC。";
+    this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, view: { text: narration, mode: "reply" } });
     await sleep(500);
     if (!alive()) return;
     const call = this.addEvent(g, topicId, member.id, "tool_call", { name: "read_file", input: { path: "SPEC.md" }, callId: this.id("call") } satisfies ToolCallPayload, { rootId, hops });
@@ -666,17 +689,20 @@ class MockHub implements HubApi {
     const full = `收到。我是${member.name}，按我的角色先给个结论：这件事可以分两步做，先把接口约定写进 SPEC，再动手改代码。需要的话 @${this.members.find((m) => m.groupId === g && m.id !== member.id && !m.removed)?.name ?? member.name} 一起看。`;
     for (let i = 6; i < full.length; i += 6) {
       if (!alive()) break;
-      this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, text: full.slice(0, i) });
+      // 用 post_message 发：气泡里是正在写的群消息，前面那句「我先看一下」算过程话
+      this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, view: { text: full.slice(0, i), mode: "post", process: narration } });
       await sleep(120);
     }
-    this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, text: null });
+    this.emit({ type: "stream", groupId: g, topicId, memberId: member.id, view: null });
     if (!alive()) return;
     this.addEvent(g, topicId, member.id, "message", { text: full, mentions: [] }, { rootId, hops });
     const rt = this.runtimes.get(member.id)!;
+    const t0 = rt.today?.day === today() ? rt.today : { day: today(), usage: {}, turns: 0 };
     this.setRuntime(member.id, {
       state: "idle",
       turns: rt.turns + 1,
       usage: { inputTokens: (rt.usage.inputTokens ?? 0) + 8200, outputTokens: (rt.usage.outputTokens ?? 0) + 640 },
+      today: { day: t0.day, turns: t0.turns + 1, usage: { inputTokens: (t0.usage.inputTokens ?? 0) + 8200, outputTokens: (t0.usage.outputTokens ?? 0) + 640 } },
     });
   }
 
@@ -698,7 +724,7 @@ class MockHub implements HubApi {
       goal: input.goal,
       hostMemberId: null,
       dispatchMode: input.dispatchMode,
-      hopLimit: 2,
+      hopLimit: 3,
       turnTimeoutMin: 20,
       frozen: false,
       status: "active",
@@ -745,6 +771,14 @@ class MockHub implements HubApi {
       spec: this.specs.get(groupId) ?? "",
     });
   }
+  async searchEvents(groupId: string, query: string, opts: { memberId?: string | null; limit?: number } = {}) {
+    await sleep(120);
+    const terms = searchTerms(query);
+    const id = searchIdOf(query);
+    const ok = (e: GroupEvent) => e.groupId === groupId && (opts.memberId === undefined || e.memberId === opts.memberId);
+    const hits = this.events.filter((e) => ok(e) && (e.id === id || matchesTerms(e, terms))).sort((a, b) => (a.id === id ? -1 : b.id === id ? 1 : b.id - a.id));
+    return clone(hits.slice(0, opts.limit ?? 50));
+  }
   async loadEarlier(groupId: string, topicId: string, beforeId: number, limit = EARLIER_PAGE) {
     await sleep(300);
     const list = this.events.filter((e) => e.groupId === groupId && e.topicId === topicId && e.id < beforeId);
@@ -773,8 +807,96 @@ class MockHub implements HubApi {
     await sleep(150);
     return fakeDirInfo(dir);
   }
+  async listInbox(groupId: string): Promise<InboxItem[]> {
+    const items: InboxItem[] = [];
+    for (const e of this.events) {
+      if (e.groupId !== groupId) continue;
+      if (e.kind === "approval") {
+        const p = e.payload as ApprovalPayload;
+        if (!p.decision) items.push({ kind: "approval", key: "a" + e.id, eventId: e.id, topicId: e.topicId, memberId: e.memberId, createdAt: e.createdAt, title: p.safeSummary ?? p.action + "：" + p.detail.split(String.fromCharCode(10))[0] });
+      } else if (e.kind === "artifact") {
+        const p = e.payload as ArtifactPayload;
+        if (p.type === "diff" && !p.mergedAt && !p.supersededBy && !p.mergedWith) {
+          items.push({ kind: "diff", key: "d" + e.id, eventId: e.id, topicId: e.topicId, memberId: e.memberId, createdAt: e.createdAt, title: p.title, detail: p.stat, conflict: p.mergeCheck === "conflict" || undefined });
+        }
+      }
+    }
+    for (const t of this.tasks) {
+      if (t.groupId === groupId && t.proposed && !t.cancelled) items.push({ kind: "task", key: "t" + t.id, taskId: t.id, topicId: t.topicId, memberId: t.assignedBy, createdAt: t.createdAt, title: t.code + "「" + t.title + "」", detail: t.acceptance ? "验收条件：" + t.acceptance : undefined });
+    }
+    for (const d of this.discussions) {
+      if (d.groupId === groupId && d.status === "done" && d.conclusion && !d.adoptedAt) items.push({ kind: "conclusion", key: "c" + d.id, discussionId: d.id, topicId: d.topicId, memberId: null, createdAt: d.createdAt, title: "讨论「" + d.question.slice(0, 60) + "」有结论了", detail: d.conclusion.slice(0, 300) });
+    }
+    return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async captureWindow(): Promise<AttachmentUpload> {
+    const c = document.createElement("canvas");
+    c.width = 480;
+    c.height = 300;
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#f4f4f6";
+    g.fillRect(0, 0, 480, 300);
+    g.fillStyle = "#5b6cff";
+    g.fillRect(0, 0, 120, 300);
+    g.fillStyle = "#222";
+    g.font = "20px sans-serif";
+    g.fillText("AI 工作群（示例截图）", 140, 50);
+    const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/png"));
+    return { name: "群窗口截图.png", mime: "image/png", data: new Uint8Array(await blob.arrayBuffer()) };
+  }
+
   async openAttachment(_path: string, _reveal?: boolean): Promise<void> {
     throw new Error("示例数据里的附件只是演示，打不开");
+  }
+
+  async listGroupFiles(groupId: string): Promise<GroupFileItem[]> {
+    const items: GroupFileItem[] = [];
+    for (const e of this.events) {
+      if (e.groupId !== groupId) continue;
+      if (e.kind === "artifact") {
+        const p = e.payload as ArtifactPayload;
+        items.push({ eventId: e.id, source: "artifact", type: p.type, title: p.title, path: p.path, memberId: e.memberId, topicId: e.topicId, createdAt: e.createdAt, note: p.note, files: p.files, branch: p.branch, stat: p.stat });
+      } else if (e.kind === "message") {
+        for (const at of (e.payload as MessagePayload).attachments ?? []) items.push({ eventId: e.id, source: "attachment", title: at.name, path: at.path, memberId: e.memberId, topicId: e.topicId, createdAt: e.createdAt, size: at.size });
+      }
+    }
+    return items.reverse();
+  }
+
+  async listProjectDir(_groupId: string, relPath: string): Promise<DirEntry[]> {
+    const t = Date.now() - 3_600_000;
+    const d = (name: string, extra: Partial<DirEntry> = {}): DirEntry => ({ name, path: relPath ? relPath + "/" + name : name, dir: true, size: 0, mtime: t, ...extra });
+    const f = (name: string, size: number): DirEntry => ({ name, path: relPath ? relPath + "/" + name : name, dir: false, size, mtime: t });
+    const tree: Record<string, DirEntry[]> = {
+      "": [d(".git", { dimmed: true }), d("node_modules", { dimmed: true }), d("src"), f("package.json", 812), f("README.md", 1630), f("SPEC.md", 4210)],
+      src: [d("pages"), d("store"), f("main.tsx", 420)],
+      "src/pages": [f("Login.tsx", 2860), f("logo.png", 5120)],
+      "src/store": [f("index.ts", 3300)],
+    };
+    return tree[relPath] ?? [];
+  }
+
+  async previewGroupFile(_groupId: string, path: string): Promise<FilePreview> {
+    const abs = /^[A-Z]:\\/.test(path) ? path : "D:\\work\\todo-app\\" + path.replace(/\//g, "\\");
+    if (/\.png$/i.test(path)) {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><rect width="240" height="120" rx="16" fill="#5b6cff"/><text x="120" y="70" font-size="28" text-anchor="middle" fill="white" font-family="sans-serif">todo-app</text></svg>`;
+      return { path: abs, size: 5120, mtime: Date.now(), kind: "image", dataUrl: "data:image/svg+xml;base64," + btoa(svg) };
+    }
+    if (/\.md$/i.test(path)) {
+      const text = ["# SPEC", "", "## 1 目标", "", "登录页改成表单校验 + 记住我。", "", "## 2 模块地图", "", "| 模块 | 负责人 |", "| --- | --- |", "| src/pages | Astra |", "| src/store | Neon |", "", "- [x] 拆 store", "- [ ] 补测试", ""].join("\n");
+      return { path: abs, size: 4210, mtime: Date.now(), kind: "text", text };
+    }
+    if (/node_modules|\.git/.test(path)) return { path: abs, size: 0, kind: "binary" };
+    const code = SAMPLE_DIFF.split("\n")
+      .filter((l) => !/^(@@|---|\+\+\+|diff)/.test(l))
+      .map((l) => l.replace(/^[+ -]/, ""))
+      .join("\n");
+    return { path: abs, size: 2860, mtime: Date.now(), kind: "text", text: code };
+  }
+
+  async openGroupFile(_groupId: string, _path: string, _reveal?: boolean): Promise<void> {
+    throw new Error("示例数据里的文件只是演示，打不开");
   }
 
   async sendMessage(groupId: string, topicId: string, text: string, uploads: AttachmentUpload[] = []) {
@@ -841,11 +963,65 @@ class MockHub implements HubApi {
     this.setRuntime(m.id, { state: "stopped", queued: 0 });
     this.system(m.groupId, this.mainTopic(m.groupId).id, `${m.name} 已移出群`);
   }
+  async pauseMember(memberId: string, paused: boolean) {
+    const m = this.getMember(memberId);
+    this.setRuntime(m.id, { paused: paused || undefined });
+    this.system(m.groupId, this.mainTopic(m.groupId).id, paused ? `已暂停 ${m.name}：排队的唤醒留着，继续之前不开新的一轮` : `${m.name} 继续干活`);
+  }
+
+  async resetMemberSession(memberId: string) {
+    const m = this.getMember(memberId);
+    this.setRuntime(m.id, { context: undefined, configStale: undefined });
+    this.system(m.groupId, this.mainTopic(m.groupId).id, `已给 ${m.name} 开新会话：之前的对话不再带着，下次叫醒时它靠群聊记录和 SPEC 接上`);
+  }
+
+  async handOff(input: HandOffInput) {
+    const from = this.getMember(input.fromId);
+    const to = this.getMember(input.toId);
+    const topicId = this.mainTopic(from.groupId).id;
+    if (input.askFrom) {
+      this.system(from.groupId, topicId, `你请 ${from.name} 写交接说明，准备把手上的活交给 ${to.name}`);
+      return;
+    }
+    const moved = this.tasks.filter((t) => t.ownerId === from.id && t.status !== "done" && (!input.taskIds || input.taskIds.includes(t.id)));
+    for (const t of moved) {
+      t.ownerId = to.id;
+      t.updatedAt = Date.now();
+      this.emit({ type: "task", task: clone(t) });
+    }
+    this.system(from.groupId, topicId, `你让 ${from.name} 把${moved.map((t) => `${t.code}「${t.title}」`).join("、") || "手上的工作"}交接给了 ${to.name}`);
+  }
+
+  private remote: RemoteStatus = { enabled: false, urls: [], expiresAt: 0, port: 0 };
+  private remoteToken(): string {
+    return Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 14);
+  }
+  async getRemoteStatus(): Promise<RemoteStatus> {
+    return clone(this.remote);
+  }
+  async setRemoteEnabled(enabled: boolean, hours = 8): Promise<RemoteStatus> {
+    this.remote = enabled
+      ? { enabled: true, port: 51823, expiresAt: Date.now() + hours * 3600_000, urls: [`http://192.168.1.23:51823/m/${this.remoteToken()}`, `http://10.0.0.8:51823/m/${this.remoteToken()}`] }
+      : { enabled: false, urls: [], expiresAt: 0, port: 0 };
+    return clone(this.remote);
+  }
+  async rotateRemoteLink(): Promise<RemoteStatus> {
+    if (this.remote.enabled) this.remote.urls = this.remote.urls.map((u) => u.replace(/[^/]+$/, this.remoteToken()));
+    return clone(this.remote);
+  }
+
+  async cancelQueued(memberId: string, seq: number) {
+    const rt = this.runtimes.get(memberId);
+    if (!rt) return;
+    const queue = (rt.queue ?? []).filter((q) => q.seq !== seq);
+    this.setRuntime(memberId, { queue, queued: queue.length });
+  }
+
   async interruptMember(memberId: string) {
     const m = this.getMember(memberId);
     this.turnToken.set(m.id, -1);
     for (const t of this.topics.filter((x) => x.groupId === m.groupId)) {
-      this.emit({ type: "stream", groupId: m.groupId, topicId: t.id, memberId: m.id, text: null });
+      this.emit({ type: "stream", groupId: m.groupId, topicId: t.id, memberId: m.id, view: null });
     }
     this.setRuntime(m.id, { state: "idle", queued: 0 });
     this.system(m.groupId, this.mainTopic(m.groupId).id, `已打断 ${m.name}`);
@@ -862,10 +1038,11 @@ class MockHub implements HubApi {
   async emergencyStop(groupId: string) {
     const g = this.getGroup(groupId);
     g.frozen = true;
+    g.autoApprove = false;
     for (const m of this.members.filter((x) => x.groupId === groupId && !x.removed)) {
       this.turnToken.set(m.id, -1);
       for (const t of this.topics.filter((x) => x.groupId === groupId)) {
-        this.emit({ type: "stream", groupId, topicId: t.id, memberId: m.id, text: null });
+        this.emit({ type: "stream", groupId, topicId: t.id, memberId: m.id, view: null });
       }
       this.setRuntime(m.id, { state: "stopped", queued: 0 });
     }
@@ -951,10 +1128,10 @@ class MockHub implements HubApi {
     this.setRuntime(m.id, { state: "running" });
     for (let i = 4; i < full.length; i += 5) {
       if (!alive()) break;
-      this.emit({ type: "stream", groupId: m.groupId, topicId, memberId: m.id, text: full.slice(0, i) });
+      this.emit({ type: "stream", groupId: m.groupId, topicId, memberId: m.id, view: { text: full.slice(0, i), mode: "reply" } });
       await sleep(90);
     }
-    this.emit({ type: "stream", groupId: m.groupId, topicId, memberId: m.id, text: null });
+    this.emit({ type: "stream", groupId: m.groupId, topicId, memberId: m.id, view: null });
     this.setRuntime(m.id, { state: "idle" });
     if (!alive()) return false;
     this.addEvent(m.groupId, topicId, m.id, "message", { text: full, mentions: [] });
@@ -1061,11 +1238,11 @@ class MockHub implements HubApi {
     if (d.status !== "running" && d.status !== "concluding") throw new Error("讨论已经结束了");
     d.status = "stopped";
     for (const id of d.memberIds) {
-      this.emit({ type: "stream", groupId: d.groupId, topicId: d.topicId, memberId: id, text: null });
+      this.emit({ type: "stream", groupId: d.groupId, topicId: d.topicId, memberId: id, view: null });
       this.setRuntime(id, { state: "idle" });
     }
     const host = this.getGroup(d.groupId).hostMemberId;
-    if (host) this.emit({ type: "stream", groupId: d.groupId, topicId: d.topicId, memberId: host, text: null });
+    if (host) this.emit({ type: "stream", groupId: d.groupId, topicId: d.topicId, memberId: host, view: null });
     this.syncDisc(d);
     this.system(d.groupId, d.topicId, `你叫停了讨论（进行到第 ${d.round} 轮）`, "warn");
   }
@@ -1097,6 +1274,11 @@ class MockHub implements HubApi {
     }
     this.patchEvent(ev);
     return clone(ev);
+  }
+  async fullArtifactDiff(eventId: number) {
+    const ev = this.events.find((e) => e.id === eventId);
+    const p = ev?.payload as ArtifactPayload | undefined;
+    return { diff: p?.diff ?? "", truncated: false };
   }
   async recheckArtifact(eventId: number) {
     await sleep(600);
@@ -1210,6 +1392,33 @@ class MockHub implements HubApi {
     this.apiKeys.delete(providerId);
     this.emit({ type: "providers", providers: this.providers });
     return { deleted: true, usedBy };
+  }
+  async testAcpAgent(input: { name: string; command: string; args: string[] }): Promise<AcpTestResult> {
+    await new Promise((r) => setTimeout(r, 700));
+    const cmd = input.command.trim().toLowerCase();
+    if (cmd.includes("missing")) return { ok: false, ms: 700, httpMcp: false, resume: false, systemPrompt: false, models: [], modes: [], error: `无法启动 ${input.command}: spawn ENOENT` };
+    if (cmd.includes("goose")) return { ok: true, ms: 1300, agentName: "goose", agentVersion: "1.9.0", protocolVersion: 1, httpMcp: false, resume: true, systemPrompt: false, models: [], modes: [] };
+    return { ok: true, ms: 1800, agentName: "Gemini CLI", agentVersion: "0.21.0", protocolVersion: 1, httpMcp: true, resume: true, systemPrompt: false, models: ["gemini-3-pro", "gemini-3-flash"], modes: ["default", "autoEdit", "yolo"] };
+  }
+  async saveAcpAgent(input: { id?: string; name: string; command: string; args: string[]; models: string[] }): Promise<ProviderView> {
+    if (!input.command.trim()) throw new Error("请填启动命令（例如 gemini）");
+    const id = input.id ?? "acp-" + Math.random().toString(16).slice(2, 10);
+    const view: ProviderView = {
+      id,
+      label: input.name.trim() || input.command.trim(),
+      models: [{ id: "default", label: "它自己的默认模型", efforts: [] }, ...input.models.map((m) => ({ id: m, label: m, efforts: [] }))],
+      loaded: true,
+      maxConcurrent: 1,
+      acp: { command: input.command.trim(), args: input.args, models: input.models },
+    };
+    const i = this.providers.findIndex((p) => p.id === id);
+    if (i >= 0) this.providers[i] = view;
+    else this.providers.push(view);
+    this.emit({ type: "providers", providers: this.providers });
+    return clone(view);
+  }
+  async deleteAcpAgent(providerId: string, force = false): Promise<ApiProviderUsage> {
+    return this.deleteApiProvider(providerId, force);
   }
   async listRoles() {
     return clone(this.roles);

@@ -1,0 +1,394 @@
+// 文件区：群里的产物、你上传的附件、项目目录。点文件在应用里预览，右边的小按钮复制路径、在资源管理器里显示、引用到输入框。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { changesTitle, type DirEntry, type FilePreview, type GroupFileItem, type GroupSnapshot } from "../../../shared/types.js";
+import { hub } from "../actions";
+import { cx, fmtBytes, fmtTime, memberName } from "../util";
+import { Modal } from "./common";
+import { IChevronDown, IChevronRight, IClip, ICopy, IDiff, IDoc, IFile, IFolder, IImage, IRefresh } from "./icons";
+import { copyText, Markdown } from "./Markdown";
+
+/** 输入框监听这个事件，把文字插到光标处 */
+export const INSERT_EVENT = "aiwg:insert-composer";
+export function insertIntoComposer(text: string): void {
+  window.dispatchEvent(new CustomEvent(INSERT_EVENT, { detail: text }));
+}
+
+type Target = { path: string; title: string };
+
+function useLatestFileEvent(snap: GroupSnapshot): number {
+  return useMemo(() => {
+    let id = 0;
+    for (const e of snap.events) if (e.kind === "artifact" || (e.kind === "message" && (e.payload as { attachments?: unknown[] }).attachments?.length)) id = Math.max(id, e.id);
+    return id;
+  }, [snap.events]);
+}
+
+export function FilesPanel({ snap }: { snap: GroupSnapshot }) {
+  const groupId = snap.group.id;
+  const [items, setItems] = useState<GroupFileItem[] | null>(null);
+  const [preview, setPreview] = useState<Target | null>(null);
+  const [open, setOpen] = useState({ artifacts: true, attachments: true, tree: true });
+  const [treeKey, setTreeKey] = useState(0);
+  const latest = useLatestFileEvent(snap);
+
+  useEffect(() => {
+    let alive = true;
+    hub("listGroupFiles", groupId)
+      .then((list) => alive && setItems(list))
+      .catch(() => alive && setItems([]));
+    return () => {
+      alive = false;
+    };
+  }, [groupId, latest]);
+
+  const artifacts = (items ?? []).filter((i) => i.source === "artifact");
+  const attachments = (items ?? []).filter((i) => i.source === "attachment");
+  const show = (path: string, title: string) => setPreview({ path, title });
+
+  return (
+    <div className="rail-body files">
+      <Section title="产物" count={artifacts.length} open={open.artifacts} onToggle={() => setOpen((o) => ({ ...o, artifacts: !o.artifacts }))}>
+        {items === null ? (
+          <p className="files-empty">正在读取…</p>
+        ) : artifacts.length === 0 ? (
+          <p className="files-empty">成员还没有分享产物。成员用 share_artifact 发的文件、改动清单和 diff 卡都会列在这里。</p>
+        ) : (
+          artifacts.map((it) => <ArtifactRow key={it.eventId} it={it} snap={snap} onPreview={show} />)
+        )}
+      </Section>
+      <Section title="附件" count={attachments.length} open={open.attachments} onToggle={() => setOpen((o) => ({ ...o, attachments: !o.attachments }))}>
+        {attachments.length === 0 ? (
+          <p className="files-empty">你随消息上传的文件会列在这里。</p>
+        ) : (
+          attachments.map((it, i) => (
+            <FileRow
+              key={`${it.eventId}-${i}`}
+              icon={/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(it.title) ? <IImage size={14} /> : <IClip size={14} />}
+              name={it.title}
+              meta={`${it.size !== undefined ? fmtBytes(it.size) + " · " : ""}${fmtTime(it.createdAt)} · #${it.eventId}`}
+              path={it.path}
+              groupId={groupId}
+              onOpen={() => show(it.path, it.title)}
+            />
+          ))
+        )}
+      </Section>
+      <Section
+        title="项目文件"
+        open={open.tree}
+        onToggle={() => setOpen((o) => ({ ...o, tree: !o.tree }))}
+        action={
+          <button className="icon-btn xs" title="刷新" aria-label="刷新项目文件" onClick={() => setTreeKey((k) => k + 1)}>
+            <IRefresh size={12} />
+          </button>
+        }
+      >
+        <p className="files-root mono" title={snap.group.rootDir}>
+          {snap.group.rootDir}
+        </p>
+        <Tree key={`${treeKey}-${latest}`} groupId={groupId} rel="" depth={0} onPreview={show} />
+      </Section>
+      {preview && <PreviewModal groupId={groupId} target={preview} onClose={() => setPreview(null)} />}
+    </div>
+  );
+}
+
+function Section({
+  title,
+  count,
+  open,
+  onToggle,
+  action,
+  children,
+}: {
+  title: string;
+  count?: number;
+  open: boolean;
+  onToggle: () => void;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="files-sec">
+      <div className="files-sec-head">
+        <button className="files-sec-toggle" onClick={onToggle} aria-expanded={open}>
+          {open ? <IChevronDown size={12} /> : <IChevronRight size={12} />}
+          {title}
+          {count !== undefined && <span className="count">{count}</span>}
+        </button>
+        {action}
+      </div>
+      {open && <div className="files-sec-body">{children}</div>}
+    </section>
+  );
+}
+
+function ArtifactRow({ it, snap, onPreview }: { it: GroupFileItem; snap: GroupSnapshot; onPreview: (path: string, title: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const who = memberName(snap.members, it.memberId);
+  const meta = `${who} · ${fmtTime(it.createdAt)} · #${it.eventId}`;
+  const groupId = snap.group.id;
+  if (it.type === "changes") {
+    const files = it.files ?? [];
+    return (
+      <div className="files-group">
+        <button className="files-row" onClick={() => setExpanded((x) => !x)} aria-expanded={expanded}>
+          <span className="files-ico">{expanded ? <IChevronDown size={14} /> : <IChevronRight size={14} />}</span>
+          <span className="files-main">
+            <span className="files-name">{changesTitle({ files })}</span>
+            <span className="files-meta" title="按这一轮前后的快照比对，不一定都是这位成员写的">
+              {meta}
+            </span>
+          </span>
+        </button>
+        {expanded &&
+          files.map((f) => (
+            <FileRow
+              key={f.path}
+              nested
+              icon={<span className={cx("chg", `chg-${f.change}`)}>{f.change === "added" ? "新" : f.change === "deleted" ? "删" : "改"}</span>}
+              name={f.path}
+              path={f.path}
+              groupId={groupId}
+              disabled={f.change === "deleted"}
+              onOpen={() => onPreview(f.path, f.path)}
+            />
+          ))}
+      </div>
+    );
+  }
+  if (it.type === "diff") {
+    return (
+      <div className="files-row static" title="diff 卡在聊天里查看、合并">
+        <span className="files-ico">
+          <IDiff size={14} />
+        </span>
+        <span className="files-main">
+          <span className="files-name">{it.title}</span>
+          <span className="files-meta">
+            {it.branch ? `${it.branch} · ` : ""}
+            {it.stat ? `${it.stat.split("\n").pop()?.trim()} · ` : ""}
+            {meta}
+          </span>
+        </span>
+      </div>
+    );
+  }
+  return (
+    <FileRow
+      icon={it.type === "image" ? <IImage size={14} /> : <IDoc size={14} />}
+      name={it.title}
+      meta={`${baseName(it.path)} · ${meta}`}
+      path={it.path}
+      groupId={groupId}
+      onOpen={() => onPreview(it.path, it.title)}
+    />
+  );
+}
+
+function FileRow({
+  icon,
+  name,
+  meta,
+  path,
+  groupId,
+  onOpen,
+  nested,
+  disabled,
+  dimmed,
+  indent = 0,
+}: {
+  icon: React.ReactNode;
+  name: string;
+  meta?: string;
+  path: string;
+  groupId: string;
+  onOpen: () => void;
+  nested?: boolean;
+  disabled?: boolean;
+  dimmed?: boolean;
+  indent?: number;
+}) {
+  return (
+    <div className={cx("files-row", nested && "nested", dimmed && "dimmed")} style={indent ? { paddingLeft: 6 + indent * 14 } : undefined}>
+      <button className="files-hit" onClick={onOpen} disabled={disabled} title={disabled ? "文件已删除" : `预览 ${path}`}>
+        <span className="files-ico">{icon}</span>
+        <span className="files-main">
+          <span className="files-name">{name}</span>
+          {meta && <span className="files-meta">{meta}</span>}
+        </span>
+      </button>
+      <RowActions groupId={groupId} path={path} disabled={disabled} />
+    </div>
+  );
+}
+
+function RowActions({ groupId, path, disabled }: { groupId: string; path: string; disabled?: boolean }) {
+  return (
+    <span className="files-acts">
+      <button className="icon-btn xs" title="复制路径" aria-label="复制路径" onClick={() => void copyText(path)}>
+        <ICopy size={12} />
+      </button>
+      <button className="icon-btn xs" title="在资源管理器中显示" aria-label="在资源管理器中显示" disabled={disabled} onClick={() => void hub("openGroupFile", groupId, path, true).catch(() => undefined)}>
+        <IFolder size={12} />
+      </button>
+      <button className="icon-btn xs at" title="引用到输入框" aria-label="引用到输入框" onClick={() => insertIntoComposer(`\`${path}\` `)}>
+        @
+      </button>
+    </span>
+  );
+}
+
+/** 项目目录：只在展开时列下一层 */
+function Tree({ groupId, rel, depth, onPreview }: { groupId: string; rel: string; depth: number; onPreview: (path: string, title: string) => void }) {
+  const [entries, setEntries] = useState<DirEntry[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [openDirs, setOpenDirs] = useState<Record<string, boolean>>({});
+  const load = useCallback(() => {
+    hub("listProjectDir", groupId, rel)
+      .then(setEntries)
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+  }, [groupId, rel]);
+  useEffect(load, [load]);
+  if (error) return <p className="files-empty">{error}</p>;
+  if (!entries) return <p className="files-empty" style={{ paddingLeft: 6 + depth * 14 }}>正在读取…</p>;
+  if (entries.length === 0 && depth === 0) return <p className="files-empty">目录是空的。</p>;
+  return (
+    <>
+      {entries.map((e) =>
+        e.dir ? (
+          <div key={e.path}>
+            <div className={cx("files-row", e.dimmed && "dimmed")} style={{ paddingLeft: 6 + depth * 14 }}>
+              <button className="files-hit" onClick={() => setOpenDirs((o) => ({ ...o, [e.path]: !o[e.path] }))} aria-expanded={!!openDirs[e.path]}>
+                <span className="files-ico">{openDirs[e.path] ? <IChevronDown size={14} /> : <IChevronRight size={14} />}</span>
+                <span className="files-main">
+                  <span className="files-name">
+                    <IFolder size={13} /> {e.name}
+                  </span>
+                </span>
+              </button>
+              <RowActions groupId={groupId} path={e.path} />
+            </div>
+            {openDirs[e.path] && <Tree groupId={groupId} rel={e.path} depth={depth + 1} onPreview={onPreview} />}
+          </div>
+        ) : (
+          <FileRow
+            key={e.path}
+            icon={/\.(png|jpe?g|gif|webp|bmp|svg|ico)$/i.test(e.name) ? <IImage size={14} /> : <IFile size={14} />}
+            name={e.name}
+            meta={fmtBytes(e.size)}
+            path={e.path}
+            groupId={groupId}
+            dimmed={e.dimmed}
+            indent={depth}
+            onOpen={() => onPreview(e.path, e.name)}
+          />
+        ),
+      )}
+    </>
+  );
+}
+
+function baseName(p: string): string {
+  return p.split(/[\\/]/).pop() || p;
+}
+
+function PreviewModal({ groupId, target, onClose }: { groupId: string; target: Target; onClose: () => void }) {
+  const [data, setData] = useState<FilePreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [rev, setRev] = useState(0);
+  const isMd = /\.(md|markdown)$/i.test(target.path);
+  const [source, setSource] = useState(!isMd);
+  useEffect(() => {
+    let alive = true;
+    setError(null);
+    hub("previewGroupFile", groupId, target.path)
+      .then((p) => alive && setData(p))
+      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      alive = false;
+    };
+  }, [groupId, target.path, rev]);
+  const path = data?.path ?? target.path;
+  return (
+    <Modal
+      wide
+      className="file-preview"
+      title={target.title}
+      subtitle={
+        <span className="mono">
+          {path}
+          {data && data.kind !== "dir" ? ` · ${fmtBytes(data.size)}` : ""}
+          {data?.mtime ? ` · ${fmtTime(data.mtime)}` : ""}
+        </span>
+      }
+      onClose={onClose}
+      noAutoFocus
+      footer={
+        <>
+          {isMd && data?.kind === "text" && (
+            <button className="btn sm ghost" onClick={() => setSource((s) => !s)}>
+              {source ? "看排版" : "看源码"}
+            </button>
+          )}
+          <button className="btn sm ghost" onClick={() => setRev((r) => r + 1)}>
+            <IRefresh size={14} /> 刷新
+          </button>
+          <span className="fp-spacer" />
+          <button className="btn sm" onClick={() => void copyText(path)}>
+            <ICopy size={14} /> 复制路径
+          </button>
+          <button
+            className="btn sm"
+            onClick={() => {
+              insertIntoComposer(`\`${path}\` `);
+              onClose();
+            }}
+          >
+            引用到输入框
+          </button>
+          <button className="btn sm" onClick={() => void hub("openGroupFile", groupId, path, true).catch(() => undefined)}>
+            <IFolder size={14} /> 在资源管理器中显示
+          </button>
+          <button className="btn sm primary" onClick={() => void hub("openGroupFile", groupId, path, false).catch(() => undefined)}>
+            用默认程序打开
+          </button>
+        </>
+      }
+    >
+      {error ? (
+        <div className="inline-alert">{error}</div>
+      ) : !data ? (
+        <p className="mute">正在读取…</p>
+      ) : data.kind === "image" ? (
+        <div className="fp-image">
+          <img src={data.dataUrl} alt={target.title} />
+        </div>
+      ) : data.kind === "text" ? (
+        <>
+          {data.truncated && <div className="inline-alert">文件太大，只显示开头 512 KB。完整内容请用默认程序打开。</div>}
+          {isMd && !source ? <Markdown text={data.text ?? ""} className="fp-md" /> : <CodeView text={data.text ?? ""} />}
+        </>
+      ) : data.kind === "dir" ? (
+        <p className="mute">这是一个文件夹，点「在资源管理器中显示」打开它。</p>
+      ) : (
+        <p className="mute">{data.kind === "too_big" ? "图片太大，不在应用里预览。" : "这是二进制文件，应用里没法预览。"}点「用默认程序打开」查看。</p>
+      )}
+    </Modal>
+  );
+}
+
+function CodeView({ text }: { text: string }) {
+  const lines = text.split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return (
+    <div className="fp-code mono" role="region" aria-label="文件内容">
+      {lines.map((l, i) => (
+        <div key={i} className="fp-line">
+          <span className="fp-ln">{i + 1}</span>
+          <span className="fp-tx">{l || " "}</span>
+        </div>
+      ))}
+    </div>
+  );
+}

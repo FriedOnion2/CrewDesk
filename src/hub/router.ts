@@ -28,14 +28,32 @@ export function mentionTargets(members: Member[], providerLabels: ReadonlyMap<st
   return targets;
 }
 
+/** 去掉代码块、行内代码和引用行（> 开头）：这些地方的 @ 是在引用或举例，不是叫人 */
+export function stripQuoted(text: string): string {
+  return text
+    .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, " ")
+    .replace(/`[^`\n]*`/g, " ")
+    .split("\n")
+    .filter((l) => !/^\s*>/.test(l))
+    .join("\n");
+}
+
+/**
+ * 正文里的 @ 怎么算：
+ * - all：全算（用户消息）
+ * - filtered：跳过代码和引用（成员用 post_message 发的、只聊天成员的代发）
+ * - none：不算，只认显式 mentions（有群工具的成员被代发的最后回答，里面的 @ 多半是在叙述）
+ */
+export type BodyMentions = "all" | "filtered" | "none";
+
 /**
  * 从文本里找出 @ 到的目标（不区分大小写，长名字优先，名字后面必须是空白、标点或结尾）。
  * 另外合并 post_message 里显式给的 mentions。
  */
-export function parseMentions(text: string, targets: MentionTarget[], explicit: string[] = []): MentionTarget[] {
+export function parseMentions(text: string, targets: MentionTarget[], explicit: string[] = [], body: BodyMentions = "all"): MentionTarget[] {
   const sorted = [...targets].sort((a, b) => b.name.length - a.name.length);
   const found = new Map<string, MentionTarget>();
-  const lower = text.toLowerCase();
+  const lower = body === "none" ? "" : (body === "filtered" ? stripQuoted(text) : text).toLowerCase();
   for (let i = lower.indexOf("@"); i !== -1; i = lower.indexOf("@", i + 1)) {
     // 邮箱之类（@ 前面紧挨着字母数字）不算 @
     if (i > 0 && /[a-z0-9._%+-]/.test(lower.charAt(i - 1))) continue;

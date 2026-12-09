@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="podGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="52%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="podHighlight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 群聊气泡主体（带左下角尖角，适配大尺寸与 16px 强剪影） -->
+  <path d="M 68 24 H 188 C 216.7 24 236 43.3 236 72 V 162 C 236 190.7 216.7 210 188 210 H 102 L 46 238 C 39 241.5 32 236 34 228 L 44 196 C 28.5 186.5 20 175.5 20 162 V 72 C 20 43.3 39.3 24 68 24 Z" fill="url(#podGrad)"/>
+
+  <!-- 顶部柔和光泽层 -->
+  <path d="M 68 28 H 188 C 213 28 232 45 232 70 V 104 C 190 90 120 90 24 108 V 70 C 24 45 43 28 68 28 Z" fill="url(#podHighlight)"/>
+
+  <!-- 粗体代码左括号 < -->
+  <path d="M 94 84 L 56 118 L 94 152" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 粗体代码右括号 > -->
+  <path d="M 162 84 L 200 118 L 162 152" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- 中间三个 AI 成员协作节点（呈微三角/对话输入律动） -->
+  <circle cx="128" cy="96" r="11" fill="#FFFFFF"/>
+  <circle cx="112" cy="132" r="11" fill="#E0F2FE"/>
+  <circle cx="144" cy="132" r="11" fill="#FEF08A"/>
+</svg>

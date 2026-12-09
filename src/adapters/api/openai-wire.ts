@@ -92,8 +92,15 @@ export class OpenAIWire implements WireClient {
         const i = tc.index ?? 0;
         const cur = calls.get(i) ?? { id: "", name: "", args: "" };
         if (tc.id) cur.id = tc.id;
-        if (tc.function?.name) cur.name += tc.function.name;
-        if (tc.function?.arguments) cur.args += tc.function.arguments;
+        if (tc.function?.name) {
+          const first = !cur.name;
+          cur.name += tc.function.name;
+          if (first) cb.onToolStart?.(String(i), cur.name);
+        }
+        if (tc.function?.arguments) {
+          cur.args += tc.function.arguments;
+          cb.onToolArgs?.(String(i), tc.function.arguments);
+        }
         calls.set(i, cur);
       }
       if (choice.finish_reason) finish = choice.finish_reason;

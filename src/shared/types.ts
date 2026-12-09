@@ -1,3 +1,4 @@
+import type { AcpAgentInput, AcpTestResult } from "./acp-agents.js";
 // 界面和 Hub 共用的数据类型。这里只放纯类型和纯数据，渲染进程也会引用，不能 import 任何 Node 模块。
 import type { AgentState, Effort, ModelInfo, PermissionTier, Usage } from "../core/types.js";
 import type { ApiDetectInput, ApiDetectResult, ApiProviderInput, ApiProviderMeta, ApiProviderUsage, ApiTestInput, ApiTestResult } from "./api-providers.js";
@@ -30,7 +31,7 @@ export interface Group {
   goal: string;
   hostMemberId: string | null;
   dispatchMode: DispatchMode;
-  /** 每条人类消息最多引出几跳 AI 互相 @（默认 2） */
+  /** 每条人类消息最多引出几跳 AI 互相 @（新群默认 3；你的 @ 算第 1 跳） */
   hopLimit: number;
   /** 单轮超时（分钟），到时自动打断 */
   turnTimeoutMin: number;
@@ -44,6 +45,11 @@ export interface Group {
    * false 时不建仓库：成员直接在项目目录里改，每轮结束列出改了哪些文件。旧数据没有这个字段，按 true 处理。
    */
   useGit?: boolean;
+  /**
+   * 全部审批自动通过（危险，默认关）：写代码成员的 CLI 权限请求和 request_approval 由 Hub 直接批准，
+   * 每次在群里留记录。只读成员的请求仍然等你点。急停时自动关掉，解除冻结后不会恢复。
+   */
+  autoApprove?: boolean;
   /** 急停后冻结：不再唤醒任何成员，直到你解除 */
   frozen: boolean;
   status: "active" | "archived";
@@ -136,13 +142,55 @@ export interface MemberRuntime {
   state: AgentState | "queued";
   /** 排队等待的唤醒数 */
   queued: number;
+  /** 排队中的唤醒（按顺序），可以逐条取消 */
+  queue?: QueuedWake[];
+  /** 你暂停了它：排队的留着，但不开新的一轮，直到你继续 */
+  paused?: boolean;
+  /** 上一轮结束时的上下文占用（token）和模型窗口；接入方式不报时没有 */
+  context?: { used: number; window?: number };
   /** 当前工作目录：只读成员的一次性 worktree，或写代码成员的 worktree */
   cwd: string | null;
   branch: string | null;
   /** 累计用量 */
   usage: Usage;
   turns: number;
+  /** 某一天（本机日期 YYYY-MM-DD）的用量；界面上 day 不是今天就当 0 */
+  today?: { day: string; usage: Usage; turns: number };
+  /** 继承的本机配置在开会话之后改过的文件（~ 开头）：要开新会话才生效 */
+  configStale?: string[];
   lastError: string | null;
+}
+
+/** 手机远程审批的状态 */
+export interface RemoteStatus {
+  enabled: boolean;
+  /** 手机扫这个（本机每个局域网地址一个；第一个最常用） */
+  urls: string[];
+  /** 几点自动关（毫秒时间戳），关着时为 0 */
+  expiresAt: number;
+  port: number;
+}
+
+export interface HandOffInput {
+  fromId: string;
+  toId: string;
+  /** 不给就是它手上所有没做完的任务 */
+  taskIds?: string[];
+  /** 你写的交接说明（askFrom 时不用） */
+  note?: string;
+  /** 先叫上一位自己写交接说明，它调用 hand_off 时才真正交接 */
+  askFrom?: boolean;
+}
+
+export interface QueuedWake {
+  /** 这次唤醒的编号（取消时用） */
+  seq: number;
+  topicId: string;
+  /** 为什么叫醒它（第一行） */
+  reason: string;
+  kind: "message" | "task" | "host_task" | "discussion" | "resume" | "other";
+  /** 合并进来的触发消息数 */
+  triggers: number;
 }
 
 export type EventKind = "message" | "worklog" | "tool_call" | "task_update" | "artifact" | "approval" | "system" | "discussion";
@@ -157,7 +205,15 @@ export interface MessagePayload {
   steered?: boolean;
   /** 你随消息上传的附件：已复制到数据目录，成员按路径自己读 */
   attachments?: Attachment[];
+  /**
+   * 送达状态（成员 id → 状态）：这条消息叫醒的每个成员现在到哪一步了。
+   * queued 排队中；working 已经在它这一轮的提示里、正在处理；replied 处理完并在群里回了话；
+   * done 处理完但没公开回话；failed 那一轮出错或被打断；suppressed 跳数用完没叫醒；cancelled 你取消了或急停清掉了排队。
+   */
+  delivery?: Record<string, DeliveryState>;
 }
+
+export type DeliveryState = "queued" | "working" | "replied" | "done" | "failed" | "suppressed" | "cancelled";
 
 /** 存好的附件 */
 export interface Attachment {
@@ -179,6 +235,8 @@ export interface AttachmentUpload {
 export const ATTACHMENT_LIMITS = { count: 10, fileBytes: 50 * 1024 * 1024, totalBytes: 100 * 1024 * 1024 };
 export interface WorklogPayload {
   text: string;
+  /** 一轮收尾时没发到群里的最后回答（这一轮已经用 post_message 说过话了）：界面把它并回这一轮的发言下面 */
+  tail?: boolean;
 }
 export interface ToolCallPayload {
   name: string;
@@ -192,6 +250,11 @@ export interface TaskUpdatePayload {
   status: TaskStatus;
   note?: string;
 }
+/** 改动清单卡的标题：不说「某某改了」，因为快照比对分不出是谁写的（老卡也按这个显示） */
+export function changesTitle(p: Pick<ArtifactPayload, "files">): string {
+  return `这一轮期间项目目录有 ${p.files?.length ?? 0} 个文件变化`;
+}
+
 export interface ArtifactPayload {
   /** changes：不建仓库的群里，成员这一轮直接改了目录里的哪些文件 */
   type: "file" | "diff" | "image" | "changes";
@@ -212,6 +275,11 @@ export interface ArtifactPayload {
   supersededBy?: number;
   /** changes 类型：改动的文件（相对项目目录） */
   files?: { path: string; change: "added" | "modified" | "deleted" }[];
+  /**
+   * changes 类型：这些变化是怎么认定的。workspace-window：比较这一轮开始和结束时项目目录的快照，
+   * 期间其他成员、你自己或别的程序改的也会算进来，不代表一定是这位成员写的（SPEC #12）。
+   */
+  attribution?: "workspace-window";
   /** diff 类型：随另一张卡一起合并进来（合并的是整条分支） */
   mergedWith?: number;
 }
@@ -222,6 +290,10 @@ export interface ApprovalPayload {
   source: "cli" | "mcp";
   decision?: "allow" | "deny";
   decidedAt?: number;
+  /** 单行摘要（去掉凭据，最多 80 字）：给其他成员看、写进自动通过记录；老卡没有 */
+  safeSummary?: string;
+  /** 群开了「全部自动通过」时由 Hub 批的 */
+  auto?: boolean;
 }
 export interface SystemPayload {
   text: string;
@@ -301,6 +373,8 @@ export interface ProviderView {
   loaded: boolean;
   /** 导入的 API 接入（OpenAI / Anthropic 兼容）才有；三家 CLI 没有 */
   api?: ApiProviderMeta;
+  /** 自定义 ACP 智能体才有：启动命令 */
+  acp?: { command: string; args: string[]; models: string[] };
 }
 
 /** 新建或拉人时填的成员配置 */
@@ -342,6 +416,70 @@ export interface DirectoryInfo {
   uncommitted: number;
 }
 
+/** 「等你处理」里的一项：等你批的审批、等你确认的派活、等你合并的 diff 卡、等你采纳的讨论结论 */
+export interface InboxItem {
+  kind: "approval" | "task" | "diff" | "conclusion";
+  /** 列表里的唯一键 */
+  key: string;
+  topicId: string;
+  memberId: string | null;
+  createdAt: number;
+  title: string;
+  detail?: string;
+  eventId?: number;
+  taskId?: string;
+  discussionId?: string;
+  /** diff 卡：试合并有冲突 */
+  conflict?: boolean;
+}
+
+/** 文件区里的一项：成员分享的产物、改动清单、diff 卡，或你上传的附件 */
+export interface GroupFileItem {
+  eventId: number;
+  source: "artifact" | "attachment";
+  /** 产物的类型；附件没有 */
+  type?: ArtifactPayload["type"];
+  title: string;
+  /** 绝对路径（改动清单是项目目录） */
+  path: string;
+  /** 谁分享的；你上传的附件为 null */
+  memberId: string | null;
+  topicId: string;
+  createdAt: number;
+  note?: string;
+  /** 改动清单：改了哪些文件（相对项目目录） */
+  files?: ArtifactPayload["files"];
+  size?: number;
+  /** diff 卡：分支和改动统计 */
+  branch?: string;
+  stat?: string;
+}
+
+/** 项目目录里的一项（只列一层，展开时再列下一层） */
+export interface DirEntry {
+  name: string;
+  /** 相对项目目录，用 / 分隔 */
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+  /** .git、node_modules 之类：照常列出但标灰 */
+  dimmed?: boolean;
+}
+
+/** 文件预览：文本、图片直接给内容，其余只给大小 */
+export interface FilePreview {
+  /** 真实的绝对路径 */
+  path: string;
+  size: number;
+  mtime?: number;
+  kind: "text" | "image" | "binary" | "too_big" | "dir";
+  text?: string;
+  /** 文本太长，只给了开头 */
+  truncated?: boolean;
+  dataUrl?: string;
+}
+
 export interface GroupSnapshot {
   group: Group;
   topics: Topic[];
@@ -355,13 +493,27 @@ export interface GroupSnapshot {
   spec: string;
 }
 
+/** 打字气泡里显示的东西 */
+export interface StreamView {
+  /**
+   * 会发进群的正文：mode 为 "post" 时是成员正在写的群消息；为 "reply" 时是这一段回答，
+   * 成员这一轮不调用 post_message 的话它会被代发。空串表示还没开始写（显示打字的点）。
+   */
+  text: string;
+  mode: "post" | "reply";
+  /** 不会发进群的过程话（灰色），只给最近一段 */
+  process?: string;
+  /** 正在想的内容，只给最后一小段 */
+  thinking?: string;
+}
+
 /** Hub 推给界面的实时更新 */
 export type HubUpdate =
   | { type: "event"; event: GroupEvent }
   /** 已有事件的内容变了（审批结果、工具调用结果、合并状态） */
   | { type: "event_patch"; event: GroupEvent }
-  /** 成员正在打字：这一轮到目前为止的可见回答；text 为 null 表示这一轮结束、清掉打字气泡 */
-  | { type: "stream"; groupId: string; topicId: string; memberId: string; text: string | null }
+  /** 成员正在打字；view 为 null 表示这一轮结束、清掉打字气泡 */
+  | { type: "stream"; groupId: string; topicId: string; memberId: string; view: StreamView | null }
   | { type: "runtime"; groupId: string; runtime: MemberRuntime }
   | { type: "group"; group: Group }
   | { type: "member"; member: Member }
@@ -372,7 +524,9 @@ export type HubUpdate =
   | { type: "spec"; groupId: string; spec: string }
   | { type: "providers"; providers: ProviderView[] }
   | { type: "roles"; roles: Role[] }
-  | { type: "cards"; cards: Card[] };
+  | { type: "cards"; cards: Card[] }
+  /** 手机审批的状态变了（比如到时间自动关了） */
+  | { type: "remote"; status: RemoteStatus };
 
 /**
  * 界面能调用的全部 Hub 方法。主进程用 ipcMain.handle 暴露，渲染进程经 preload 的 window.aiwg.call 调用。
@@ -385,9 +539,11 @@ export interface HubApi {
   getSnapshot(groupId: string): Promise<GroupSnapshot>;
   /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
   loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
+  /** 搜群记录：按关键词（或 #序号）和发言人找，新的在前 */
+  searchEvents(groupId: string, query: string, opts?: { memberId?: string | null; limit?: number }): Promise<GroupEvent[]>;
   updateGroup(
     groupId: string,
-    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone">>,
+    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove">>,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
   /** 选择项目目录（弹系统对话框），取消时返回 null */
@@ -399,6 +555,15 @@ export interface HubApi {
   sendMessage(groupId: string, topicId: string, text: string, attachments?: AttachmentUpload[]): Promise<GroupEvent>;
   /** 用系统默认程序打开附件（reveal 为 true 时在文件夹里显示）；只认数据目录里的附件 */
   openAttachment(path: string, reveal?: boolean): Promise<void>;
+  /** 截取应用窗口（只截这个窗口，不截桌面），返回一张 PNG，由你决定要不要作为附件发出去 */
+  captureWindow(): Promise<AttachmentUpload>;
+  /** 等你处理的事：审批、派活提议、待合并的 diff 卡、待采纳的讨论结论（新的在前） */
+  listInbox(groupId: string): Promise<InboxItem[]>;
+  // 文件区（只读：项目目录、成员工作区、群附件）
+  listGroupFiles(groupId: string): Promise<GroupFileItem[]>;
+  listProjectDir(groupId: string, relPath: string): Promise<DirEntry[]>;
+  previewGroupFile(groupId: string, path: string): Promise<FilePreview>;
+  openGroupFile(groupId: string, path: string, reveal?: boolean): Promise<void>;
   createTopic(groupId: string, name: string, memberIds: string[] | null): Promise<Topic>;
 
   // 成员
@@ -414,6 +579,24 @@ export interface HubApi {
   ): Promise<{ member: Member; needsConfirm: boolean }>;
   removeMember(memberId: string): Promise<void>;
   interruptMember(memberId: string): Promise<void>;
+  /** 暂停 / 继续：暂停时排队的唤醒留着，不开新的一轮（正在跑的这一轮不受影响） */
+  pauseMember(memberId: string, paused: boolean): Promise<void>;
+  /** 取消一条排队中的唤醒 */
+  cancelQueued(memberId: string, seq: number): Promise<void>;
+  /**
+   * 交接：把一个成员手上的任务交给另一个成员，带上交接说明和它最近的发言；
+   * 都写代码时，下一位开跑前把上一位分支上的改动合进它的分支。askFrom：先叫上一位自己写交接说明。
+   */
+  handOff(input: HandOffInput): Promise<void>;
+
+  // 手机远程审批（局域网）
+  getRemoteStatus(): Promise<RemoteStatus>;
+  /** 开：换新链接，hours 小时后自动关（默认 8）；关：链接立刻失效 */
+  setRemoteEnabled(enabled: boolean, hours?: number): Promise<RemoteStatus>;
+  /** 换链接：旧链接立刻失效 */
+  rotateRemoteLink(): Promise<RemoteStatus>;
+  /** 开新会话：丢掉之前的对话（上下文清空），下次叫醒时靠群聊记录接上。正在跑时先打断 */
+  resetMemberSession(memberId: string): Promise<void>;
   /**
    * 插话：成员正在这个话题里干活时，把这句话塞进它正在跑的这一轮（Claude、Codex 支持）。
    * 没在干活、在别的话题干活、或接入方式不支持时，按普通 @ 排队。消息都会发到群里。
@@ -436,6 +619,8 @@ export interface HubApi {
   mergeArtifact(eventId: number): Promise<GroupEvent>;
   /** 重新试合并 */
   recheckArtifact(eventId: number): Promise<GroupEvent>;
+  /** 审查用的完整 diff：卡上的被截断、又还没合并时，从成员分支重新取（最多 2 MB）；否则就是卡上的 */
+  fullArtifactDiff(eventId: number): Promise<{ diff: string; truncated: boolean }>;
 
   // 讨论模式
   /** 发起讨论：新开一个讨论话题，在 parentTopicId 里放一张讨论卡；轮数 1–10 */
@@ -465,6 +650,14 @@ export interface HubApi {
   saveApiProvider(input: ApiProviderInput): Promise<ProviderView>;
   /** 删除。还有成员在用且没带 force 时不删，返回谁在用 */
   deleteApiProvider(providerId: string, force?: boolean): Promise<ApiProviderUsage>;
+
+  // 自定义 ACP 智能体（任何支持 Agent Client Protocol 的命令行工具）
+  /** 测试启动：起进程、握手、开个空会话读能力，然后关掉；不发提示、不花额度 */
+  testAcpAgent(input: Pick<AcpAgentInput, "name" | "command" | "args">): Promise<AcpTestResult>;
+  /** 新建（不带 id）或编辑 */
+  saveAcpAgent(input: AcpAgentInput): Promise<ProviderView>;
+  /** 删除。还有成员在用且没带 force 时不删，返回谁在用 */
+  deleteAcpAgent(providerId: string, force?: boolean): Promise<ApiProviderUsage>;
 
   // 角色库与名片夹
   listRoles(): Promise<Role[]>;

@@ -82,7 +82,10 @@ export class AnthropicWire implements WireClient {
         }
         case "content_block_start": {
           const b = ev.content_block;
-          if (b.type === "tool_use") blocks.set(ev.index, { kind: "tool", id: b.id, name: b.name, json: "" });
+          if (b.type === "tool_use") {
+            blocks.set(ev.index, { kind: "tool", id: b.id, name: b.name, json: "" });
+            cb.onToolStart?.(String(ev.index), b.name);
+          }
           else if (b.type === "text") {
             blocks.set(ev.index, { kind: "text", id: "", name: "", json: "" });
             if (b.text) {
@@ -100,6 +103,7 @@ export class AnthropicWire implements WireClient {
           } else if (d.type === "input_json_delta") {
             const b = blocks.get(ev.index);
             if (b) b.json += d.partial_json;
+            cb.onToolArgs?.(String(ev.index), d.partial_json);
           } else if (d.type === "thinking_delta") cb.onReasoning?.(d.thinking);
           break;
         }

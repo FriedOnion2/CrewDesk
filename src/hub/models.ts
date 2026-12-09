@@ -124,8 +124,8 @@ export function membersOnMissingModels<M extends { providerId: string; model: st
 }
 
 /**
- * 模型列表实时更新：定时重新问各家 CLI，手动表一改立即刷新，只在真有变化时通知。
- * 界面打开成员卡或窗口重新获得焦点时也可以直接调 refresh()。
+ * 模型列表：软件启动时问一次各家 CLI，之后只在你点「刷新」时再问（不定时自动刷新）；
+ * 手动表一改立即刷新，只在真有变化时通知。
  * 某家这次发现失败时保留上次成功的列表，不会把模型「刷没」。
  */
 export class ModelWatcher {
@@ -146,10 +146,13 @@ export class ModelWatcher {
     return this.lists;
   }
 
-  start(intervalMs = 10 * 60_000): Promise<void> {
+  /** 启动时拿一次；给了 intervalMs 才定时刷新（软件里不用，只靠手动刷新） */
+  start(intervalMs?: number): Promise<void> {
     this.stop();
-    this.timer = setInterval(() => void this.refresh(), intervalMs);
-    this.timer.unref();
+    if (intervalMs) {
+      this.timer = setInterval(() => void this.refresh(), intervalMs);
+      this.timer.unref();
+    }
     return this.refresh();
   }
 

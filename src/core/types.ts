@@ -46,6 +46,10 @@ export type AgentEvent =
   | { kind: "text"; text: string; delta: boolean }
   /** 推理摘要、进度说明等，界面里折叠成工作日志 */
   | { kind: "worklog"; text: string }
+  /** 正在想：推理过程的流式片段，只在打字气泡里实时显示；想完后照常再发一条完整的 worklog */
+  | { kind: "thinking"; text: string }
+  /** 正在写群消息：post_message 等群聊工具的正文写到哪了（每次给到目前为止的完整正文） */
+  | { kind: "draft"; callId: string; text: string }
   | { kind: "tool_call"; callId: string; name: string; input: unknown; viaGroupMcp: boolean }
   | { kind: "tool_result"; callId: string; ok: boolean; summary: string }
   /** CLI 自己的权限请求，Hub 把它变成群里的审批卡；用 respondApproval 回复 */
@@ -57,6 +61,10 @@ export interface Usage {
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
+  /** 这一轮结束时上下文里有多少 token（最后一次模型调用的输入 + 输出） */
+  contextTokens?: number;
+  /** 模型的上下文窗口（接入方式知道的话） */
+  contextWindow?: number;
 }
 
 export type StampedEvent = AgentEvent & { memberId: string; ts: number };
@@ -76,6 +84,11 @@ export interface AgentSession {
   /** 中断正在跑的这一轮，会话保留 */
   interrupt(): Promise<void>;
   respondApproval(requestId: string, decision: "allow" | "deny"): void;
+  /**
+   * 这一轮有没有群聊工具（post_message 等）。CLI 成员总是有；API 成员选了只聊天、
+   * 或者模型不接受工具参数而在运行中降级时没有。没实现就当有。
+   */
+  readonly hasGroupTools?: boolean;
   /** 结束会话并杀掉子进程 */
   dispose(): Promise<void>;
   on(listener: Listener): () => void;

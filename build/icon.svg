@@ -1,7 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 20 20">
-  <rect x="0.5" y="0.5" width="19" height="19" rx="5" fill="#17181b"/>
-  <circle cx="10" cy="5.6" r="1.9" fill="#dd8158"/>
-  <rect x="3.55" y="11.95" width="3.6" height="3.6" rx=".6" transform="rotate(45 5.35 13.75)" fill="#2fb58e"/>
-  <path d="M14.65 11.6 16.75 15.3h-4.2z" fill="#a184e4"/>
-  <circle cx="10" cy="11.2" r="1.35" fill="#5a78ff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs><linearGradient id="qj-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#18213A"/><stop offset="1" stop-color="#0B1220"/></linearGradient></defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#qj-bg)"/>
+  <g fill="none"><path d="M161.35 202.91A82 82 0 0 1 60.02 173.85" stroke="#FF7A59" stroke-width="22" stroke-linecap="round"/><path d="M47.25 142.24A82 82 0 0 1 99.95 50.95" stroke="#4ADE80" stroke-width="22" stroke-linecap="round"/><path d="M133.72 46.2A82 82 0 0 1 209.2 116.59" stroke="#60A5FA" stroke-width="22" stroke-linecap="round"/><circle cx="124" cy="128" r="28" stroke="#FFFFFF" stroke-width="22"/><path d="M152 100V146C152 166 170 167 188 160" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/></g>
 </svg>

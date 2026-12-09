@@ -79,6 +79,8 @@ test("@ 路由：人类 @ 一跳、AI 互相 @ 最多两跳，第三跳不唤醒
   });
   const { hub, group, topicId, events, messages } = await setup([draft("Astra"), draft("Neon")], { adapter });
   try {
+    assert.equal(group.hopLimit, 3, "新群默认 3 跳");
+    await hub.updateGroup(group.id, { hopLimit: 2 });
     await hub.sendMessage(group.id, topicId, "@Astra 开工");
     await waitFor(() => events.some((e) => e.kind === "system" && /跳上限/.test((e.payload as { text: string }).text)), 8000, "跳数上限提示");
     assert.equal(adapter.promptsOf("Astra").length, 1, "Astra 只被人类唤醒一次，Neon 的 @ 是第三跳");
@@ -139,6 +141,9 @@ test("写代码的成员：改动自动提交到自己的分支并发 diff 卡�
     assert.equal(existsSync(join(root, "src", "hello.txt")), false, "合并前主目录没有这个文件");
     // Astra 的工作目录在项目之外
     assert.ok(!adapter.log.starts.find((s) => s.name === "Astra")!.cwd.startsWith(root));
+
+    // 审查用的完整 diff：没截断时就是卡上的
+    assert.deepEqual(await hub.fullArtifactDiff(card.id), { diff: p.diff, truncated: false });
 
     const merged = await hub.mergeArtifact(card.id);
     assert.ok((merged.payload as ArtifactPayload).mergedAt);
@@ -311,7 +316,10 @@ test("主持人派活：确认模式先提议，你确认后才唤醒负责人�
     await waitFor(() => adapter.promptsOf("Astra").length === 1, 8000, "负责人被唤醒");
     assert.match(adapter.promptsOf("Astra")[0]!, /T-1/);
     const astra = (await hub.getSnapshot(group.id)).members.find((m) => m.id === idOf("Astra"))!;
-    assert.deepEqual(astra.scopeGlobs, ["src/login/**"]);
+    // 任务范围不再写进成员本身（SPEC #15），只在任务进行中生效，唤醒提示的任务里能看到
+    assert.deepEqual(astra.scopeGlobs, []);
+    assert.deepEqual(hub.effectiveScope(astra), ["src/login/**"]);
+    assert.match(adapter.promptsOf("Astra")[0]!, /只改负责范围内的文件：src\/login\/\*\*/);
 
     await hub.updateGroup(group.id, { dispatchMode: "manual" });
     createResult = "";
@@ -552,17 +560,19 @@ test("完成任务叫醒主持人：开关打开才叫，同一条消息链最�
   });
   adapter.scripts.set("Astra", async (c) => {
     if (c.prompt.includes("派给你一个任务")) {
-      for (let i = 0; i < 4; i++) await c.tool("update_task", { taskId: "T-1", status: "done" });
+      // 连着两次 done 只算一次；状态变了才叫主持人
+      for (const status of ["done", "done", "blocked", "done", "blocked"]) await c.tool("update_task", { taskId: "T-1", status });
     }
     c.say("好");
   });
   const { hub, group, topicId, events } = await setup([draft("Sonnet", { roleIds: ["host"] }), draft("Astra")], { adapter, hostIndex: 0, dispatchMode: "auto" });
+  const hostWakes = () => adapter.promptsOf("Sonnet").filter((p) => /标为(完成|卡住)/.test(p)).length;
   try {
-    await hub.updateGroup(group.id, { wakeHostOnTaskDone: true });
+    assert.equal(group.wakeHostOnTaskDone, true, "有主持人的新群默认打开");
     await hub.sendMessage(group.id, topicId, "做个 hello");
-    await waitFor(() => adapter.promptsOf("Sonnet").filter((p) => p.includes("标为完成")).length === 3, 10000, "主持人被叫醒 3 次");
+    await waitFor(() => hostWakes() === 3, 10000, "主持人被叫醒 3 次");
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(adapter.promptsOf("Sonnet").filter((p) => p.includes("标为完成")).length, 3, "第 4 次不叫");
+    assert.equal(hostWakes(), 3, "重复的 done 不叫，第 4 次状态变化超过上限也不叫");
     assert.ok(events.some((e) => e.kind === "system" && /已经叫醒主持人 3 次/.test((e.payload as { text: string }).text)));
 
     // 关掉后不叫
@@ -571,7 +581,7 @@ test("完成任务叫醒主持人：开关打开才叫，同一条消息链最�
     await hub.sendMessage(group.id, topicId, "再做一个");
     await waitFor(() => adapter.promptsOf("Astra").length >= 2, 10000, "Astra 第二次干活");
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(adapter.promptsOf("Sonnet").filter((p) => p.includes("标为完成")).length, 3);
+    assert.equal(hostWakes(), 3);
     assert.ok(adapter.promptsOf("Sonnet").length === before + 1, "只因为你的消息被叫醒一次");
   } finally {
     await hub.close();
@@ -711,6 +721,365 @@ test("附件：存进数据目录、文件名清理去重、成员的唤醒提�
     await assert.rejects(hub.openAttachment(join(dbDir, "hub.db")), /只能打开群里上传的附件/);
     await assert.rejects(hub.openAttachment(join(dbDir, "attachments", "..", "hub.db")), /只能打开群里上传的附件/);
     await assert.rejects(hub.openAttachment(atts[0]!.path), /当前环境不能打开文件/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("重复唤醒：排队时已经在上一轮提示里看过的 @ 不再跑；同一条链上的多个 @ 并成一轮", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let astraTurns = 0;
+  adapter.scripts.set("Astra", async (c) => {
+    astraTurns++;
+    if (astraTurns === 1) await gate;
+    c.say(`第 ${astraTurns} 次回复`);
+  });
+  const { hub, group, topicId, messages } = await setup([draft("Astra")], { adapter });
+  try {
+    await hub.sendMessage(group.id, topicId, "@Astra 一");
+    await waitFor(() => astraTurns === 1, 8000, "第一轮开跑");
+    // 第一轮跑着的时候又来了两条（两条不同的人类消息，各自一条链）
+    await hub.sendMessage(group.id, topicId, "@Astra 二");
+    await hub.sendMessage(group.id, topicId, "@Astra 三");
+    release();
+    await waitFor(() => messages().filter((m) => m.fallback).length >= 2, 8000, "两次回复");
+    await new Promise((r) => setTimeout(r, 300));
+    // 第二轮的提示里已经有「二」和「三」：第三次唤醒跳过
+    assert.equal(adapter.promptsOf("Astra").length, 2);
+    assert.match(adapter.promptsOf("Astra")[1]!, /二[\s\S]*三/);
+    assert.equal(messages().filter((m) => m.fallback).length, 2);
+  } finally {
+    await hub.close();
+  }
+
+  // 同一条链：Neon 一轮里 @ 了 Astra 两次，Astra 正忙，两次并成一轮
+  const a2 = new FakeAdapter();
+  let release2!: () => void;
+  const gate2 = new Promise<void>((r) => (release2 = r));
+  let turns2 = 0;
+  a2.scripts.set("Astra", async (c) => {
+    turns2++;
+    if (turns2 === 1) await gate2;
+    c.say("好");
+  });
+  a2.scripts.set("Neon", async (c) => {
+    await c.tool("post_message", { text: "@Astra 先看接口" });
+    await c.tool("post_message", { text: "@Astra 再看文档" });
+  });
+  const s2 = await setup([draft("Astra"), draft("Neon")], { adapter: a2, maxConcurrent: 2 });
+  try {
+    await s2.hub.sendMessage(s2.group.id, s2.topicId, "@Astra @Neon 开工");
+    await waitFor(() => s2.messages().some((m) => m.text === "@Astra 再看文档"), 8000, "Neon 发完");
+    release2();
+    await waitFor(() => turns2 === 2, 8000, "Astra 第二轮");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(a2.promptsOf("Astra").length, 2, "Neon 的两次 @ 合成一轮");
+    const p = a2.promptsOf("Astra")[1]!;
+    assert.match(p, /先看接口/);
+    assert.match(p, /再看文档/);
+    assert.match(p, /另外：/);
+  } finally {
+    await s2.hub.close();
+  }
+});
+
+test("@ 解析：代发的回答、代码和引用里的 @ 不叫人；分享产物不吞总结", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Astra", async (c) => {
+    await c.tool("post_message", { text: "示例：\n```\n@Neon 不该被叫\n```\n行内 `@Neon` 也不算\n> @Neon 引用也不算" });
+  });
+  adapter.scripts.set("Sol", async (c) => {
+    await c.tool("share_artifact", { type: "file", title: "说明", path: "README.md" });
+    c.say("总结：我已经和 @Neon 对过了");
+  });
+  const { hub, group, topicId, messages } = await setup([draft("Astra"), draft("Neon"), draft("Sol")], { adapter });
+  try {
+    await hub.sendMessage(group.id, topicId, "@Astra 举个例子");
+    await waitFor(() => messages().some((m) => m.text.startsWith("示例")), 8000, "Astra 发言");
+    await hub.sendMessage(group.id, topicId, "@Sol 写说明");
+    // 分享了产物但没用 post_message 发总结：总结照常代发
+    await waitFor(() => messages().some((m) => m.fallback), 8000, "总结代发");
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(messages().find((m) => m.fallback)!.text, "总结：我已经和 @Neon 对过了");
+    assert.equal(adapter.promptsOf("Neon").length, 0, "代码、引用和代发正文里的 @ 都没叫醒 Neon");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("CLI 出错：厂商繁忙且还没动手时自动重试；已经发过言就不重跑", async () => {
+  const { CLI_RETRY_DELAYS_MS } = await import("../src/hub/runner.js");
+  const saved = [...CLI_RETRY_DELAYS_MS];
+  CLI_RETRY_DELAYS_MS.splice(0, CLI_RETRY_DELAYS_MS.length, 20, 20);
+  const adapter = new FakeAdapter();
+  let astra = 0;
+  adapter.scripts.set("Astra", async (c) => {
+    astra++;
+    if (astra === 1) return c.fail("API Error: 529 overloaded_error");
+    c.say("这次好了");
+  });
+  let neon = 0;
+  adapter.scripts.set("Neon", async (c) => {
+    neon++;
+    await c.tool("post_message", { text: "我先改了一半" });
+    c.fail("API Error: 529 overloaded_error");
+  });
+  const { hub, group, topicId, events, messages } = await setup([draft("Astra"), draft("Neon")], { adapter });
+  const sys = () => events.filter((e) => e.kind === "system").map((e) => (e.payload as { text: string }).text);
+  try {
+    await hub.sendMessage(group.id, topicId, "@Astra 开工");
+    await waitFor(() => messages().some((m) => m.text === "这次好了"), 8000, "重试成功");
+    assert.equal(astra, 2);
+    assert.ok(sys().some((t) => /自动重试（第 1\/2 次/.test(t)));
+    await hub.sendMessage(group.id, topicId, "@Neon 开工");
+    await waitFor(() => sys().some((t) => /没有自动重跑/.test(t)), 8000, "不重跑提示");
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(neon, 1, "发过言的一轮出错后不重跑");
+  } finally {
+    CLI_RETRY_DELAYS_MS.splice(0, CLI_RETRY_DELAYS_MS.length, ...saved);
+    await hub.close();
+  }
+});
+
+test("全部审批自动通过：写代码成员直接批准并留记录；只读成员照常等；急停关掉且解冻不恢复", async () => {
+  const adapter = new FakeAdapter();
+  const decisions: Record<string, string> = {};
+  adapter.scripts.set("Astra", async (c) => {
+    decisions.astraCli = await c.cliApproval("Bash");
+    decisions.astraMcp = await c.tool("request_approval", { action: "联网装依赖", reason: "npm install zod" });
+  });
+  adapter.scripts.set("Neon", async (c) => {
+    decisions.neon = await c.cliApproval("Bash");
+  });
+  const { hub, group, topicId, events } = await setup([draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" }), draft("Neon")], {
+    adapter,
+    maxConcurrent: 2,
+  });
+  const approvals = () => events.filter((e) => e.kind === "approval").map((e) => ({ id: e.id, memberId: e.memberId, ...(e.payload as ApprovalPayload) }));
+  try {
+    await hub.updateGroup(group.id, { autoApprove: true });
+    await hub.sendMessage(group.id, topicId, "@Astra @Neon 开工");
+    await waitFor(() => decisions.astraMcp !== undefined && approvals().length === 3, 8000, "三张审批卡");
+    assert.equal(decisions.astraCli, "allow");
+    assert.match(decisions.astraMcp!, /allow|批准|通过/);
+    const astraCards = approvals().filter((a) => a.source === "cli" || a.source === "mcp").filter((a) => a.auto);
+    assert.equal(astraCards.length, 2);
+    const logs = events.filter((e) => e.kind === "system").map((e) => (e.payload as { text: string }).text);
+    assert.ok(logs.some((t) => /自动通过 #\d+：Astra 的「Bash/.test(t)));
+    // Neon 只读：卡片还在等你
+    const neonCard = approvals().find((a) => !a.auto && !a.decision)!;
+    assert.ok(neonCard);
+    assert.equal(decisions.neon, undefined);
+    // 急停：拒绝待批、关掉自动通过；解冻后仍是关
+    await hub.emergencyStop(group.id);
+    await waitFor(() => decisions.neon !== undefined, 4000, "Neon 被拒");
+    assert.equal(decisions.neon, "deny");
+    await hub.unfreeze(group.id);
+    assert.equal((await hub.getSnapshot(group.id)).group.autoApprove, false);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("负责范围：任务范围只在任务进行中生效；主持人没声明范围不报重叠；read_history 说明跳过了什么", async () => {
+  const adapter = new FakeAdapter();
+  let history = "";
+  adapter.scripts.set("Opus", async (c) => {
+    if (c.prompt.includes("用户在")) {
+      await c.tool("create_task", { title: "做登录页", owner: "Astra", scopeGlobs: ["src/login/**"] });
+      history = await c.tool("read_history", { since: 0, limit: 100, includeMeta: true });
+    }
+  });
+  adapter.scripts.set("Astra", async (c) => {
+    if (c.prompt.includes("派给你一个任务")) await c.tool("update_task", { taskId: "T-1", status: "done" });
+  });
+  const { hub, group, topicId, events, idOf } = await setup(
+    [draft("Opus", { roleIds: ["host"], permissionTier: "workspace" }), draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace", scopeGlobs: ["src/ui/**"] })],
+    { adapter, hostIndex: 0 },
+  );
+  const warns = () => events.filter((e) => e.kind === "system" && /重叠/.test((e.payload as { text: string }).text));
+  try {
+    await hub.sendMessage(group.id, topicId, "开工");
+    await waitFor(() => history !== "", 8000, "主持人读完历史");
+    const astra = () => (hub as unknown as { store: { getMember(id: string): import("../src/shared/types.js").Member } }).store.getMember(idOf("Astra"));
+    // 主持人没声明范围：Astra 拿到 src/login/** 时不报和主持人重叠
+    assert.equal(warns().length, 0);
+    await waitFor(() => (hub.effectiveScope(astra()).length === 1), 8000, "任务做完，任务范围退出");
+    assert.deepEqual(hub.effectiveScope(astra()), ["src/ui/**"]);
+    assert.deepEqual(astra().scopeGlobs, ["src/ui/**"], "任务范围没写进成员本身");
+    const h = JSON.parse(history) as { items: unknown[]; skippedByKind: Record<string, number>; nextSince: number; hasMore: boolean };
+    assert.ok(Array.isArray(h.items) && h.items.length > 0);
+    assert.equal(typeof h.nextSince, "number");
+    assert.equal(h.hasMore, false);
+    // 任务标为完成会叫醒主持人：等它跑完再关
+    await waitFor(() => adapter.promptsOf("Opus").length === 2, 8000, "主持人被任务完成叫醒");
+    await new Promise((r) => setTimeout(r, 200));
+  } finally {
+    await hub.close();
+  }
+});
+
+test("送达回执、等你处理、暂停和取消排队", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let astra = 0;
+  adapter.scripts.set("Astra", async (c) => {
+    astra++;
+    if (astra === 1) {
+      await gate;
+      await c.tool("request_approval", { action: "联网", reason: "查文档" });
+    }
+    c.say(`第 ${astra} 次`);
+  });
+  adapter.scripts.set("Neon", async () => {
+    /* 只看不说 */
+  });
+  const { hub, group, topicId, events, idOf } = await setup([draft("Astra"), draft("Neon")], { adapter, maxConcurrent: 2 });
+  const delivery = (id: number) => (events.find((e) => e.id === id)!.payload as MessagePayload).delivery ?? {};
+  try {
+    const m1 = await hub.sendMessage(group.id, topicId, "@Astra @Neon 一");
+    await waitFor(() => delivery(m1.id)[idOf("Astra")] === "working", 8000, "Astra 处理中");
+    await waitFor(() => delivery(m1.id)[idOf("Neon")] === "done", 8000, "Neon 处理完但没回话");
+
+    // 暂停 Astra：新来的 @ 排着不跑；取消一条
+    await hub.pauseMember(idOf("Astra"), true);
+    const m2 = await hub.sendMessage(group.id, topicId, "@Astra 二");
+    const runtime = async () => (await hub.getSnapshot(group.id)).runtimes.find((r) => r.memberId === idOf("Astra"))!;
+    assert.equal(delivery(m2.id)[idOf("Astra")], "queued");
+    const rt = await runtime();
+    assert.equal(rt.paused, true);
+    assert.equal(rt.queue!.length, 1);
+    await hub.cancelQueued(idOf("Astra"), rt.queue![0]!.seq);
+    assert.equal((await runtime()).queued, 0);
+    assert.equal(delivery(m2.id)[idOf("Astra")], "cancelled");
+
+    // 第一轮里申请的审批出现在「等你处理」，批了就消失
+    release();
+    await waitFor(() => events.some((e) => e.kind === "approval"), 8000, "审批卡");
+    const inbox = await hub.listInbox(group.id);
+    assert.equal(inbox.length, 1);
+    assert.equal(inbox[0]!.kind, "approval");
+    await hub.decideApproval(inbox[0]!.eventId!, "allow");
+    assert.equal((await hub.listInbox(group.id)).length, 0);
+    await waitFor(() => delivery(m1.id)[idOf("Astra")] === "replied", 8000, "Astra 已回复");
+
+    // 继续：没有排队的了，不会再跑
+    await hub.pauseMember(idOf("Astra"), false);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(astra, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("上下文占用：记录、快满时提醒一次、开新会话清掉", async () => {
+  const adapter = new FakeAdapter();
+  const used = [50_000, 90_000, 95_000, 20_000];
+  let n = 0;
+  adapter.scripts.set("Astra", async (c) => {
+    c.context(used[n++] ?? 10_000, 100_000);
+    c.say(`第 ${n} 轮`);
+  });
+  const { hub, group, topicId, events, idOf } = await setup([draft("Astra")], { adapter });
+  const rt = async () => (await hub.getSnapshot(group.id)).runtimes.find((r) => r.memberId === idOf("Astra"))!;
+  const warns = () => events.filter((e) => e.kind === "system" && /上下文快满了/.test((e.payload as { text: string }).text));
+  const turn = async (i: number) => {
+    await hub.sendMessage(group.id, topicId, `@Astra 第 ${i} 次`);
+    await waitFor(() => n >= i && events.some((e) => e.kind === "message" && (e.payload as MessagePayload).text === `第 ${i} 轮`), 8000, `第 ${i} 轮`);
+  };
+  try {
+    await turn(1);
+    assert.deepEqual((await rt()).context, { used: 50_000, window: 100_000 });
+    assert.equal(warns().length, 0);
+    await turn(2);
+    assert.equal(warns().length, 1);
+    assert.match((warns()[0]!.payload as { text: string }).text, /90%/);
+    await turn(3);
+    assert.equal(warns().length, 1, "同一段只提醒一次");
+
+    await hub.resetMemberSession(idOf("Astra"));
+    assert.equal((await rt()).context, undefined);
+    assert.ok(events.some((e) => e.kind === "system" && /开新会话/.test((e.payload as { text: string }).text)));
+    const startsBefore = adapter.log.starts.length;
+    await turn(4);
+    assert.equal((await rt()).context?.used, 20_000);
+    const fresh = adapter.log.starts.slice(startsBefore);
+    assert.equal(fresh.length, 1, "开了新会话");
+    assert.equal(fresh[0]!.resume, undefined, "不续接旧会话");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("交接：任务改派、交接说明、分支改动跟过去；成员自己交接；先请它写说明", async () => {
+  const adapter = new FakeAdapter();
+  let astraTurns = 0;
+  let opusSawFile = false;
+  let handedBack = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((res) => (release = res));
+  adapter.scripts.set("Astra", async (c) => {
+    astraTurns++;
+    if (astraTurns === 1) {
+      c.write("src/login.ts", "export const login = 1;\n");
+      c.say("登录写了一半");
+      return;
+    }
+    if (c.prompt.includes("调用 hand_off")) {
+      await c.tool("hand_off", { to: "Opus", summary: "登录做完了一半，还差错误提示" });
+      return;
+    }
+    c.say("收到交接");
+  });
+  adapter.scripts.set("Opus", async (c) => {
+    if (c.prompt.includes("交接给你")) {
+      opusSawFile = existsSync(join(c.spec.cwd, "src", "login.ts"));
+      if (handedBack++ > 0) return;
+      await gate;
+      await c.tool("hand_off", { to: "Astra", summary: "还给你：我这边只补了注释" });
+      return;
+    }
+    c.say("在");
+  });
+  const { hub, group, topicId, events, idOf } = await setup(
+    [draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" }), draft("Opus", { roleIds: ["implementer"], permissionTier: "workspace" })],
+    { adapter, maxConcurrent: 2 },
+  );
+  const sys = (re: RegExp) => events.some((e) => e.kind === "system" && re.test((e.payload as { text: string }).text));
+  try {
+    const task = await hub.createTask(group.id, { topicId, title: "登录", ownerId: idOf("Astra"), acceptance: "能登录", scopeGlobs: [] });
+    await waitFor(() => astraTurns >= 1 && events.some((e) => e.kind === "artifact"), 10000, "Astra 第一轮交卡");
+
+    // 你直接交接：任务归 Opus，Opus 被叫醒时带着说明、任务，工作目录里已有 Astra 的改动
+    await hub.handOff({ fromId: idOf("Astra"), toId: idOf("Opus"), note: "接着做错误提示" });
+    const prompts = () => adapter.promptsOf("Opus").filter((p) => p.includes("交接给你"));
+    await waitFor(() => prompts().length >= 1, 10000, "Opus 收到交接");
+    const p1 = prompts()[0]!;
+    assert.match(p1, /交接说明（用户写的）：\n接着做错误提示/);
+    assert.match(p1, /T-1「登录」/);
+    assert.match(p1, /Astra 最近在群里说的：\n- 登录写了一半/);
+    assert.match(p1, /已经把 Astra 分支 .* 上的改动合进了你的分支/);
+    assert.equal(opusSawFile, true, "Opus 的工作目录里有 Astra 写的文件");
+    assert.equal((await hub.getSnapshot(group.id)).tasks.find((t) => t.id === task.id)!.ownerId, idOf("Opus"));
+    assert.ok(sys(/你让 Astra 把T-1「登录」交接给了 Opus/));
+    release();
+
+    // Opus 自己用 hand_off 交回去：任务回到 Astra，Astra 的提示里带着 Opus 写的说明
+    await waitFor(() => adapter.promptsOf("Astra").some((p) => p.includes("还给你：我这边只补了注释")), 10000, "Astra 收到 Opus 的交接");
+    assert.match(adapter.promptsOf("Astra").find((p) => p.includes("还给你"))!, /交接说明（Opus 写的）/);
+    assert.equal((await hub.getSnapshot(group.id)).tasks.find((t) => t.id === task.id)!.ownerId, idOf("Astra"));
+    await waitFor(() => astraTurns >= 2, 10000, "Astra 跑完交接这一轮");
+
+    // 先请 Astra 写交接说明：它被叫醒、调用 hand_off，任务再到 Opus
+    await hub.handOff({ fromId: idOf("Astra"), toId: idOf("Opus"), askFrom: true });
+    await waitFor(() => adapter.promptsOf("Opus").some((p) => p.includes("登录做完了一半，还差错误提示")), 10000, "Opus 收到 Astra 写的交接");
+    assert.equal((await hub.getSnapshot(group.id)).tasks.find((t) => t.id === task.id)!.ownerId, idOf("Opus"));
+    await new Promise((r) => setTimeout(r, 300));
+
+    await assert.rejects(hub.handOff({ fromId: idOf("Astra"), toId: idOf("Astra") }), /不能交接给自己/);
   } finally {
     await hub.close();
   }

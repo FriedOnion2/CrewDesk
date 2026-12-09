@@ -8,6 +8,8 @@ import { Avatar, Badge, Modal } from "./common";
 import { Composer } from "./Composer";
 import { DiscussionBar, isLive, StartDiscussionDialog } from "./Discussion";
 import { EventStream } from "./EventStream";
+import { InboxButton } from "./Inbox";
+import { SearchButton } from "./Search";
 import { IArchive, IChevronDown, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop } from "./icons";
 import { Markdown } from "./Markdown";
 
@@ -51,6 +53,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
   const [hop, setHop] = useState(String(g.hopLimit));
   const [timeout, setTimeoutMin] = useState(String(g.turnTimeoutMin));
   const [wakeHost, setWakeHost] = useState(g.wakeHostOnTaskDone ?? false);
+  const [autoApprove, setAutoApprove] = useState(g.autoApprove ?? false);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
@@ -59,6 +62,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
     setHop(String(g.hopLimit));
     setTimeoutMin(String(g.turnTimeoutMin));
     setWakeHost(g.wakeHostOnTaskDone ?? false);
+    setAutoApprove(g.autoApprove ?? false);
     const onDown = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
@@ -75,7 +79,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone]);
+  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.autoApprove]);
 
   const hopN = Number(hop);
   const toN = Number(timeout);
@@ -83,9 +87,19 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
 
   const save = async () => {
     if (problem) return;
+    if (autoApprove && !g.autoApprove) {
+      const ok = await confirmDialog({
+        title: "打开「全部审批自动通过」？",
+        message:
+          "打开后，写代码成员要跑的命令、联网、你装的外部工具，以及它们用 request_approval 申请的事，都由 Hub 直接批准，不再等你点。成员可能删文件、装依赖、改工作目录以外的东西。每次自动通过都会在群里留一条记录；只读成员的请求仍然等你点；急停会立刻关掉它。只在你信任这些成员、项目有备份时打开。",
+        okText: "我了解，打开",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setBusy(true);
     try {
-      await hub("updateGroup", g.id, { hopLimit: hopN, turnTimeoutMin: toN, wakeHostOnTaskDone: wakeHost });
+      await hub("updateGroup", g.id, { hopLimit: hopN, turnTimeoutMin: toN, wakeHostOnTaskDone: wakeHost, autoApprove });
       setOpen(false);
     } catch {
       /* 已弹 toast */
@@ -108,7 +122,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
               <input type="number" min={0} max={10} step={1} value={hop} onChange={(e) => setHop(e.target.value)} />
               <span>跳</span>
             </div>
-            <em className="hint">每条你的消息最多引出几跳 AI 互相 @；0 表示 AI 之间的 @ 不再唤醒。</em>
+            <em className="hint">你 @ 成员算第 1 跳。设成 3 时：你 @ 主持人 → 主持人 @ 实现者 → 实现者 @ 主持人汇报都能叫醒，再往下 @ 就停；你随时手动 @ 会开一条新链。0 表示只有你的 @ 能叫醒人。</em>
           </label>
           <label className="field">
             <span className="label">单轮超时</span>
@@ -123,6 +137,15 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
             <span>
               成员完成或卡住任务时叫醒主持人
               <em className="hint">每条消息链最多叫醒 3 次，防止来回循环{g.hostMemberId ? "" : "；现在没有主持人，设了主持人才起作用"}。</em>
+            </span>
+          </label>
+          <label className={cx("check", autoApprove && "danger")}>
+            <input type="checkbox" checked={autoApprove} disabled={g.frozen && !g.autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} />
+            <span>
+              全部审批自动通过（危险）
+              <em className="hint">
+                管的是成员自己的权限请求（命令、联网、外部工具）和它们的 request_approval，每次留记录；只读成员不放行；急停时自动关掉。「派活方式」里的派活确认是另一回事，不受影响。
+              </em>
             </span>
           </label>
           {problem && <div className="field-err">{problem}</div>}
@@ -180,6 +203,11 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
               已冻结
             </Badge>
           )}
+          {g.autoApprove && !g.frozen && (
+            <Badge tone="warn" title="写代码成员的审批由 Hub 自动通过，群设置里可以关掉；急停也会关掉">
+              审批自动通过
+            </Badge>
+          )}
         </div>
         <div className="chead-sub">
           <span className="chead-path mono" title={g.rootDir}>
@@ -215,6 +243,8 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
             <span className="btn-label">发起讨论</span>
           </button>
         )}
+        <InboxButton snap={snap} />
+        <SearchButton snap={snap} />
         <span className="vsep" />
         <GroupSettings snap={snap} onArchive={g.status === "active" ? () => void archive() : undefined} />
         <button className={cx("icon-btn", railOpen && "on")} onClick={onToggleRail} title={railOpen ? "收起成员栏" : "展开成员栏"} aria-label="成员栏" aria-pressed={railOpen}>

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- 汇流 Tributary：三条分支汇进一条主干 = 各自的 worktree 分支合并成一份代码 -->
+  <defs>
+    <linearGradient id="t-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#123B44"/>
+      <stop offset="1" stop-color="#0B1B2B"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="url(#t-bg)"/>
+  <g fill="none" stroke-width="18" stroke-linecap="round">
+    <path d="M72 58 C72 118 128 112 128 158" stroke="#FF7A59"/>
+    <path d="M128 58 V158" stroke="#4ADE80"/>
+    <path d="M184 58 C184 118 128 112 128 158" stroke="#60A5FA"/>
+  </g>
+  <path d="M128 150 V196" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="72" cy="56" r="17" fill="#FF7A59"/>
+  <circle cx="128" cy="56" r="17" fill="#4ADE80"/>
+  <circle cx="184" cy="56" r="17" fill="#60A5FA"/>
+  <circle cx="128" cy="204" r="22" fill="#FFFFFF"/>
+  <circle cx="128" cy="204" r="9" fill="#0B1B2B"/>
+</svg>

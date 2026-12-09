@@ -20,17 +20,31 @@ const METHODS = [
   "createGroup",
   "getSnapshot",
   "loadEarlier",
+  "searchEvents",
   "updateGroup",
   "archiveGroup",
   "pickDirectory",
   "inspectDirectory",
   "sendMessage",
   "openAttachment",
+  "captureWindow",
+  "listInbox",
+  "listGroupFiles",
+  "listProjectDir",
+  "previewGroupFile",
+  "openGroupFile",
   "createTopic",
   "addMember",
   "updateMember",
   "removeMember",
   "interruptMember",
+  "pauseMember",
+  "cancelQueued",
+  "resetMemberSession",
+  "handOff",
+  "getRemoteStatus",
+  "setRemoteEnabled",
+  "rotateRemoteLink",
   "steerMember",
   "previewRoleCard",
   "emergencyStop",
@@ -41,6 +55,7 @@ const METHODS = [
   "confirmTask",
   "mergeArtifact",
   "recheckArtifact",
+  "fullArtifactDiff",
   "startDiscussion",
   "stopDiscussion",
   "adoptConclusion",
@@ -53,6 +68,9 @@ const METHODS = [
   "testApiProvider",
   "saveApiProvider",
   "deleteApiProvider",
+  "testAcpAgent",
+  "saveAcpAgent",
+  "deleteAcpAgent",
   "listRoles",
   "saveRole",
   "deleteRole",
@@ -96,7 +114,7 @@ function createWindow(): BrowserWindow {
     height: 920,
     minWidth: 1024,
     minHeight: 640,
-    title: "AI 工作群",
+    title: "群匠",
     backgroundColor: windowBg(),
     autoHideMenuBar: true,
     webPreferences: {
@@ -122,7 +140,9 @@ function createWindow(): BrowserWindow {
 
 async function main(): Promise<void> {
   // 换了数据目录（自测、多份数据）就用各自的 Electron 配置目录，单实例锁也按数据目录分开
+  // 产品改过名：Electron 配置目录固定用老名字 ai-workgroup，里面有加密 API Key 用的系统密钥，换目录就解不开了
   if (process.env.AIWG_HOME) app.setPath("userData", join(DATA_DIR, "electron"));
+  else app.setPath("userData", join(app.getPath("appData"), "ai-workgroup"));
   if (!app.requestSingleInstanceLock()) {
     // 同一个数据库只能有一个 Hub
     app.quit();
@@ -159,6 +179,11 @@ async function main(): Promise<void> {
       if (reveal) return shell.showItemInFolder(p);
       const err = await shell.openPath(p);
       if (err) throw new Error(`打不开这个文件：${err}`);
+    },
+    captureWindow: async () => {
+      if (!win) throw new Error("窗口还没打开");
+      const img = await win.webContents.capturePage();
+      return new Uint8Array(img.toPNG());
     },
     pickDirectory: async () => {
       const r = await dialog.showOpenDialog(win!, { title: "选择项目目录", properties: ["openDirectory", "createDirectory"] });
@@ -209,7 +234,7 @@ app.on("window-all-closed", () => {
 });
 
 main().catch((e: unknown) => {
-  dialog.showErrorBox("AI 工作群启动失败", e instanceof Error ? (e.stack ?? e.message) : String(e));
+  dialog.showErrorBox("群匠启动失败", e instanceof Error ? (e.stack ?? e.message) : String(e));
   app.exit(1);
 });
 

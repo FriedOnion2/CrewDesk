@@ -283,3 +283,26 @@ export function prettyPath(p: string): string {
   const m = /[\\/](?:ro|rw)-[0-9a-f-]{8,}[\\/](.+)$/i.exec(p);
   return m ? m[1]!.replace(/\\/g, "/") : p;
 }
+
+/**
+ * 「带上我的插件、MCP 和技能」实际意味着什么：按接入方式如实说明（SPEC #5 #16）。
+ * 不只继承能力，也继承你写的行为规则；精简模式也不是每家都能完全隔离。
+ */
+export function setupDisclosure(providerId: string, inherit: boolean): string {
+  if (providerId === "claude") {
+    return inherit
+      ? "Claude 会加载你的用户、项目和本地设置：插件、MCP、技能，也包括你写在 CLAUDE.md 和 settings 里的规则和权限设置。成员的行为可能因此和你单独用 Claude Code 时一样带着这些习惯。"
+      : "精简：不读你的任何 Claude 设置和 MCP，只有群聊工具。";
+  }
+  if (providerId === "codex") {
+    return inherit
+      ? "Codex 会读你的 ~/.codex：config.toml 里的模型和沙箱设置、MCP、插件，以及 AGENTS.md 里的规则。"
+      : "精简：优先给成员一个独立的 Codex 配置目录（连 AGENTS.md 都不读；Windows 上沙箱用 unelevated，部分需要管理员权限的命令可能会失败）。做不到时（比如用 ChatGPT 账号登录）退回部分隔离：插件和 MCP 关掉，但仍会读你的 ~/.codex/AGENTS.md，工作日志里会提示。";
+  }
+  if (providerId === "agy") {
+    return inherit
+      ? "Antigravity 会用你本机的全局配置和 MCP。"
+      : "Antigravity 目前做不到配置隔离：勾不勾都会读你本机的全局配置，这里只是不额外加东西。";
+  }
+  return inherit ? "会带上这个 CLI 在本机的个人配置，包括其中的规则。" : "尽量不带个人配置；能隔离到什么程度取决于这个 CLI。";
+}

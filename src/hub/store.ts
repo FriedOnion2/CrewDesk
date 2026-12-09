@@ -17,6 +17,12 @@ export interface MemberState {
   lastSeenByTopic?: Record<string, number>;
   usage: Usage;
   turns: number;
+  /** 最近一天（本机日期）的用量 */
+  daily?: { day: string; usage: Usage; turns: number };
+  /** 开这个会话时继承的本机配置文件的修改时间；warnedFor：已经为哪一版变化提醒过 */
+  config?: { stamp: Record<string, number>; warnedFor?: string };
+  /** 上一轮结束时的上下文占用；warned：已经提醒过快满了 */
+  context?: { used: number; window?: number; warned?: boolean };
 }
 
 const SCHEMA_VERSION = 3;
@@ -262,6 +268,42 @@ export class Store {
       .all(...params, limit) as unknown as EventRow[];
     const events = rows.map(toEvent);
     return newestFirst ? events.reverse() : events;
+  }
+
+  /**
+   * 搜群记录：每个词都要出现（payload 先用 LIKE 粗筛，再按能显示的文字细筛），新的在前。
+   * memberId：只看某位成员；null 只看你和系统；undefined 不限。
+   */
+  searchEvents(groupId: string, terms: string[], opts: { memberId?: string | null; limit?: number; match: (e: GroupEvent) => boolean }): GroupEvent[] {
+    const where = ["group_id = ?", "kind NOT IN ('discussion')"];
+    const params: SQLInputValue[] = [groupId];
+    if (opts.memberId === null) where.push("member_id IS NULL");
+    else if (opts.memberId) {
+      where.push("member_id = ?");
+      params.push(opts.memberId);
+    }
+    // JSON 里引号和反斜杠被转义过，带这些字符的词只在细筛时比
+    for (const t of terms.filter((w) => !/["\\]/.test(w))) {
+      where.push("payload LIKE ? ESCAPE '\\'");
+      params.push(`%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
+    }
+    const limit = opts.limit ?? 50;
+    const out: GroupEvent[] = [];
+    const stmt = this.db.prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} AND id < ? ORDER BY id DESC LIMIT 500`);
+    let before = Number.MAX_SAFE_INTEGER;
+    // 最多翻 20 页（1 万条候选），防止很泛的词把整张表扫一遍
+    for (let page = 0; page < 20 && out.length < limit; page++) {
+      const rows = stmt.all(...params, before) as unknown as EventRow[];
+      if (!rows.length) break;
+      for (const r of rows) {
+        const e = toEvent(r);
+        if (opts.match(e)) out.push(e);
+        if (out.length >= limit) break;
+      }
+      before = Number(rows[rows.length - 1]!.id);
+      if (rows.length < 500) break;
+    }
+    return out;
   }
 
   latestEventId(groupId: string): number {

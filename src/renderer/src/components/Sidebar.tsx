@@ -5,9 +5,9 @@ import { bridge, isMock } from "../bridge";
 import { useApp } from "../store";
 import { cx, fmtAgo, groupColor } from "../util";
 import { Kbd, MOD_KEY, Skeleton } from "./common";
-import { AppMark, ICard, IChevronRight, IMonitor, IMoon, IPlug, IPlus, IRole, ISearch, ISnow, ISun } from "./icons";
+import { AppMark, ICard, IChevronRight, IMonitor, IMoon, IPhone, IPlug, IPlus, IRole, ISearch, ISnow, ISun } from "./icons";
 
-export type GlobalPage = "providers" | "roles" | "cards";
+export type GlobalPage = "providers" | "roles" | "cards" | "remote";
 
 function GroupRow({ g, active }: { g: Group; active: boolean }) {
   const preview = useApp((s) => s.previews[g.id]);
@@ -43,6 +43,7 @@ function GroupRow({ g, active }: { g: Group; active: boolean }) {
 }
 
 export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: () => void; onOpenPage: (p: GlobalPage) => void; onSwitcher: () => void }) {
+  const remoteOn = useApp((s) => s.remoteOn);
   const ready = useApp((s) => s.ready);
   const groups = useApp((s) => s.groups);
   const activeId = useApp((s) => s.activeGroupId);
@@ -56,7 +57,7 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
       <div className="side-top">
         <div className="brand">
           <AppMark size={20} />
-          <span>AI 工作群</span>
+          <span>群匠</span>
           {isMock && (
             <span className="mock-tag" title="没有检测到 window.aiwg，正在用内存里的示例数据">
               示例
@@ -121,6 +122,11 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
         <button className="side-link" onClick={() => onOpenPage("cards")}>
           <ICard />
           名片夹
+        </button>
+        <button className="side-link" onClick={() => onOpenPage("remote")} title="手机扫码，在手机上批准审批、确认派活、急停">
+          <IPhone />
+          手机审批
+          {remoteOn && <span className="side-dot" title="已打开" />}
         </button>
         <ThemeSwitch />
       </div>

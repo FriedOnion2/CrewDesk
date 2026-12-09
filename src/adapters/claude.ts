@@ -12,6 +12,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { BaseSession, groupRules } from "../core/base-session.js";
+import { DraftTracker } from "../core/draft.js";
 import type { Effort, MemberSpec, ModelInfo, ProviderAdapter, SessionOptions } from "../core/types.js";
 
 const GROUP_SERVER = "group_chat";
@@ -111,6 +112,11 @@ export class ClaudeSession extends BaseSession {
   private pump: Promise<void> | undefined;
   private approvals = new Map<string, (r: PermissionResult) => void>();
   private interrupting = false;
+  /** 主代理最后一次模型调用的输入 + 输出 */
+  private lastContext = 0;
+  /** 正在写的群消息：按内容块序号攒 post_message 的参数 */
+  private drafts = new DraftTracker();
+  private blockIds = new Map<number, string>();
 
   constructor(
     member: MemberSpec,
@@ -229,14 +235,31 @@ export class ClaudeSession extends BaseSession {
         // 只转发主会话的文字增量；子代理的输出不进群
         if (msg.parent_tool_use_id !== null) return;
         const ev = msg.event;
-        if (ev.type === "content_block_delta" && ev.delta.type === "text_delta" && ev.delta.text) {
-          this.emit({ kind: "text", text: ev.delta.text, delta: true });
+        if (ev.type === "message_start") {
+          this.drafts.clear();
+          this.blockIds.clear();
+        } else if (ev.type === "content_block_start" && ev.content_block.type === "tool_use") {
+          const b = ev.content_block;
+          this.blockIds.set(ev.index, b.id);
+          if (b.name.startsWith(GROUP_TOOL_PREFIX)) this.drafts.start(b.id, b.name);
+        } else if (ev.type === "content_block_delta") {
+          const d = ev.delta;
+          if (d.type === "text_delta" && d.text) this.emit({ kind: "text", text: d.text, delta: true });
+          else if (d.type === "thinking_delta" && d.thinking) this.emit({ kind: "thinking", text: d.thinking });
+          else if (d.type === "input_json_delta") {
+            const id = this.blockIds.get(ev.index);
+            const text = id ? this.drafts.push(id, d.partial_json) : undefined;
+            if (id && text !== undefined) this.emit({ kind: "draft", callId: id, text });
+          }
         }
         return;
       }
       case "assistant": {
         // 子代理的输出不是成员的回答：文字进工作日志，工具调用照常显示（带上「子代理」），让你看得到过程
         const sub = msg.parent_tool_use_id !== null;
+        const u = msg.message.usage;
+        // 主代理最后一次调用的输入 + 输出 ≈ 这一轮结束时的上下文
+        if (!sub && u) this.lastContext = u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + u.output_tokens;
         for (const block of msg.message.content) {
           if (block.type === "text" && block.text) {
             if (sub) this.emit({ kind: "worklog", text: `子代理：${block.text}` });
@@ -279,6 +302,8 @@ export class ClaudeSession extends BaseSession {
             inputTokens: msg.usage.input_tokens + (msg.usage.cache_read_input_tokens ?? 0) + (msg.usage.cache_creation_input_tokens ?? 0),
             outputTokens: msg.usage.output_tokens,
             cachedInputTokens: msg.usage.cache_read_input_tokens,
+            ...(this.lastContext ? { contextTokens: this.lastContext } : {}),
+            ...contextWindowOf(msg.modelUsage, this.member.model),
           },
         });
         this.emit({ kind: "status", state: "idle" });
@@ -288,6 +313,14 @@ export class ClaudeSession extends BaseSession {
         return;
     }
   }
+}
+
+/** SDK 的 modelUsage 里带每个模型的上下文窗口：优先成员选的模型，否则取最大的 */
+function contextWindowOf(modelUsage: Record<string, { contextWindow?: number }> | undefined, model: string): { contextWindow?: number } {
+  const entries = Object.entries(modelUsage ?? {});
+  const hit = entries.find(([k]) => k === model || k.startsWith(model))?.[1]?.contextWindow;
+  const w = hit ?? Math.max(0, ...entries.map(([, v]) => v.contextWindow ?? 0));
+  return w ? { contextWindow: w } : {};
 }
 
 export class ClaudeAdapter implements ProviderAdapter {

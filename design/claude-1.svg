@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- 合众 Quorum：一个 @，外圈拆成三段不同颜色 = 三位成员，被 @ 才开工 -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#0B1220"/>
+  <g fill="none" stroke-width="22" stroke-linecap="round">
+    <path d="M164.8 203.5 A84 84 0 0 1 55.3 170" stroke="#FF7A59"/>
+    <path d="M46.5 148.3 A84 84 0 0 1 102 48.1" stroke="#4ADE80"/>
+    <path d="M125.1 44.1 A84 84 0 0 1 212 128" stroke="#60A5FA"/>
+    <circle cx="126" cy="128" r="28" stroke="#FFFFFF"/>
+    <path d="M154 100 V146 C154 164 168 172 186 166" stroke="#FFFFFF"/>
+  </g>
+</svg>

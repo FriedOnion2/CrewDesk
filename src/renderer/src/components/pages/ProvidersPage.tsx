@@ -7,6 +7,8 @@ import { providerColor, providerFamily } from "../../util";
 import { Badge, Modal, Segmented, VendorGlyph } from "../common";
 import { IAlert, IEdit, IPlus, IRefresh, ISpinner } from "../icons";
 import { ApiImportModal } from "./ApiImportModal";
+import { AcpAgentModal } from "./AcpAgentModal";
+import { formatArgs } from "../../../../shared/acp-agents.js";
 
 function ProviderBlock({ p, onEdit }: { p: ProviderView; onEdit: (p: ProviderView) => void }) {
   const [refreshing, setRefreshing] = useState(false);
@@ -46,18 +48,19 @@ function ProviderBlock({ p, onEdit }: { p: ProviderView; onEdit: (p: ProviderVie
     }
   };
   const removeApi = async () => {
+    const method = p.acp ? "deleteAcpAgent" : "deleteApiProvider";
     try {
-      const r = await hub("deleteApiProvider", p.id);
+      const r = await hub(method, p.id);
       if (r.deleted) return toast(`已删除「${p.label}」`, "info");
       const who = r.usedBy.map((u) => `「${u.groupName}」的 ${u.memberName}`).join("、");
       const ok = await confirmDialog({
         title: `还有 ${r.usedBy.length} 个成员在用「${p.label}」`,
-        message: `${who} 用的是这个接入。删掉后它们被叫醒时会报错「没有找到接入方式」，需要换个模型或移出群。加密保存的 Key 也会一起删掉。确定删除？`,
+        message: `${who} 用的是这个接入。删掉后它们被叫醒时会报错「没有找到接入方式」，需要换个模型或移出群。${p.acp ? "" : "加密保存的 Key 也会一起删掉。"}确定删除？`,
         okText: "仍然删除",
         danger: true,
       });
       if (ok) {
-        await hub("deleteApiProvider", p.id, true);
+        await hub(method, p.id, true);
         toast(`已删除「${p.label}」`, "info");
       }
     } catch {
@@ -79,8 +82,9 @@ function ProviderBlock({ p, onEdit }: { p: ProviderView; onEdit: (p: ProviderVie
           <b>
             {p.label}
             {p.api && <Badge tone="info">{API_KIND_LABEL[p.api.kind]} API</Badge>}
+            {p.acp && <Badge tone="info">ACP</Badge>}
           </b>
-          <span className="mono">{p.api ? p.api.baseUrl : p.id}</span>
+          <span className="mono">{p.api ? p.api.baseUrl : p.acp ? `${p.acp.command} ${formatArgs(p.acp.args)}` : p.id}</span>
         </div>
         {p.loaded ? (
           <Badge tone="ok" dot>
@@ -90,7 +94,7 @@ function ProviderBlock({ p, onEdit }: { p: ProviderView; onEdit: (p: ProviderVie
           <Badge tone="mute">未刷新</Badge>
         )}
         <span className="grow" />
-        {p.api ? (
+        {p.api || p.acp ? (
           <>
             <button className="btn sm" onClick={() => onEdit(p)}>
               <IEdit size={14} />
@@ -201,8 +205,11 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
   const providers = useApp((s) => s.providers);
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState<ProviderView | "new" | null>(null);
-  const cli = providers.filter((p) => !p.api);
+  const [acpEditing, setAcpEditing] = useState<ProviderView | "new" | null>(null);
+  const cli = providers.filter((p) => !p.api && !p.acp);
   const apis = providers.filter((p) => p.api);
+  const acps = providers.filter((p) => p.acp);
+  const edit = (p: ProviderView) => (p.acp ? setAcpEditing(p) : setImporting(p));
   const refreshAll = async () => {
     setBusy(true);
     try {
@@ -218,9 +225,9 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
       wide
       noAutoFocus
       title="模型与接入"
-      subtitle="本机的 CLI 和导入的 API 模型、它们的模型列表，以及每家同时能跑几个成员。"
+      subtitle="本机的 CLI、自定义 ACP 智能体和导入的 API 模型，它们的模型列表，以及每家同时能跑几个成员。"
       // 导入弹窗开着时 Esc 只关导入弹窗
-      onClose={importing ? () => undefined : onClose}
+      onClose={importing || acpEditing ? () => undefined : onClose}
       footer={
         <>
           <span className="hint grow">CLI 的模型列表由各家 CLI 自己报告；新模型没出现时可以先手动添加 id。</span>
@@ -236,7 +243,21 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
     >
       {providers.length === 0 && <p className="mute">还没有接入方式。</p>}
       {cli.map((p) => (
-        <ProviderBlock key={p.id} p={p} onEdit={setImporting} />
+        <ProviderBlock key={p.id} p={p} onEdit={edit} />
+      ))}
+      <div className="prov-section">
+        <div>
+          <h3>自定义 ACP 智能体</h3>
+          <p className="hint">本机任何支持 Agent Client Protocol 的命令行工具（Gemini CLI、Qwen Code、OpenCode、Goose…）。填上启动命令就能拉进群，会话、权限请求、工具调用都走 ACP。</p>
+        </div>
+        <button className="btn sm" onClick={() => setAcpEditing("new")}>
+          <IPlus size={14} />
+          添加智能体
+        </button>
+      </div>
+      {acps.length === 0 && <p className="mute prov-empty">还没有添加。点「添加智能体」，选一个常见写法或填自己的命令，先测试启动再保存。</p>}
+      {acps.map((p) => (
+        <ProviderBlock key={p.id} p={p} onEdit={edit} />
       ))}
       <div className="prov-section">
         <div>
@@ -250,9 +271,10 @@ export function ProvidersPage({ onClose }: { onClose: () => void }) {
       </div>
       {apis.length === 0 && <p className="mute prov-empty">还没有导入。点「导入 API 模型」，粘贴连接信息或手填 Base URL 和 Key。</p>}
       {apis.map((p) => (
-        <ProviderBlock key={p.id} p={p} onEdit={setImporting} />
+        <ProviderBlock key={p.id} p={p} onEdit={edit} />
       ))}
       {importing && <ApiImportModal editing={importing === "new" ? undefined : importing} onClose={() => setImporting(null)} />}
+      {acpEditing && <AcpAgentModal editing={acpEditing === "new" ? undefined : acpEditing} onClose={() => setAcpEditing(null)} />}
     </Modal>
   );
 }

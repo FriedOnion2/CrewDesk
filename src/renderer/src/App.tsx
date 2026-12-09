@@ -9,6 +9,7 @@ import { IBranch, ICheck, IFolder, IMerge, IPlug, IPlus, IShield } from "./compo
 import { MemberPanel } from "./components/MemberPanel";
 import { CardsPage } from "./components/pages/CardsPage";
 import { ProvidersPage } from "./components/pages/ProvidersPage";
+import { RemotePage } from "./components/pages/RemotePage";
 import { RolesPage } from "./components/pages/RolesPage";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { Sidebar, type GlobalPage } from "./components/Sidebar";
@@ -83,6 +84,7 @@ export function App() {
       )}
       {wizard && <CreateGroupWizard onClose={() => setWizard(false)} />}
       {page === "providers" && <ProvidersPage onClose={() => setPage(null)} />}
+      {page === "remote" && <RemotePage onClose={() => setPage(null)} />}
       {page === "roles" && <RolesPage onClose={() => setPage(null)} />}
       {page === "cards" && <CardsPage onClose={() => setPage(null)} />}
       {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}

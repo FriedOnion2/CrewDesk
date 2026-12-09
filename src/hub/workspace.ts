@@ -5,7 +5,7 @@ import { mkdir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, relative, resolve } from "node:path";
 
-const IDENTITY = ["-c", "user.name=AI 工作群", "-c", "user.email=ai-workgroup@localhost"];
+const IDENTITY = ["-c", "user.name=群匠", "-c", "user.email=ai-workgroup@localhost"];
 
 export class GitError extends Error {
   constructor(
@@ -71,10 +71,10 @@ export async function prepareProject(projectDir: string, opts: { commitExisting?
     const files = opts.commitExisting ? await countFiles(dir, 1) : 0;
     if (files > 0) {
       await git(dir, "add", "-A");
-      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始提交：建群前已有的文件（AI 工作群）"]);
+      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始提交：建群前已有的文件（群匠）"]);
       did.push("把已有的文件做成了初始提交");
     } else {
-      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始化（AI 工作群）"]);
+      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始化（群匠）"]);
       did.push("补了一个空的初始提交");
     }
   }
@@ -195,7 +195,7 @@ export async function commitFile(projectDir: string, rel: string, message: strin
   return true;
 }
 
-/** 有你的 git 身份就用你的；没配置时用「AI 工作群」，避免提交失败 */
+/** 有你的 git 身份就用你的；没配置时用「群匠」，避免提交失败 */
 async function gitWithIdentity(cwd: string, args: string[]): Promise<string> {
   try {
     return await git(cwd, ...args);
@@ -352,6 +352,24 @@ export async function mergeBranch(projectDir: string, branch: string, message: s
     // 合并失败时退回原样，不把半合并状态留在你的仓库里
     await git(projectDir, "merge", "--abort").catch(() => undefined);
     throw e;
+  }
+}
+
+/**
+ * 把另一条分支合进某个 worktree 当前的分支（交接时把上一位的改动带过来）。
+ * 有冲突就退回原样，返回冲突文件。
+ */
+export async function mergeIntoWorktree(cwd: string, branch: string, message: string): Promise<{ ok: true; already: boolean } | { ok: false; conflicts: string[]; error: string }> {
+  const before = await git(cwd, "rev-parse", "HEAD");
+  try {
+    await gitWithIdentity(cwd, ["merge", "--no-ff", "--no-edit", "-q", "-m", message, branch]);
+    return { ok: true, already: (await git(cwd, "rev-parse", "HEAD")) === before };
+  } catch (e) {
+    const conflicts = (await git(cwd, "diff", "--name-only", "--diff-filter=U").catch(() => ""))
+      .split(/\r?\n/)
+      .filter(Boolean);
+    await git(cwd, "merge", "--abort").catch(() => undefined);
+    return { ok: false, conflicts, error: e instanceof Error ? e.message : String(e) };
   }
 }
 

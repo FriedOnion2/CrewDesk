@@ -3,6 +3,7 @@
 // 用到的协议方法（见 vendor/codex-protocol/ClientRequest.ts / ServerNotification.ts / ServerRequest.ts）：
 //   客户端 → 服务端：initialize, initialized(通知), thread/start, thread/resume, turn/start, turn/interrupt, model/list
 //   服务端 → 客户端通知：turn/started, turn/completed, item/started, item/completed, item/agentMessage/delta,
+//     item/reasoning/summaryTextDelta, item/reasoning/summaryPartAdded,
 //     thread/tokenUsage/updated, error, warning, configWarning, mcpServer/startupStatus/updated, model/rerouted,
 //     serverRequest/resolved
 //   服务端 → 客户端请求（审批）：item/commandExecution/requestApproval, item/fileChange/requestApproval,
@@ -61,6 +62,7 @@ export class CodexAdapter implements ProviderAdapter {
     const catalog = await readCatalog().catch(() => [] as ModelInfo[]);
     try {
       const models = await listModelsViaAppServer();
+      if (models.length === 0 && catalog.length) return catalog;
       const ctx = new Map(catalog.map((m) => [m.id, m.contextWindow]));
       return models.map((m) => ({ ...m, contextWindow: m.contextWindow ?? ctx.get(m.id) }));
     } catch (e) {
@@ -204,6 +206,9 @@ class CodexSession extends BaseSession {
   // 服务端会重放旧值（中断时、resume 后），重放的 total 不变，所以按 total 的增量累计这一轮的用量。
   private prevTotal: TokenUsageBreakdown | undefined;
   private turnUsageAcc: TokenUsageBreakdown = { ...ZERO };
+  /** 最近一次模型调用的 total ≈ 当前上下文；窗口由 app-server 报 */
+  private lastContext = 0;
+  private contextWindow = 0;
   private turnSawModelItem = false;
   private turnError: string | undefined;
 
@@ -385,6 +390,13 @@ class CodexSession extends BaseSession {
         this.turnSawModelItem = true;
         this.emit({ kind: "text", text: p.delta, delta: true });
         break;
+      // 推理摘要边想边显示；想完 item/completed 时照常记一条完整的工作日志
+      case "item/reasoning/summaryTextDelta":
+        if (p.delta) this.emit({ kind: "thinking", text: p.delta });
+        break;
+      case "item/reasoning/summaryPartAdded":
+        this.emit({ kind: "thinking", text: "\n\n" });
+        break;
       case "item/started":
         if (p.item?.type !== "userMessage") this.turnSawModelItem = true;
         this.onItemStarted(p.item as ThreadItem);
@@ -393,7 +405,9 @@ class CodexSession extends BaseSession {
         this.onItemCompleted(p.item as ThreadItem);
         break;
       case "thread/tokenUsage/updated": {
-        const { total, last } = p.tokenUsage as { total: TokenUsageBreakdown; last: TokenUsageBreakdown };
+        const { total, last, modelContextWindow } = p.tokenUsage as { total: TokenUsageBreakdown; last: TokenUsageBreakdown; modelContextWindow?: number | null };
+        if (last?.totalTokens) this.lastContext = last.totalTokens;
+        if (modelContextWindow) this.contextWindow = modelContextWindow;
         const prev = this.prevTotal;
         // resume 后第一次收到时不知道旧的 total：只有本轮模型已经产出过东西，这条才是真实的一次调用而不是重放
         const delta = prev ? diff(total, prev) : this.turnInFlight && this.turnSawModelItem ? last : ZERO;
@@ -524,7 +538,13 @@ class CodexSession extends BaseSession {
   private turnUsage(): Usage | undefined {
     const u = this.turnUsageAcc;
     if (u.totalTokens === 0) return undefined; // 这一轮没有新的模型调用（例如刚开始就被中断）
-    return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, cachedInputTokens: u.cachedInputTokens };
+    return {
+      inputTokens: u.inputTokens,
+      outputTokens: u.outputTokens,
+      cachedInputTokens: u.cachedInputTokens,
+      ...(this.lastContext ? { contextTokens: this.lastContext } : {}),
+      ...(this.contextWindow ? { contextWindow: this.contextWindow } : {}),
+    };
   }
 
   private onServerRequest(id: RequestId, method: string, p: any): void {

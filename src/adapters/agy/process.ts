@@ -12,6 +12,11 @@ export interface AgyProcessOptions {
   exe?: string;
   /** 额外的 `agy acp` 参数，例如 ["--process-per-session"] */
   extraArgs?: string[];
+  /** 通用 ACP 智能体：完整的启动命令和参数（给了就不用 agy） */
+  command?: string;
+  args?: string[];
+  /** 报错时怎么称呼这个进程，默认「agy acp」 */
+  label?: string;
   /** 原始 ACP 流量 / stderr / 非 JSON 行的旁路（调试用） */
   onRaw?: (dir: "in" | "out" | "stderr" | "noise", line: string) => void;
 }
@@ -46,8 +51,12 @@ export class AgyAcpProcess {
 
   constructor(private readonly opts: AgyProcessOptions = {}) {}
 
+  get label(): string {
+    return this.opts.label ?? "agy acp";
+  }
+
   get agent(): acp.ClientContext {
-    if (!this.conn) throw new Error("agy acp 尚未启动");
+    if (!this.conn) throw new Error(`${this.label} 尚未启动`);
     return this.conn.agent;
   }
 
@@ -72,10 +81,11 @@ export class AgyAcpProcess {
   }
 
   private async boot(): Promise<acp.InitializeResponse> {
-    const exe = resolveAgyExe(this.opts.exe);
+    const generic = !!this.opts.command;
+    const exe = generic ? this.opts.command! : resolveAgyExe(this.opts.exe);
     // 注意：`agy acp` 不接受 --model/--settings/--disable-slash-commands（会打印用法并退出），这些都走 ACP 会话层设置
-    const args = ["acp", ...(this.opts.extraArgs ?? [])];
-    const child = spawn(exe, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: process.env });
+    const args = generic ? (this.opts.args ?? []) : ["acp", ...(this.opts.extraArgs ?? [])];
+    const child = generic ? spawnCommand(exe, args) : spawn(exe, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: process.env });
     this.child = child;
     const spawned = new Promise<void>((resolve, reject) => {
       child.once("spawn", () => resolve());
@@ -92,7 +102,7 @@ export class AgyAcpProcess {
     });
     child.once("exit", (code, signal) => {
       this.exited = true;
-      const msg = `agy acp 退出 (code=${code}, signal=${signal})${this.stderrTail.length ? `: ${this.stderrTail.slice(-3).join(" | ")}` : ""}`;
+      const msg = `${this.label} 退出 (code=${code}, signal=${signal})${this.stderrTail.length ? `: ${this.stderrTail.slice(-3).join(" | ")}` : ""}`;
       for (const r of this.routes.values()) r.onProcessExit(msg);
       this.routes.clear();
       this.conn?.close(new Error(msg));
@@ -166,6 +176,26 @@ export class AgyAcpProcess {
       await Promise.race([exited, new Promise((r) => setTimeout(r, 3000).unref())]);
     }
   }
+}
+
+/**
+ * 启动用户填的命令。Windows 上 npx、gemini 这类多半是 .cmd 包装脚本，不经 shell 起不来，
+ * 所以没写扩展名或是 .cmd/.bat 时走 cmd.exe，参数逐个加引号。
+ */
+export function spawnCommand(command: string, args: string[]): ChildProcess {
+  const opts = { stdio: ["pipe", "pipe", "pipe"] as "pipe"[], windowsHide: true, env: process.env };
+  if (process.platform === "win32" && !/\.(exe|com)$/i.test(command)) {
+    const line = [command, ...args].map(quoteWinArg).join(" ");
+    return spawn(line, [], { ...opts, shell: true });
+  }
+  return spawn(command, args, opts);
+}
+
+/** cmd.exe 的引号规则：有空格或特殊字符时整体加双引号，内部双引号写两遍 */
+export function quoteWinArg(a: string): string {
+  if (a === "") return '""';
+  if (!/[\s"&|<>^%()!,;]/.test(a)) return a;
+  return `"${a.replace(/"/g, '""')}"`;
 }
 
 function killTree(child: ChildProcess): Promise<void> {

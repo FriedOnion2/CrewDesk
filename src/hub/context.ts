@@ -10,6 +10,7 @@ import type {
   Task,
   TaskUpdatePayload,
 } from "../shared/types.js";
+import { isApiProviderId } from "../shared/api-providers.js";
 
 const MAX_DIGEST_EVENTS = 40;
 const MAX_DIGEST_CHARS = 12_000;
@@ -33,7 +34,7 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
     case "message": {
       const p = e.payload as MessagePayload;
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
-      return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片也可以直接看）" : ""}`;
+      return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }
     case "artifact": {
       const p = e.payload as ArtifactPayload;
@@ -43,6 +44,8 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
           : p.type === "changes"
             ? `（已直接写进项目目录：${(p.files ?? []).slice(0, 12).map((f) => `${f.path}${f.change === "added" ? "（新建）" : f.change === "deleted" ? "（删除）" : ""}`).join("、")}${(p.files?.length ?? 0) > 12 ? " 等" : ""}）`
             : `（${p.type}：${p.path}）`;
+      // 改动清单是快照比对出来的：不说成某个成员写的
+      if (p.type === "changes") return `#${e.id} ${who} 这一轮期间项目目录有 ${p.files?.length ?? 0} 个文件变化${extra}（按前后快照比对，期间别人改的也会算进来）`;
       return `#${e.id} ${who} 发了产物卡「${p.title}」${extra}`;
     }
     case "task_update": {
@@ -52,7 +55,7 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
     case "approval": {
       const p = e.payload as ApprovalPayload;
       const d = p.decision === "allow" ? "已批准" : p.decision === "deny" ? "已拒绝" : "待批";
-      return `#${e.id} ${who} 请求批准：${clip(p.action, 200)}（${d}）`;
+      return `#${e.id} ${who} 请求批准：${p.safeSummary ?? clip(p.action, 200)}（${d}${p.auto ? "，自动通过" : ""}）`;
     }
     case "system": {
       const p = e.payload as SystemPayload;
@@ -70,15 +73,55 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
 
 /** 增量摘要：自己发的不算，只留最近的一段，超出部分提示用 read_history 查 */
 export function buildDigest(events: GroupEvent[], selfId: string, nameOf: (memberId: string | null) => string): string {
-  const lines = events
+  return digestWithIds(events, selfId, nameOf).text;
+}
+
+/**
+ * 同上，另外返回摘要里实际写进去的事件 id。
+ * mustShow 里的事件（叫醒它的那几条）被截掉时单独补在最后，保证它一定看得到。
+ */
+export function digestWithIds(
+  events: GroupEvent[],
+  selfId: string,
+  nameOf: (memberId: string | null) => string,
+  mustShow: GroupEvent[] = [],
+): { text: string; ids: Set<number> } {
+  const rows = events
     .filter((e) => e.memberId !== selfId)
-    .map((e) => digestLine(e, nameOf))
-    .filter((l): l is string => l !== null);
-  let kept = lines.slice(-MAX_DIGEST_EVENTS);
-  while (kept.length > 1 && kept.join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
-  const omitted = lines.length - kept.length;
-  if (kept.length === 0) return "（你上次发言后群里没有新消息）";
-  return [...(omitted > 0 ? [`（更早还有 ${omitted} 条，需要时用 read_history 按序号查原文）`] : []), ...kept].join("\n");
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
+    .filter((r): r is { id: number; line: string } => r.line !== null);
+  let kept = rows.slice(-MAX_DIGEST_EVENTS);
+  while (kept.length > 1 && kept.map((r) => r.line).join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
+  const ids = new Set(kept.map((r) => r.id));
+  const extra = mustShow
+    .filter((e) => !ids.has(e.id))
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
+    .filter((r): r is { id: number; line: string } => r.line !== null);
+  for (const r of extra) ids.add(r.id);
+  const omitted = rows.length - kept.length;
+  if (kept.length === 0 && extra.length === 0) return { text: "（你上次发言后群里没有新消息）", ids };
+  const lines = [
+    ...(omitted > 0 ? [`（更早还有 ${omitted} 条，需要时用 read_history 按序号查原文）`] : []),
+    ...kept.map((r) => r.line),
+    ...(extra.length ? ["（下面是叫醒你的消息，上面放不下了单独列出）", ...extra.map((r) => r.line)] : []),
+  ];
+  return { text: lines.join("\n"), ids };
+}
+
+/** 按接入方式说清楚什么要批、什么不用批（不同 CLI 的审批规则不一样，不能一句话概括） */
+export function permissionRule(m: Pick<Member, "providerId" | "permissionTier">): string {
+  if (m.permissionTier === "readonly") return "你是只读成员，不要修改文件；查看文件优先用读文件、搜索类工具";
+  const outside = "联网或写工作目录以外的地方先用 request_approval 说明理由";
+  if (m.providerId === "claude") {
+    return `改工作目录里的文件不用申请；看目录、读文件、搜代码请用 Glob / Read / Grep（不用批）。Bash / PowerShell 命令每次都会弹审批卡等用户点，确实需要跑测试或构建时再用，能用读写工具解决的别用命令；${outside}`;
+  }
+  if (m.providerId === "codex") {
+    return `在自己的工作目录里改文件、跑本地命令都在沙箱里进行，不用申请；沙箱外的操作会被拦下或弹审批；${outside}`;
+  }
+  if (isApiProviderId(m.providerId)) {
+    return `读写工作目录里的文件用文件工具，不用申请${m.permissionTier === "exec" ? "；run_command 每次都要用户批准，确实需要时再用" : "；你没有执行命令的工具"}`;
+  }
+  return `改工作目录里的文件一般不用申请；命令要不要批由接入方式决定，弹了审批卡就等用户处理；${outside}`;
 }
 
 export interface WakeContext {
@@ -114,9 +157,7 @@ export function buildWakePrompt(c: WakeContext): string {
   parts.push(`[工作目录] ${c.workspaceNote}`);
   parts.push(`[这次叫你] ${c.reason}`);
   parts.push(
-    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${
-      c.member.permissionTier === "readonly" ? "你是只读成员，不要修改文件" : "在自己的工作目录里改文件、跑本地命令不用申请，联网或写工作目录以外的地方才用 request_approval"
-    }；任务状态变了用 update_task。只在确实需要时 @ 别的成员。`,
+    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
   );
   return parts.join("\n\n");
 }

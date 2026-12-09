@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- 围炉 Hearth：几位成员围着一团火（共同的目标 / SPEC）商量事，取「围炉夜话」的意思 -->
+  <defs>
+    <linearGradient id="h-flame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FDE68A"/>
+      <stop offset="0.45" stop-color="#FB923C"/>
+      <stop offset="1" stop-color="#E11D48"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#1C1917"/>
+  <circle cx="128" cy="134" r="86" fill="none" stroke="#44403C" stroke-width="6"/>
+  <path d="M128 66 C152 98 170 120 170 148 C170 174 151 192 128 192 C105 192 86 174 86 148 C86 128 100 114 108 94 C114 112 120 120 128 124 C130 106 124 88 128 66 Z" fill="url(#h-flame)"/>
+  <path d="M128 132 C140 146 146 156 146 166 C146 178 138 186 128 186 C118 186 110 178 110 166 C110 154 120 146 128 132 Z" fill="#FFF7ED"/>
+  <circle cx="53.5" cy="91" r="19" fill="#FF7A59"/>
+  <circle cx="202.5" cy="91" r="19" fill="#4ADE80"/>
+  <circle cx="128" cy="220" r="19" fill="#60A5FA"/>
+</svg>

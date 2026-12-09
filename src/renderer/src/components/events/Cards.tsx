@@ -1,114 +1,13 @@
 import { useMemo, useState } from "react";
-import type { ApprovalPayload, ArtifactPayload, GroupEvent } from "../../../../shared/types.js";
+import { changesTitle, type ApprovalPayload, type ArtifactPayload, type GroupEvent } from "../../../../shared/types.js";
 import { hub, patchEventLocally } from "../../actions";
 import { cx, fmtFull, fmtHM, globMatch } from "../../util";
 import { Badge } from "../common";
 import { IAlert, IBranch, ICheck, IChevronRight, IDiff, IDoc, IErrorCircle, IMerge, IRefresh, IShield, ISpinner, IX } from "../icons";
 import { CopyButton } from "../Markdown";
-import { DiffStat, parseStat, type EvCtx } from "./shared";
-
-// ---------- unified diff 解析 ----------
-type DLine = { t: "add" | "del" | "ctx" | "hunk" | "note"; text: string; o?: number; n?: number };
-interface DFile {
-  path: string;
-  add: number;
-  del: number;
-  lines: DLine[];
-  tag?: string;
-}
-
-function parseDiff(diff: string, fallbackPath: string): DFile[] {
-  const files: DFile[] = [];
-  let cur: DFile | null = null;
-  let o = 0;
-  let n = 0;
-  const start = (path: string) => {
-    cur = { path, add: 0, del: 0, lines: [] };
-    files.push(cur);
-  };
-  for (const raw of diff.replace(/\n$/, "").split("\n")) {
-    const git = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw);
-    if (git) {
-      start(git[2]!);
-      continue;
-    }
-    if (!cur) start(fallbackPath);
-    const f = cur!;
-    if (/^(index |similarity |dissimilarity |old mode |new mode )/.test(raw)) continue;
-    if (raw.startsWith("new file mode")) {
-      f.tag = "新文件";
-      continue;
-    }
-    if (raw.startsWith("deleted file mode")) {
-      f.tag = "已删除";
-      continue;
-    }
-    if (raw.startsWith("rename from") || raw.startsWith("rename to")) {
-      f.tag = "重命名";
-      continue;
-    }
-    if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
-      if (raw.startsWith("+++ ") && !raw.includes("/dev/null") && files.length === 1 && f.path === fallbackPath) {
-        f.path = raw.slice(4).replace(/^b\//, "");
-      }
-      continue;
-    }
-    if (raw.startsWith("Binary files")) {
-      f.tag = "二进制";
-      continue;
-    }
-    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);
-    if (h) {
-      o = Number(h[1]);
-      n = Number(h[2]);
-      f.lines.push({ t: "hunk", text: raw });
-      continue;
-    }
-    if (raw.startsWith("+")) {
-      f.add++;
-      f.lines.push({ t: "add", text: raw.slice(1), n: n++ });
-    } else if (raw.startsWith("-")) {
-      f.del++;
-      f.lines.push({ t: "del", text: raw.slice(1), o: o++ });
-    } else if (raw.startsWith("\\") || raw.startsWith("…")) {
-      f.lines.push({ t: "note", text: raw.replace(/^\\\s*/, "") });
-    } else {
-      f.lines.push({ t: "ctx", text: raw.startsWith(" ") ? raw.slice(1) : raw, o: o++, n: n++ });
-    }
-  }
-  return files;
-}
-
-function DiffTable({ lines }: { lines: DLine[] }) {
-  return (
-    <div className="dt-wrap">
-      <table className="dt">
-        <tbody>
-          {lines.map((l, i) =>
-            l.t === "hunk" || l.t === "note" ? (
-              <tr key={i} className={`dt-${l.t}`}>
-                <td className="ln" />
-                <td className="ln" />
-                <td className="code" colSpan={1}>
-                  {l.text}
-                </td>
-              </tr>
-            ) : (
-              <tr key={i} className={`dt-${l.t}`}>
-                <td className="ln">{l.o ?? ""}</td>
-                <td className="ln">{l.n ?? ""}</td>
-                <td className="code">
-                  <span className="sign">{l.t === "add" ? "+" : l.t === "del" ? "−" : " "}</span>
-                  {l.text || " "}
-                </td>
-              </tr>
-            ),
-          )}
-        </tbody>
-      </table>
-    </div>
-  );
-}
+import { DiffStat, DiffTable, parseStat, type EvCtx } from "./shared";
+import { parseDiff } from "../../../../shared/diff.js";
+import { DiffReview } from "./DiffReview";
 
 const OUT_OF_SCOPE = /^注意：改动超出了.*?负责范围[：:]\s*(.+)$/;
 
@@ -116,6 +15,7 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   const p = ev.payload as ArtifactPayload;
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<null | "merge" | "recheck">(null);
+  const [reviewing, setReviewing] = useState(false);
   const isDiff = p.type === "diff";
   const merged = p.mergedAt !== undefined;
   // 同一分支后来交了新卡：新卡已包含这张的改动，这张只留作记录
@@ -237,6 +137,8 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         </div>
       )}
 
+      {reviewing && <DiffReview ev={ev} ctx={ctx} initial={files} conflictSet={merged ? new Set() : conflictSet} outside={outside} onClose={() => setReviewing(false)} />}
+
       {p.mergeError && (
         <div className="card-sec">
           <div className="inline-alert bad">
@@ -276,6 +178,11 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
           {files.length > 0 && (
             <button className="btn sm ghost" onClick={() => setOpenFiles(allOpen ? {} : Object.fromEntries(files.map((f) => [f.path, true])))}>
               {allOpen ? "收起改动" : "查看改动"}
+            </button>
+          )}
+          {files.length > 0 && (
+            <button className="btn sm" onClick={() => setReviewing(true)} title="按文件、按段看改动，逐段写意见发回给成员">
+              审查改动
             </button>
           )}
           {superseded && (
@@ -325,13 +232,13 @@ function ChangesCard({ p }: { p: ArtifactPayload }) {
           <IDoc />
         </span>
         <div className="card-head-main">
-          <div className="card-title">{p.title}</div>
-          <div className="card-sub">
+          <div className="card-title">{changesTitle(p)}</div>
+          <div className="card-sub" title="比较这一轮开始和结束时项目目录的快照得出：同一时间其他成员、你自己或别的程序改的也会算进来">
             {(["added", "modified", "deleted"] as const)
               .filter((c) => count(c) > 0)
               .map((c) => `${CHANGE_LABEL[c]} ${count(c)}`)
               .join(" · ")}
-            <span>· 已直接写进项目目录</span>
+            <span>· 已直接写进项目目录 · 按前后快照比对，不一定都是这位成员写的</span>
           </div>
         </div>
         <CopyButton text={p.path} label="复制目录" />
@@ -385,12 +292,12 @@ export function ApprovalCard({ ev }: { ev: GroupEvent; ctx: EvCtx }) {
         <span className="card-ico">{p.decision === "allow" ? <ICheck /> : p.decision === "deny" ? <IX /> : <IShield />}</span>
         <div className="card-head-main">
           <div className="card-title">
-            {decided ? (p.decision === "allow" ? "已批准：" : "已拒绝：") : "请求批准："}
+            {decided ? (p.decision === "allow" ? (p.auto ? "自动通过：" : "已批准：") : "已拒绝：") : "请求批准："}
             {p.action}
           </div>
           <div className="card-sub">
             {p.source === "cli" ? "CLI 自己的权限请求" : "成员通过 request_approval 申请"}
-            {p.decidedAt && <span title={fmtFull(p.decidedAt)}> · {fmtHM(p.decidedAt)} 决定</span>}
+            {p.decidedAt && <span title={fmtFull(p.decidedAt)}> · {fmtHM(p.decidedAt)} {p.auto ? "群设置自动通过" : "决定"}</span>}
           </div>
         </div>
         {!decided && (

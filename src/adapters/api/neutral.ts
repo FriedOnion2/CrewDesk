@@ -46,6 +46,10 @@ export interface StepCallbacks {
   onText(delta: string): void;
   /** 推理过程（DeepSeek 的 reasoning_content、Anthropic 的 thinking） */
   onReasoning?(delta: string): void;
+  /** 开始写一个工具调用（key 在这一步里唯一）；用来边写边显示群消息 */
+  onToolStart?(key: string, name: string): void;
+  /** 工具参数的一段 JSON 片段 */
+  onToolArgs?(key: string, chunk: string): void;
 }
 
 export type StopKind = "end" | "tool_use" | "max_tokens" | "other";
