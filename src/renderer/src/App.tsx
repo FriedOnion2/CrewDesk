@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { init } from "./actions";
 import { useApp } from "./store";
 import { ChatView } from "./components/ChatView";
-import { Avatar, ConfirmHost, Kbd, MOD_KEY, Skeleton, Toasts, VendorTag } from "./components/common";
+import { Avatar, ConfirmHost, Kbd, MOD_KEY, Skeleton, Toasts, UpdateNotices, VendorTag } from "./components/common";
 import { CreateGroupWizard } from "./components/CreateGroupWizard";
 import { StreamSkeleton } from "./components/EventStream";
 import { IBranch, ICheck, IFolder, IMerge, IPlug, IPlus, IShield } from "./components/icons";
@@ -90,6 +90,7 @@ export function App() {
       {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}
       <ConfirmHost />
       <Toasts />
+      <UpdateNotices />
     </div>
   );
 }

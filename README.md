@@ -72,7 +72,7 @@
 
 | 成员来源 | 怎么接入 | 需要什么 |
 |---|---|---|
-| **Claude Code** | Claude Agent SDK（已随应用打包） | 在终端里运行一次 `claude` 登录你的账号 |
+| **Claude Code** | Claude Agent SDK，调用你本机装的 `claude` | 装好 [Claude Code](https://claude.com/claude-code)（2.1.326 起最好；更旧的也能连，会提示你 `claude update`）并登录 |
 | **Codex** | `codex app-server` | 装好 [Codex CLI](https://github.com/openai/codex) 并登录 |
 | **Antigravity** | `agy acp`（Agent Client Protocol） | 装好 Antigravity CLI 并登录 |
 | **导入的 API 模型** | 应用直接调用厂商 API，自己跑工具循环 | 一个 OpenAI 兼容或 Anthropic 兼容接口的 Base URL 和 API Key |
@@ -167,5 +167,5 @@ test/          node:test 单测
 
 - 目前只打包了 Windows x64。
 - 安装包没有代码签名。
-- Claude Code 随应用打包，没登录时也会列出模型，要等成员开跑时才会报错。
+- Claude Code 装了但没登录时也会列出模型，要等成员开跑时才会报错。
 - 「只聊天」的 API 模型不能用工具，当主持人时没法建任务卡。

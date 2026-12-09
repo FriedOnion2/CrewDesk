@@ -1,7 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, sep } from "node:path";
 import {
   query,
   type CanUseTool,
@@ -13,6 +10,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { BaseSession, groupRules } from "../core/base-session.js";
 import { DraftTracker } from "../core/draft.js";
+import { findClaude } from "./claude-bin.js";
 import type { Effort, MemberSpec, ModelInfo, ProviderAdapter, SessionOptions } from "../core/types.js";
 
 const GROUP_SERVER = "group_chat";
@@ -28,31 +26,11 @@ const CAPABILITY_TOOLS = new Set(["Agent", "Task", "TodoWrite", "ToolSearch", "S
 
 const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 
-let bundledExe: string | null | undefined;
-/**
- * 打包成 exe 后，SDK 自带的 claude 可执行文件在 app.asar 里，子进程跑不了 asar 里的文件。
- * 打包时它被解到 app.asar.unpacked：这时把那个路径明确告诉 SDK。开发时返回 null，让 SDK 自己找。
- */
-function bundledClaudeExecutable(): string | null {
-  if (bundledExe !== undefined) return bundledExe;
-  bundledExe = null;
-  try {
-    const pkg = createRequire(import.meta.url).resolve(`@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/package.json`);
-    const exe = join(dirname(pkg), process.platform === "win32" ? "claude.exe" : "claude");
-    const marker = `app.asar${sep}`;
-    if (exe.includes(marker)) {
-      const unpacked = exe.replace(marker, `app.asar.unpacked${sep}`);
-      if (existsSync(unpacked)) bundledExe = unpacked;
-    }
-  } catch {
-    // 没有平台包：交给 SDK 自己处理
-  }
-  return bundledExe;
+/** 用你装的 claude；旧版本收不了 stdin 里的 MCP 配置，改走命令行参数 */
+async function exeOptions(fresh = false): Promise<Pick<Options, "pathToClaudeCodeExecutable" | "mcpServersDelivery">> {
+  const cc = await findClaude(fresh);
+  return { pathToClaudeCodeExecutable: cc.path, ...(cc.legacyMcp ? { mcpServersDelivery: "argv" as const } : {}) };
 }
-const exeOption = (): Pick<Options, "pathToClaudeCodeExecutable"> => {
-  const exe = bundledClaudeExecutable();
-  return exe ? { pathToClaudeCodeExecutable: exe } : {};
-};
 
 /** 推送式消息队列：streaming input 模式下，一个会话只调用一次 query()，之后每轮往这里推消息。 */
 class InputQueue implements AsyncIterable<SDKUserMessage> {
@@ -129,7 +107,7 @@ export class ClaudeSession extends BaseSession {
     this.emit({ kind: "status", state: "starting" });
     const m = this.member;
     const options: Options = {
-      ...exeOption(),
+      ...(await exeOptions()),
       cwd: m.cwd,
       model: m.model,
       effort: EFFORTS.includes(m.effort) ? (m.effort as Options["effort"]) : "high",
@@ -328,8 +306,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   readonly label = "Claude Code";
 
   async listModels(): Promise<ModelInfo[]> {
+    // 没装 Claude Code：报出来，界面上把它标灰并写明原因（不拿兜底模型表冒充能用）
+    const exe = await exeOptions(true);
     try {
-      return await listModelsViaSdk();
+      return await listModelsViaSdk(exe);
     } catch {
       return FALLBACK_MODELS;
     }
@@ -341,11 +321,11 @@ export class ClaudeAdapter implements ProviderAdapter {
 }
 
 /** 起一个不发消息的空会话，问 Claude Code 当前账号能用哪些模型，问完就关。 */
-async function listModelsViaSdk(): Promise<ModelInfo[]> {
+async function listModelsViaSdk(exe: Awaited<ReturnType<typeof exeOptions>>): Promise<ModelInfo[]> {
   const input = new InputQueue();
   const q = query({
     prompt: input,
-    options: { ...exeOption(), settingSources: [], strictMcpConfig: true, env: childEnv(), cwd: process.cwd() },
+    options: { ...exe, settingSources: [], strictMcpConfig: true, env: childEnv(), cwd: process.cwd() },
   });
   try {
     const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("supportedModels 超时")), 30_000).unref());

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { MemberRuntime } from "../../../shared/types.js";
+import type { MemberRuntime, UpdateNotice } from "../../../shared/types.js";
+import { bridge } from "../bridge";
 import { getState, useApp } from "../store";
 import { cx, providerFamily, STATE_LABEL, STATE_TONE, VENDOR_SHORT, type VendorFamily } from "../util";
-import { IAlert, ICheck, IInfo, IMore, IX } from "./icons";
+import { IAlert, ICheck, ICopy, IInfo, IMore, IX } from "./icons";
 
 /** 每家的小几何标记（不是任何公司的商标）：Claude 圆、Codex 菱形、AGY 三角、其他六边形 */
 export function VendorGlyph({ family, size = 10 }: { family: VendorFamily; size?: number }) {
@@ -157,6 +158,51 @@ export function Toasts() {
         <div key={t.id} className={cx("toast", t.level)}>
           <span className="toast-ico">{t.level === "error" ? <IAlert /> : <ICheck />}</span>
           <span>{t.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** 启动时查到的更新（群匠新版本、Claude Code 太旧）：右下角的小卡片，关掉就不再出现，下次启动再查 */
+export function UpdateNotices() {
+  const [notices, setNotices] = useState<UpdateNotice[]>([]);
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    bridge.checkUpdates().then(setNotices, () => setNotices([]));
+  }, []);
+  if (!notices.length) return null;
+  const close = (id: string) => setNotices((ns) => ns.filter((n) => n.id !== id));
+  return (
+    <div className="update-notices" aria-live="polite">
+      {notices.map((n) => (
+        <div key={n.id} className="update-notice" role="status">
+          <span className="update-ico">
+            <IInfo size={15} />
+          </span>
+          <div className="update-body">
+            <p>{n.text}</p>
+            {n.command && (
+              <button
+                className="update-cmd"
+                title="复制命令"
+                onClick={() => {
+                  void navigator.clipboard.writeText(n.command!).then(() => setCopied(n.id));
+                }}
+              >
+                <code>{n.command}</code>
+                {copied === n.id ? <ICheck size={13} /> : <ICopy size={13} />}
+              </button>
+            )}
+            {n.action && (
+              <button className="btn sm primary" onClick={() => void bridge.openReleasePage(n.action!.url)}>
+                {n.action.label}
+              </button>
+            )}
+          </div>
+          <button className="update-x" aria-label="关闭" title="关闭" onClick={() => close(n.id)}>
+            <IX size={14} />
+          </button>
         </div>
       ))}
     </div>

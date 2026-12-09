@@ -1,6 +1,6 @@
-// 预加载脚本：只把这几件事交给界面——调用 Hub 方法、订阅实时更新、读写外观设置。不暴露任何 Node 能力。
+// 预加载脚本：只把这几件事交给界面——调用 Hub 方法、订阅实时更新、读写外观设置、查更新。不暴露任何 Node 能力。
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import type { AiwgBridge, HubUpdate, ThemeMode } from "../shared/types.js";
+import type { AiwgBridge, HubUpdate, ThemeMode, UpdateNotice } from "../shared/types.js";
 
 const bridge: AiwgBridge = {
   call: ((method: string, ...args: unknown[]) =>
@@ -16,6 +16,8 @@ const bridge: AiwgBridge = {
   },
   getTheme: () => ipcRenderer.invoke("aiwg:getTheme") as Promise<ThemeMode>,
   setTheme: (mode) => ipcRenderer.invoke("aiwg:setTheme", mode) as Promise<void>,
+  checkUpdates: () => ipcRenderer.invoke("aiwg:checkUpdates") as Promise<UpdateNotice[]>,
+  openReleasePage: (url) => ipcRenderer.invoke("aiwg:openReleasePage", url) as Promise<void>,
 };
 
 contextBridge.exposeInMainWorld("aiwg", bridge);

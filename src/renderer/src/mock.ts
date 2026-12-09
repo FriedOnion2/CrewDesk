@@ -1485,6 +1485,14 @@ export function createMockBridge(): AiwgBridge {
     // 浏览器里没有 nativeTheme：只记住选择，外观仍跟随系统
     getTheme: async () => (localStorage.getItem("aiwg-theme") as ThemeMode | null) ?? "system",
     setTheme: async (mode) => localStorage.setItem("aiwg-theme", mode),
+    checkUpdates: async () =>
+      new URLSearchParams(location.search).has("updates")
+        ? [
+            { id: "app-0.2.0", text: "群匠有新版本 v0.2.0（你现在用的是 v0.1.10）", action: { label: "去下载", url: "https://github.com/FriedOnion2/ai-workgroup/releases" } },
+            { id: "claude-old", text: "你的 Claude Code 是 2.1.311，比较旧（群匠要 2.1.326 起），先用兼容方式连它。建议在终端运行下面的命令更新：", command: "claude update" },
+          ]
+        : [],
+    openReleasePage: async (url) => void window.open(url, "_blank"),
   };
 }
 

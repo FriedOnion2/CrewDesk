@@ -1,6 +1,6 @@
 {
   "name": "ai-workgroup",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
   "type": "module",
@@ -20,16 +20,14 @@
     "@agentclientprotocol/sdk": "2.13.2",
     "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@anthropic-ai/sdk": "1.18.0",
-    "@fontsource-variable/inter": "^5.3.1",
-    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@modelcontextprotocol/sdk": "1.32.2",
     "openai": "7.71.0",
     "qrcode-generator": "2.0.4",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@types/node": "26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -37,6 +35,8 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vite": "^8.4.2"
@@ -51,10 +51,10 @@
     },
     "files": [
       "out/**",
-      "package.json"
-    ],
-    "asarUnpack": [
-      "node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+      "package.json",
+      "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**",
+      "!**/node_modules/**/*.{ts,mts,cts,map,md,markdown}",
+      "!**/node_modules/**/{test,tests,__tests__,docs,example,examples}/**"
     ],
     "win": {
       "icon": "build/icon.ico",

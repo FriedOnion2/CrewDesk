@@ -7,7 +7,9 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } 
 import { AgyAdapter } from "../adapters/agy.js";
 import { ClaudeAdapter } from "../adapters/claude.js";
 import { CodexAdapter } from "../adapters/codex.js";
+import { findClaude } from "../adapters/claude-bin.js";
 import { Hub } from "../hub/hub.js";
+import { checkForUpdates, RELEASES_PAGE } from "../hub/updates.js";
 import { THEME_MODES, type HubApi, type HubMethod, type ThemeMode } from "../shared/types.js";
 import { runLiveTest } from "./livetest.js";
 import { runSelfTest } from "./selftest.js";
@@ -163,6 +165,14 @@ async function main(): Promise<void> {
     nativeTheme.themeSource = mode as ThemeMode;
     for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(windowBg());
     saveTheme(mode as ThemeMode);
+  });
+
+  // 每次启动查一次更新；界面加载完来取（查不到就是空的）
+  const updates = process.env.AIWG_SELFTEST_OUT ? Promise.resolve([]) : checkForUpdates({ appVersion: app.getVersion(), claude: () => findClaude() });
+  ipcMain.handle("aiwg:checkUpdates", () => updates);
+  ipcMain.handle("aiwg:openReleasePage", async (_e, url: unknown) => {
+    if (typeof url !== "string" || !(url === RELEASES_PAGE || url.startsWith(RELEASES_PAGE + "/"))) throw new Error("只能打开群匠的发布页");
+    await shell.openExternal(url);
   });
 
   await app.whenReady();

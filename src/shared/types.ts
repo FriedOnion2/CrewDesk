@@ -675,11 +675,23 @@ export type HubMethod = keyof HubApi;
 export type ThemeMode = "system" | "light" | "dark";
 export const THEME_MODES: ThemeMode[] = ["system", "light", "dark"];
 
+/** 启动时的更新提示：群匠新版本、本机 Claude Code 太旧 */
+export interface UpdateNotice {
+  id: string;
+  text: string;
+  /** 点了用浏览器打开（只放行群匠的 GitHub 发布页） */
+  action?: { label: string; url: string };
+  /** 让你复制到终端运行的命令 */
+  command?: string;
+}
+
 export interface AiwgBridge {
   call<M extends HubMethod>(method: M, ...args: Parameters<HubApi[M]>): ReturnType<HubApi[M]>;
   onUpdate(listener: (u: HubUpdate) => void): () => void;
   getTheme(): Promise<ThemeMode>;
   setTheme(mode: ThemeMode): Promise<void>;
+  checkUpdates(): Promise<UpdateNotice[]>;
+  openReleasePage(url: string): Promise<void>;
 }
 
 export const PERMISSION_ORDER: PermissionTier[] = ["readonly", "workspace", "exec"];

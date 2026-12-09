@@ -5774,3 +5774,69 @@ button.queue.on {
     background: transparent;
   }
 }
+
+/* 启动时的更新提示 */
+.update-notices {
+  /* 右上角、标题栏下面：不挡输入框和发送按钮 */
+  position: fixed;
+  right: 20px;
+  top: 104px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 340px;
+}
+.update-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-sm);
+  animation: toast-in 0.22s var(--ease);
+}
+.update-ico {
+  color: var(--accent-text);
+  padding-top: 1px;
+}
+.update-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.update-body p {
+  margin: 0;
+  line-height: 1.5;
+}
+.update-cmd {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--press);
+  color: var(--ink);
+  cursor: pointer;
+}
+.update-cmd:hover {
+  border-color: var(--accent);
+}
+.update-x {
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+}
+.update-x:hover {
+  color: var(--ink);
+  background: var(--press);
+}
