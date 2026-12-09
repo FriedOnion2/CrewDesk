@@ -4,7 +4,7 @@ import type { Card, Effort, MemberDraft, ModelInfo, PermissionTier, ProviderView
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../../shared/types.js";
 import { hub } from "../actions";
 import { dispatch, useApp } from "../store";
-import { ALL_EFFORTS, providerFamily, providerOptionLabel, splitGlobs } from "../util";
+import { ALL_EFFORTS, providerFamily, providerOptionLabel, splitGlobs, providerUsable } from "../util";
 import { Badge } from "./common";
 
 const NAME_POOL: Record<string, string[]> = {
@@ -174,8 +174,9 @@ export function DraftFields({
         <select value={draft.providerId} disabled={lockProvider} onChange={(e) => changeProvider(e.target.value)}>
           {!provider && <option value={draft.providerId}>{draft.providerId}（未接入）</option>}
           {providers.map((p) => (
-            <option key={p.id} value={p.id}>
+            <option key={p.id} value={p.id} disabled={!providerUsable(p) && p.id !== draft.providerId}>
               {providerOptionLabel(p)}
+              {providerUsable(p) ? "" : "（不可用）"}
             </option>
           ))}
         </select>

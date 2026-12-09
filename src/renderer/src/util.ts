@@ -177,6 +177,11 @@ export function providerLabel(providers: ProviderView[], providerId: string): st
 }
 
 /** 下拉框、按钮里的接入名：导入的 API 接入带上格式，如「DeepSeek · OpenAI 兼容 API」 */
+/** 没装的 CLI（刷新过、一个模型都没拿到）不能拉人；还没刷新完的先当能用 */
+export function providerUsable(p: ProviderView): boolean {
+  return !p.loaded || p.models.length > 0;
+}
+
 export function providerOptionLabel(p: ProviderView): string {
   return p.api ? `${p.label} · ${API_KIND_LABEL[p.api.kind]} API` : p.label;
 }

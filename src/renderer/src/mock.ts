@@ -127,7 +127,20 @@ function fakeDirInfo(dir: string): DirectoryInfo {
   return { exists: true, gitAvailable, isGit: true, fileCount: 80, uncommitted: 0 };
 }
 
+/** 地址带 ?nocli 时模拟没装三家 CLI、只导入了 API 模型的电脑 */
+const NO_CLI: Record<string, string> = {
+  claude: "Claude Code 没登录：在终端里运行 claude 登录后再刷新",
+  codex: "找不到 codex：PATH 上既没有 codex.exe，也没有 npm 安装的 @openai/codex。可设置 AIWG_CODEX_BIN。",
+  agy: "spawn agy.exe ENOENT",
+};
+
 function defaultProviders(): ProviderView[] {
+  const list = allProviders();
+  if (!new URLSearchParams(window.location.search).has("nocli")) return list;
+  return list.map((p) => (NO_CLI[p.id] ? { ...p, loaded: true, models: [], discoveryError: NO_CLI[p.id] } : p));
+}
+
+function allProviders(): ProviderView[] {
   return [
     {
       id: "claude",

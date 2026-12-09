@@ -3,6 +3,7 @@ import type { GroupSnapshot, Member, MemberDraft, HubApi } from "../../../shared
 import { hub, updateMemberWithConfirm } from "../actions";
 import { dispatch, useApp } from "../store";
 import { Modal } from "./common";
+import { providerUsable } from "../util";
 import { DraftFields, draftProblem, newDraft } from "./DraftFields";
 
 function memberToDraft(m: Member): MemberDraft {
@@ -42,7 +43,7 @@ export function MemberEditor({ snap, member, onClose }: { snap: GroupSnapshot; m
   const taken = snap.members.filter((m) => !m.removed && m.id !== member?.id).map((m) => m.name);
   const [draft, setDraft] = useState<MemberDraft | null>(() => {
     if (member) return memberToDraft(member);
-    const p = providers[0];
+    const p = providers.find(providerUsable);
     return p ? newDraft(p, roles, taken) : null;
   });
   const [applyNow, setApplyNow] = useState(false);

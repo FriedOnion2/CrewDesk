@@ -117,9 +117,9 @@ function ChatSkeleton() {
 }
 
 const STEPS = [
-  { n: "1", t: "选项目目录", d: "一个群就是一个 git 仓库。不是仓库的会自动初始化。" },
-  { n: "2", t: "拉几位 AI 进群", d: "Claude Code、Codex、Antigravity 都能来，每家可以开好几位，各用各的模型、角色和权限。" },
-  { n: "3", t: "写下目标，@ 谁派活", d: "成员在自己的分支上干活，改动以 diff 卡交给你，只有你点合并才进主分支。" },
+  { n: "1", t: "选项目目录", d: "可以建成 git 仓库，成员各自在分支上改；也可以不用 git，成员直接改目录。" },
+  { n: "2", t: "拉几位 AI 进群", d: "本机的 Claude Code、Codex、Antigravity，或者导入的任意厂商 API 模型。每家可以开好几位，各用各的模型、角色和权限。" },
+  { n: "3", t: "写下目标，@ 谁派活", d: "不 @ 人就交给主持人分派。git 模式下改动以 diff 卡交给你，你点合并才进主分支。" },
 ];
 
 function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () => void }) {
@@ -132,7 +132,7 @@ function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () =>
             <br />
             你来当主编。
           </h1>
-          <p className="welcome-lede">本机的 Claude Code、Codex 和 Antigravity 在同一个群里分工、讨论、交付。你看得到每一家的过程和产出，随时插话、批准、合并或急停。</p>
+          <p className="welcome-lede">本机的 Claude Code、Codex、Antigravity，和你导入的 DeepSeek、Kimi、通义、GLM 等 API 模型，在同一个群里分工、讨论、交付。你看得到每一家的过程和产出，随时插话、批准、合并或急停。</p>
           <ol className="welcome-steps">
             {STEPS.map((s) => (
               <li key={s.n}>
@@ -151,7 +151,7 @@ function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () =>
             </button>
             <button className="btn lg ghost" onClick={onProviders}>
               <IPlug size={16} />
-              先看看接入了哪些 CLI
+              接入 CLI 或导入 API 模型
             </button>
           </div>
           <p className="welcome-foot">

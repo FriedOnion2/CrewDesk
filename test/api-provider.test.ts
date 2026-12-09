@@ -312,3 +312,57 @@ test("没有加密器时拒绝保存 Key", async () => {
     await hub.close();
   }
 });
+
+test("只有 API 模型、没有任何 CLI：API 成员当主持人，派活给另一个 API 成员，对方醒来干完回话", async () => {
+  const llm = new FakeLlm({ key: KEY, models: "none" });
+  await llm.listen();
+  process.env.AIWG_WORKSPACES ??= tmp("awg-api-ws-");
+  const hub = new Hub({
+    dbPath: join(tmp("awg-api-db-"), "hub.db"),
+    adapters: [],
+    modelsFile: join(tmp("awg-api-models-"), "models.json"),
+    watchModels: false,
+    secrets: box,
+    apiRetryBaseMs: 5,
+  });
+  await hub.start();
+  const events: GroupEvent[] = [];
+  hub.onUpdate((u) => {
+    if (u.type === "event") events.push(u.event);
+  });
+  try {
+    const view = await hub.saveApiProvider({ vendor: "只有 API", baseUrl: `${llm.base}/v1`, apiKey: KEY, kind: "openai", models: [{ id: "m-1" }] });
+    // 应用里能选的接入方式只有这一家
+    assert.deepEqual((await hub.listProviders()).map((p) => p.id), [view.id]);
+    const base = { providerId: view.id, model: "m-1", effort: "medium" as const, roleExtra: "" };
+    const host: MemberDraft = { ...base, name: "Host", roleId: "host", permissionTier: "readonly" };
+    const worker: MemberDraft = { ...base, name: "Worker", roleId: "implementer", permissionTier: "workspace" };
+    const root = join(tmp("awg-api-proj-"), "proj");
+    const group = await hub.createGroup({ name: "纯 API 群", rootDir: root, goal: "写 hello", dispatchMode: "auto", members: [host, worker], hostIndex: 0, useGit: false });
+    const snap = await hub.getSnapshot(group.id);
+    const hostId = snap.members.find((m) => m.name === "Host")!.id;
+    const workerId = snap.members.find((m) => m.name === "Worker")!.id;
+    assert.equal(snap.group.hostMemberId, hostId);
+
+    // 同一家默认同时只跑 1 个成员：主持人这一轮跑完，Worker 才开跑，脚本按顺序取
+    llm.script.push(
+      { tools: [{ name: "create_task", args: { title: "写 hello.txt", owner: "Worker", acceptance: "文件里有 hi" } }] },
+      (body) => {
+        assert.equal(lastToolResults(body)[0]!.isError, false, "主持人能用 create_task");
+        return { text: "已派给 Worker。" };
+      },
+      { tools: [{ name: "write_file", args: { path: "hello.txt", content: "hi\n" } }] },
+      { tools: [{ name: "post_message", args: { text: "hello.txt 写好了" } }] },
+      { text: "完成。" },
+    );
+    await hub.sendMessage(group.id, snap.topics[0]!.id, "帮我在项目里写个 hello.txt");
+    await waitFor(() => events.some((e) => e.kind === "message" && e.memberId === workerId), 15_000, "Worker 发言");
+    assert.equal(readFileSync(join(root, "hello.txt"), "utf8"), "hi\n");
+    const tasks = (await hub.getSnapshot(group.id)).tasks;
+    assert.equal(tasks.length, 1);
+    assert.equal(tasks[0]!.ownerId, workerId);
+  } finally {
+    await hub.close();
+    await llm.close();
+  }
+});

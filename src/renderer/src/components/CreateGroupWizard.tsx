@@ -4,7 +4,7 @@ import { DISPATCH_LABEL, PERMISSION_LABEL } from "../../../shared/types.js";
 import { hub, selectGroup } from "../actions";
 import { bridge } from "../bridge";
 import { dispatch, useApp } from "../store";
-import { cx, initials, providerColor, providerFamily, providerLabel, providerOptionLabel, roleName } from "../util";
+import { cx, initials, providerColor, providerFamily, providerLabel, providerOptionLabel, roleName, providerUsable as usable } from "../util";
 import { Avatar, Modal, VendorGlyph } from "./common";
 import { ICheck, IChevronRight, IFolder, IPlus } from "./icons";
 import { DraftFields, draftFromCard, draftProblem, newDraft } from "./DraftFields";
@@ -259,7 +259,13 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
         <div className="wiz-step">
           <div className="add-row">
             {providers.map((p) => (
-              <button key={p.id} className="btn sm add-vendor" onClick={() => addDraft(newDraft(p, roles, drafts.map((d) => d.name.trim())))}>
+              <button
+                key={p.id}
+                className="btn sm add-vendor"
+                disabled={!usable(p)}
+                title={usable(p) ? undefined : `${p.label} 不可用：${p.discoveryError ?? "没有可用的模型"}`}
+                onClick={() => addDraft(newDraft(p, roles, drafts.map((d) => d.name.trim())))}
+              >
                 <VendorGlyph family={providerFamily(p.id)} />
                 {providerOptionLabel(p)}
                 <IPlus size={14} />
@@ -283,8 +289,10 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
               </select>
             )}
           </div>
-          {providers.length === 0 && <p className="mute">还没有接入任何 CLI，先到「模型与接入」里刷新。</p>}
-          {drafts.length === 0 && providers.length > 0 && <p className="mute">每家都可以开任意多个成员，各用各的模型、强度、角色和权限。拉进来的都是新实例、新会话。</p>}
+          {!providers.some(usable) && (
+            <p className="mute">还没有能用的成员来源：装好 Claude Code、Codex 或 Antigravity 后到「模型与接入」里刷新，或者在那里导入任意厂商的 API 模型。</p>
+          )}
+          {drafts.length === 0 && providers.some(usable) && <p className="mute">每家都可以开任意多个成员，各用各的模型、强度、角色和权限。拉进来的都是新实例、新会话。</p>}
           <div className="draft-list">
             {drafts.map((d, i) => {
               const sameBefore = drafts.slice(0, i).filter((x) => x.providerId === d.providerId).length;
