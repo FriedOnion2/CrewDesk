@@ -1,0 +1,86 @@
+{
+  "name": "ai-workgroup",
+  "version": "0.1.0",
+  "private": true,
+  "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
+    "test": "node --import tsx --test test/*.test.ts",
+    "m0": "tsx src/m0/run.ts",
+    "dist": "electron-vite build && electron-builder --win"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.13.2",
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/sdk": "1.18.0",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "openai": "7.71.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vite": "^8.4.2"
+  },
+  "main": "./out/main/index.js",
+  "build": {
+    "appId": "local.ai-workgroup",
+    "productName": "AI 工作群",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "AI 工作群",
+      "artifactName": "AI-Workgroup-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "AI-Workgroup-${version}-portable.${ext}"
+    }
+  }
+}

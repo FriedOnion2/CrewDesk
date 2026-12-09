@@ -1,0 +1,347 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { GroupEvent, GroupSnapshot, MemberRuntime } from "../../../shared/types.js";
+import { loadEarlier } from "../actions";
+import { useApp, type StreamState } from "../store";
+import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
+import { Avatar, Badge, Skeleton, VendorTag } from "./common";
+import { ApprovalCard, ArtifactCard } from "./events/Cards";
+import { DiscussionCard } from "./events/DiscussionCard";
+import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TaskUpdateLine } from "./events/EventItems";
+import { whoOf, type EvCtx } from "./events/shared";
+import { IArrowDown, IStar } from "./icons";
+
+/** 同一作者相隔多久以内算同一组 */
+const GROUP_GAP = 5 * 60_000;
+
+type Unit =
+  | { t: "ev"; ev: GroupEvent }
+  | { t: "act"; key: string; memberId: string; events: GroupEvent[] }
+  | { t: "stream"; s: StreamState };
+
+type Row =
+  | { t: "block"; key: string; author: string; memberId: string | null; human: boolean; units: Unit[]; at: number }
+  | { t: "line"; key: string; ev: GroupEvent }
+  | { t: "day"; key: string; label: string };
+
+function unitTime(u: Unit): number {
+  return u.t === "ev" ? u.ev.createdAt : u.t === "act" ? u.events[0]!.createdAt : Date.now();
+}
+function unitKey(u: Unit): string {
+  return u.t === "ev" ? `e${u.ev.id}` : u.t === "act" ? u.key : `s-${u.s.memberId}`;
+}
+
+/**
+ * 把事件排成行：
+ * - 同一成员一轮里的工作日志/工具调用并成一条「过程」（多人同时干活时各自的过程不会被打散）；
+ * - 同一作者、5 分钟内连续的发言并成一组，只显示一次头像和名字；
+ * - 系统消息、任务更新、讨论卡、日期分隔单独成行。
+ */
+function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
+  const units: Unit[] = [];
+  const openAct = new Map<string, { u: Extract<Unit, { t: "act" }>; rootId: number | null }>();
+  for (const ev of events) {
+    if (ev.kind === "worklog" || ev.kind === "tool_call") {
+      const mid = ev.memberId ?? "hub";
+      const cur = openAct.get(mid);
+      if (cur && cur.rootId === ev.rootId) cur.u.events.push(ev);
+      else {
+        const u: Extract<Unit, { t: "act" }> = { t: "act", key: `a${ev.id}`, memberId: mid, events: [ev] };
+        units.push(u);
+        openAct.set(mid, { u, rootId: ev.rootId });
+      }
+      continue;
+    }
+    if (ev.memberId === null && ev.kind === "message") openAct.clear();
+    else if (ev.memberId !== null) openAct.delete(ev.memberId);
+    units.push({ t: "ev", ev });
+  }
+  for (const s of typing) units.push({ t: "stream", s });
+
+  const rows: Row[] = [];
+  let block: Extract<Row, { t: "block" }> | null = null;
+  let lastDay = "";
+  for (const u of units) {
+    const at = unitTime(u);
+    const day = new Date(at).toDateString();
+    if (day !== lastDay && u.t !== "stream") {
+      rows.push({ t: "day", key: `d-${day}`, label: fmtDay(at) });
+      lastDay = day;
+      block = null;
+    }
+    if (u.t === "ev" && (u.ev.kind === "system" || u.ev.kind === "task_update" || u.ev.kind === "discussion")) {
+      rows.push({ t: "line", key: `e${u.ev.id}`, ev: u.ev });
+      block = null;
+      continue;
+    }
+    const memberId = u.t === "ev" ? u.ev.memberId : u.t === "act" ? (u.memberId === "hub" ? null : u.memberId) : u.s.memberId;
+    const human = u.t === "ev" && u.ev.memberId === null && u.ev.kind === "message";
+    const author = human ? "me" : (memberId ?? "hub");
+    if (block && block.author === author && at - block.at < GROUP_GAP) {
+      block.units.push(u);
+      block.at = Math.max(block.at, at);
+      continue;
+    }
+    block = { t: "block", key: `b-${unitKey(u)}`, author, memberId, human, units: [u], at };
+    rows.push(block);
+  }
+  return rows;
+}
+
+function UnitBody({ u, ctx, live }: { u: Unit; ctx: EvCtx; live: boolean }) {
+  if (u.t === "act") return <ActivityStrip events={u.events} live={live} />;
+  if (u.t === "stream") return <StreamingBody text={u.s.text} ctx={ctx} />;
+  const ev = u.ev;
+  switch (ev.kind) {
+    case "message":
+      return <MessageBody ev={ev} ctx={ctx} />;
+    case "artifact":
+      return <ArtifactCard ev={ev} ctx={ctx} />;
+    case "approval":
+      return <ApprovalCard ev={ev} ctx={ctx} />;
+    default:
+      return null;
+  }
+}
+
+const Block = memo(function Block({
+  row,
+  ctx,
+  runtime,
+  enterAfter,
+}: {
+  row: Extract<Row, { t: "block" }>;
+  ctx: EvCtx;
+  runtime: MemberRuntime | undefined;
+  enterAfter: number;
+}) {
+  const first = row.units[0]!;
+  const t0 = unitTime(first);
+  const isNew = (u: Unit) => u.t === "stream" || (u.t === "ev" ? u.ev.id : u.events[0]!.id) > enterAfter;
+  const live = runtime?.state === "running" || runtime?.state === "starting";
+
+  if (row.human) {
+    return (
+      <div className="blk me">
+        <div className="me-head">
+          <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
+          <span>你</span>
+        </div>
+        {row.units.map((u, i) => (
+          <div key={unitKey(u)} className={cx("u me-u", isNew(u) && "enter")}>
+            {i > 0 && (
+              <time className="hover-time" title={fmtFull(unitTime(u))}>
+                {fmtHM(unitTime(u))}
+              </time>
+            )}
+            <div className="bubble">
+              <UnitBody u={u} ctx={ctx} live={false} />
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  const w = whoOf(row.memberId, ctx, "Hub");
+  const m = w.member;
+  return (
+    <div className="blk ai">
+      {row.units.map((u, i) => (
+        <div key={unitKey(u)} className={cx("u", i === 0 && "first", isNew(u) && "enter", u.t === "stream" && "is-stream")}>
+          <div className="gut">
+            {i === 0 ? (
+              m ? (
+                <Avatar text={initials(m.name)} color={w.color} providerId={m.providerId} />
+              ) : (
+                <Avatar text="H" color="var(--ink-3)" />
+              )
+            ) : (
+              u.t !== "stream" && (
+                <time className="hover-time" title={fmtFull(unitTime(u))}>
+                  {fmtHM(unitTime(u))}
+                </time>
+              )
+            )}
+          </div>
+          <div className="body">
+            {i === 0 && (
+              <div className="head">
+                <span className="name">{w.name}</span>
+                {m && ctx.hostId === m.id && <IStar size={12} className="star" aria-label="主持人" />}
+                {m && <VendorTag providerId={m.providerId} label={providerLabel(ctx.providers, m.providerId)} />}
+                {m && (
+                  <span className="model">
+                    {m.model} · {m.effort}
+                  </span>
+                )}
+                {m?.removed && <Badge tone="mute">已离群</Badge>}
+                {u.t === "stream" ? (
+                  <span className="typing-label">正在输入</span>
+                ) : (
+                  <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
+                )}
+              </div>
+            )}
+            {i > 0 && u.t === "stream" && <div className="typing-label solo">正在输入</div>}
+            <UnitBody u={u} ctx={ctx} live={live} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+});
+
+function LineRow({ ev, ctx, enter }: { ev: GroupEvent; ctx: EvCtx; enter: boolean }) {
+  let body: ReactNode = null;
+  if (ev.kind === "system") body = <SystemLine ev={ev} />;
+  else if (ev.kind === "task_update") body = <TaskUpdateLine ev={ev} ctx={ctx} />;
+  else if (ev.kind === "discussion") body = <DiscussionCard ev={ev} ctx={ctx} />;
+  return <div className={cx("line-row", enter && "enter")}>{body}</div>;
+}
+
+export function StreamSkeleton() {
+  return (
+    <div className="stream-skel" aria-hidden="true">
+      {[0, 1, 2, 3].map((i) => (
+        <div key={i} className={cx("skel-blk", i === 2 && "me")}>
+          {i !== 2 && <Skeleton w={32} h={32} r={8} />}
+          <div className="skel-lines">
+            {i !== 2 && <Skeleton w={160} h={12} />}
+            <Skeleton w={i === 2 ? 260 : "86%"} h={12} />
+            {i !== 2 && <Skeleton w={i % 2 ? "64%" : "48%"} h={12} />}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function EventStream({ snap, topicId }: { snap: GroupSnapshot; topicId: string }) {
+  const providers = useApp((s) => s.providers);
+  const roles = useApp((s) => s.roles);
+  const streams = useApp((s) => s.streams);
+  const hasMore = useApp((s) => s.hasMore[topicId] ?? false);
+
+  const events = useMemo(() => snap.events.filter((e) => e.topicId === topicId), [snap.events, topicId]);
+  const typing = useMemo(() => Object.values(streams).filter((s) => s.topicId === topicId), [streams, topicId]);
+  const rows = useMemo(() => buildRows(events, typing), [events, typing]);
+  // Hub 认的 @ 目标：成员名、接入方式名（id 或显示名）、「所有人」
+  const names = useMemo(
+    () =>
+      [...new Set([...snap.members.map((m) => m.name), ...providers.flatMap((p) => [p.id, p.label]), "所有人"])]
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length),
+    [snap.members, providers],
+  );
+  const ctx: EvCtx = useMemo(
+    () => ({
+      members: snap.members,
+      providers,
+      roles,
+      tasks: snap.tasks,
+      names,
+      discussions: snap.discussions,
+      topics: snap.topics,
+      groupId: snap.group.id,
+      hostId: snap.group.hostMemberId,
+    }),
+    [snap.members, providers, roles, snap.tasks, names, snap.discussions, snap.topics, snap.group.id, snap.group.hostMemberId],
+  );
+  const typingSig = typing.map((t) => `${t.memberId}:${t.text.length}`).join("|");
+
+  // 进来时已经有的事件不做入场动画
+  const enterAfter = useRef<number>(events[events.length - 1]?.id ?? 0);
+
+  const ref = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const prepend = useRef<{ h: number; top: number } | null>(null);
+  const loadingRef = useRef(false);
+  const [loading, setLoading] = useState(false);
+  const [newBelow, setNewBelow] = useState(false);
+  const lastId = events[events.length - 1]?.id ?? 0;
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (prepend.current) {
+      el.scrollTop = el.scrollHeight - prepend.current.h + prepend.current.top;
+      prepend.current = null;
+      return;
+    }
+    if (atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [rows, typingSig]);
+
+  useEffect(() => {
+    if (!atBottom.current && lastId) setNewBelow(true);
+  }, [lastId]);
+
+  const more = useCallback(async () => {
+    const el = ref.current;
+    if (!el || loadingRef.current || !hasMore) return;
+    loadingRef.current = true;
+    setLoading(true);
+    prepend.current = { h: el.scrollHeight, top: el.scrollTop };
+    const got = await loadEarlier(topicId);
+    if (!got) prepend.current = null;
+    loadingRef.current = false;
+    setLoading(false);
+  }, [topicId, hasMore]);
+
+  const onScroll = () => {
+    const el = ref.current;
+    if (!el) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (atBottom.current) setNewBelow(false);
+    if (el.scrollTop < 40) void more();
+  };
+
+  const toBottom = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    atBottom.current = true;
+    setNewBelow(false);
+  };
+
+  const topic = snap.topics.find((t) => t.id === topicId);
+  return (
+    <div className="stream-wrap">
+      <div className="stream" ref={ref} onScroll={onScroll} role="log" aria-live="polite" aria-relevant="additions">
+        <div className="stream-col">
+          {events.length === 0 && typing.length === 0 ? (
+            <div className="topic-empty">
+              <div className="topic-empty-mark">#</div>
+              <h3>{topic?.discussionId ? "讨论马上开始" : `# ${topic?.name ?? ""} 还没有消息`}</h3>
+              <p>{topic?.discussionId ? "参与者会按轮次在这里发言，你说的话他们下一轮能看到。" : "在下面 @ 一位成员派活，或者输入 / 看看能用的命令。"}</p>
+            </div>
+          ) : (
+            hasMore && (
+              <div className="stream-top">
+                <button className="btn sm ghost" disabled={loading} onClick={() => void more()}>
+                  {loading ? "加载中…" : "加载更早的消息"}
+                </button>
+              </div>
+            )
+          )}
+          {rows.map((r) =>
+            r.t === "day" ? (
+              <div key={r.key} className="day-div" role="separator">
+                <span>{r.label}</span>
+              </div>
+            ) : r.t === "line" ? (
+              <LineRow key={r.key} ev={r.ev} ctx={ctx} enter={r.ev.id > enterAfter.current} />
+            ) : (
+              <Block key={r.key} row={r} ctx={ctx} runtime={r.memberId ? snap.runtimes.find((x) => x.memberId === r.memberId) : undefined} enterAfter={enterAfter.current} />
+            ),
+          )}
+        </div>
+      </div>
+      {newBelow && (
+        <button className="jump" onClick={toBottom}>
+          <IArrowDown size={14} />
+          有新消息
+        </button>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useState } from "react";
+import { init } from "./actions";
+import { useApp } from "./store";
+import { ChatView } from "./components/ChatView";
+import { Avatar, ConfirmHost, Kbd, MOD_KEY, Skeleton, Toasts, VendorTag } from "./components/common";
+import { CreateGroupWizard } from "./components/CreateGroupWizard";
+import { StreamSkeleton } from "./components/EventStream";
+import { IBranch, ICheck, IFolder, IMerge, IPlug, IPlus, IShield } from "./components/icons";
+import { MemberPanel } from "./components/MemberPanel";
+import { CardsPage } from "./components/pages/CardsPage";
+import { ProvidersPage } from "./components/pages/ProvidersPage";
+import { RolesPage } from "./components/pages/RolesPage";
+import { QuickSwitcher } from "./components/QuickSwitcher";
+import { Sidebar, type GlobalPage } from "./components/Sidebar";
+import { DiffStat } from "./components/events/shared";
+import { providerColor } from "./util";
+
+const RAIL_KEY = "aiwg.rail";
+
+function useRail(): [boolean, () => void] {
+  const [open, setOpen] = useState(() => {
+    const v = localStorage.getItem(RAIL_KEY);
+    return v === null ? window.innerWidth >= 1200 : v === "1";
+  });
+  const toggle = useCallback(() => {
+    setOpen((o) => {
+      localStorage.setItem(RAIL_KEY, o ? "0" : "1");
+      return !o;
+    });
+  }, []);
+  return [open, toggle];
+}
+
+export function App() {
+  const ready = useApp((s) => s.ready);
+  const snap = useApp((s) => s.snap);
+  const activeGroupId = useApp((s) => s.activeGroupId);
+  const hasGroups = useApp((s) => s.groups.length > 0);
+  const [page, setPage] = useState<GlobalPage | null>(null);
+  const [wizard, setWizard] = useState(false);
+  const [switcher, setSwitcher] = useState(false);
+  const [railOpen, toggleRail] = useRail();
+
+  useEffect(() => {
+    void init();
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSwitcher((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const loading = !ready || (activeGroupId !== null && !snap);
+
+  return (
+    <div className="app">
+      <Sidebar onNewGroup={() => setWizard(true)} onOpenPage={setPage} onSwitcher={() => setSwitcher(true)} />
+      {snap ? (
+        <>
+          <ChatView snap={snap} railOpen={railOpen} onToggleRail={toggleRail} />
+          {railOpen && <MemberPanel snap={snap} />}
+        </>
+      ) : loading ? (
+        <ChatSkeleton />
+      ) : hasGroups ? (
+        <section className="chat">
+          <div className="center-note">
+            <p>从左边选一个群，或者新建一个。</p>
+            <button className="btn primary" onClick={() => setWizard(true)}>
+              <IPlus size={14} />
+              新建群
+            </button>
+          </div>
+        </section>
+      ) : (
+        <Welcome onNew={() => setWizard(true)} onProviders={() => setPage("providers")} />
+      )}
+      {wizard && <CreateGroupWizard onClose={() => setWizard(false)} />}
+      {page === "providers" && <ProvidersPage onClose={() => setPage(null)} />}
+      {page === "roles" && <RolesPage onClose={() => setPage(null)} />}
+      {page === "cards" && <CardsPage onClose={() => setPage(null)} />}
+      {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}
+      <ConfirmHost />
+      <Toasts />
+    </div>
+  );
+}
+
+function ChatSkeleton() {
+  return (
+    <section className="chat" aria-busy="true" aria-label="加载中">
+      <header className="chead">
+        <div className="chead-title">
+          <Skeleton w={180} h={16} />
+          <Skeleton w={260} h={11} />
+        </div>
+      </header>
+      <div className="tabs">
+        <Skeleton w={64} h={14} />
+        <Skeleton w={48} h={14} />
+      </div>
+      <div className="stream-wrap">
+        <div className="stream">
+          <div className="stream-col">
+            <StreamSkeleton />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const STEPS = [
+  { n: "1", t: "选项目目录", d: "一个群就是一个 git 仓库。不是仓库的会自动初始化。" },
+  { n: "2", t: "拉几位 AI 进群", d: "Claude Code、Codex、Antigravity 都能来，每家可以开好几位，各用各的模型、角色和权限。" },
+  { n: "3", t: "写下目标，@ 谁派活", d: "成员在自己的分支上干活，改动以 diff 卡交给你，只有你点合并才进主分支。" },
+];
+
+function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () => void }) {
+  return (
+    <section className="chat welcome">
+      <div className="welcome-inner">
+        <div className="welcome-copy">
+          <h1>
+            把几位 AI 拉进一个群，
+            <br />
+            你来当主编。
+          </h1>
+          <p className="welcome-lede">本机的 Claude Code、Codex 和 Antigravity 在同一个群里分工、讨论、交付。你看得到每一家的过程和产出，随时插话、批准、合并或急停。</p>
+          <ol className="welcome-steps">
+            {STEPS.map((s) => (
+              <li key={s.n}>
+                <span className="step-n">{s.n}</span>
+                <div>
+                  <b>{s.t}</b>
+                  <p>{s.d}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+          <div className="welcome-cta">
+            <button className="btn primary lg" onClick={onNew}>
+              <IPlus size={16} />
+              新建第一个群
+            </button>
+            <button className="btn lg ghost" onClick={onProviders}>
+              <IPlug size={16} />
+              先看看接入了哪些 CLI
+            </button>
+          </div>
+          <p className="welcome-foot">
+            随时按 <Kbd>{MOD_KEY}</Kbd> <Kbd>K</Kbd> 跳到任意群或话题。
+          </p>
+        </div>
+        <Specimen />
+      </div>
+    </section>
+  );
+}
+
+/** 首页右侧的样张：用真的组件拼一段「群里大概长这样」 */
+function Specimen() {
+  return (
+    <div className="specimen" aria-hidden="true">
+      <div className="spec-bar">
+        <span className="spec-title">待办 App 重构</span>
+        <span className="spec-path mono">
+          <IFolder size={12} />
+          ~/work/todo-app
+        </span>
+      </div>
+      <div className="spec-body">
+        <div className="spec-me">
+          <div className="bubble">
+            <span className="mention">@Neon</span> 先通读仓库画模块地图，<span className="mention">@Astra</span> 等地图出来做登录页。
+          </div>
+        </div>
+        <div className="spec-msg">
+          <Avatar text="Ne" color={providerColor("agy", 0)} providerId="agy" />
+          <div>
+            <div className="head">
+              <span className="name">Neon</span>
+              <VendorTag providerId="agy" />
+              <span className="model">gemini-4-neon</span>
+            </div>
+            <div className="act-mini">
+              <ICheck size={12} /> 过程 · 6 步 <span className="act-tool">read_file<em>×3</em></span>
+              <span className="act-tool">grep</span>
+            </div>
+            <p>
+              auth 和 sync 耦合在 <code className="md-code">store/index.ts</code>，建议先拆开。
+            </p>
+          </div>
+        </div>
+        <div className="spec-msg">
+          <Avatar text="As" color={providerColor("codex", 0)} providerId="codex" />
+          <div className="grow">
+            <div className="head">
+              <span className="name">Astra</span>
+              <VendorTag providerId="codex" />
+              <span className="model">gpt-6.2-astra</span>
+            </div>
+            <div className="spec-card">
+              <div className="spec-card-row">
+                <b>实现登录表单</b>
+                <DiffStat add={13} del={4} />
+              </div>
+              <div className="spec-card-row sub">
+                <span className="branch">
+                  <IBranch size={12} />
+                  <span className="mono">aiwg/astra</span>
+                </span>
+                <span className="spec-merge">
+                  <IMerge size={12} />
+                  合并
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="spec-msg">
+          <Avatar text="Op" color={providerColor("claude", 0)} providerId="claude" />
+          <div className="grow">
+            <div className="head">
+              <span className="name">Opus</span>
+              <VendorTag providerId="claude" />
+              <span className="model">claude-opus</span>
+            </div>
+            <div className="spec-approve">
+              <IShield size={12} /> 请求批准：<span className="mono">npm install zod</span>
+              <span className="grow" />
+              <span className="spec-btn">批准</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

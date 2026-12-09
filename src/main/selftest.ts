@@ -1,0 +1,113 @@
+// 自检模式（只在设置了 AIWG_SELFTEST_OUT 时运行）：窗口加载后在界面里跑一段脚本，
+// 经真的 IPC 调 Hub，截几张图，把结果写到那个目录，然后退出。用来在没人看着时验证整个应用。
+// AIWG_SELFTEST_THEME=light|dark 指定界面主题（默认跟系统）。
+// 不会唤醒任何真的 CLI：群里没有主持人，自检发的消息也不 @ 任何人。
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { nativeTheme, type BrowserWindow } from "electron";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir: string): Promise<void> {
+  mkdirSync(outDir, { recursive: true });
+  const theme = process.env.AIWG_SELFTEST_THEME;
+  if (theme === "light" || theme === "dark") nativeTheme.themeSource = theme;
+  const log: unknown[] = [];
+  const shot = async (name: string) => {
+    const img = await win.webContents.capturePage();
+    writeFileSync(join(outDir, `${name}.png`), img.toPNG());
+  };
+  const js = <T>(code: string): Promise<T> => win.webContents.executeJavaScript(code, true) as Promise<T>;
+  /** 按文字、title 或 aria-label 找可点的东西点一下 */
+  const click = (t: string) =>
+    js<boolean>(`(() => {
+      const t = ${JSON.stringify(t)};
+      const all = [...document.querySelectorAll('button, a, [role=button], [role=tab], li, div, span')];
+      const hit = (e) => (e.getAttribute('aria-label') || '') === t || (e.getAttribute('title') || '') === t || e.textContent?.trim() === t;
+      const el = all.find((e) => e.matches('button, a, [role=button], [role=tab]') && hit(e)) ?? all.find((e) => e.children.length === 0 && hit(e));
+      el?.click();
+      return !!el;
+    })()`);
+  const esc = () => js(`document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  try {
+    await sleep(2500);
+    await shot("1-start");
+    log.push({ step: "bridge", ok: await js<boolean>("typeof window.aiwg?.call === 'function'") });
+    const providers = await js<{ id: string; models: unknown[]; maxConcurrent: number }[]>("window.aiwg.call('listProviders')");
+    log.push({ step: "providers", providers: providers.map((p) => ({ id: p.id, models: p.models.length, maxConcurrent: p.maxConcurrent })) });
+
+    log.push({ step: "openWizard", ok: await click("新建群") });
+    await sleep(1000);
+    await shot("2-wizard");
+    await esc();
+    await click("取消");
+    await sleep(500);
+
+    const group = await js<{ id: string }>(
+      `window.aiwg.call('createGroup', ${JSON.stringify({
+        name: "自检群",
+        rootDir: projectDir,
+        goal: "自检：确认界面和 Hub 连通",
+        dispatchMode: "confirm",
+        members: [
+          { providerId: "claude", name: "Opus", model: "claude-opus-5-5", effort: "high", roleId: "architect", roleExtra: "", permissionTier: "readonly" },
+          { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "medium", roleId: "implementer", roleExtra: "", permissionTier: "exec", scopeGlobs: ["src/**"] },
+          { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "low", roleId: "reviewer", roleExtra: "", permissionTier: "readonly" },
+        ],
+      })})`,
+    );
+    log.push({ step: "createGroup", id: group.id });
+    await sleep(1500);
+    await click("自检群");
+    await sleep(1200);
+    const snap0 = await js<{ topics: { id: string }[] }>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)})`);
+    // 不 @ 人、群里也没有主持人：不会唤醒任何成员
+    await js(`window.aiwg.call('sendMessage', ${JSON.stringify(group.id)}, ${JSON.stringify(snap0.topics[0]!.id)}, '大家好，这是界面自检。先不用回复，我看看排版。')`);
+    await sleep(1200);
+    // 附件走真实的 preload + IPC：字节要原样落到数据目录
+    const att = await js<{ attachments?: { name: string; path: string; size: number }[] }>(
+      `window.aiwg.call('sendMessage', ${JSON.stringify(group.id)}, ${JSON.stringify(snap0.topics[0]!.id)}, '附件自检', [{ name: '自检.txt', mime: 'text/plain', data: new TextEncoder().encode('附件内容 ok') }]).then((e) => e.payload)`,
+    );
+    const a0 = att.attachments?.[0];
+    log.push({
+      step: "attachment",
+      name: a0?.name,
+      size: a0?.size,
+      onDisk: a0 ? existsSync(a0.path) && readFileSync(a0.path, "utf8") === "附件内容 ok" : false,
+    });
+    await sleep(800);
+    await shot("3-group");
+
+    log.push({ step: "openDiscussionDialog", ok: await click("发起讨论") });
+    await sleep(800);
+    await shot("4-discussion-dialog");
+    await esc();
+    await click("取消");
+    await sleep(500);
+
+    log.push({ step: "openProviders", ok: await click("模型与接入") });
+    await sleep(1200);
+    await shot("5-providers");
+
+    // 外观切换：点日间、夜间，看界面底色真的变了，选择也记下来了
+    await click("自检群");
+    await sleep(600);
+    const bg = () => js<string>("getComputedStyle(document.querySelector('.chat') ?? document.body).backgroundColor");
+    for (const [label, mode] of [["日间", "light"], ["夜间", "dark"]] as const) {
+      const ok = await click(label);
+      await sleep(700);
+      await shot(`6-theme-${mode}`);
+      log.push({ step: `theme-${mode}`, ok, themeSource: nativeTheme.themeSource, chatBg: await bg() });
+    }
+    const prefs = join(process.env.AIWG_HOME ?? "", "ui.json");
+    log.push({ step: "themeSaved", saved: existsSync(prefs) ? readFileSync(prefs, "utf8").trim() : null });
+
+    const snap = await js<{ discussions: unknown[]; topics: unknown[] }>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)})`);
+    log.push({ step: "snapshotHasDiscussions", ok: Array.isArray(snap.discussions), topics: snap.topics.length });
+    const errors = await js<string[]>("window.__aiwgErrors ?? []");
+    log.push({ step: "rendererErrors", errors });
+  } catch (e) {
+    log.push({ step: "error", message: e instanceof Error ? (e.stack ?? e.message) : String(e) });
+  }
+  writeFileSync(join(outDir, "result.json"), JSON.stringify(log, null, 2));
+}

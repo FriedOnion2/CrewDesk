@@ -1,0 +1,1731 @@
+// Hub：群、成员、事件流的总管。界面只跟它说话（HubApi），成员经群聊 MCP 跟它说话（GroupBackend）。
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { groupRules } from "../core/base-session.js";
+import type { ProviderAdapter } from "../core/types.js";
+import { BUILTIN_ROLES, composeRoleCard } from "../shared/roles.js";
+import {
+  PERMISSION_LABEL,
+  PERMISSION_ORDER,
+  DISPATCH_LABEL,
+  ATTACHMENT_LIMITS,
+  type Attachment,
+  type AttachmentUpload,
+  type ApprovalPayload,
+  type ArtifactPayload,
+  type Card,
+  type CreateGroupInput,
+  type DirectoryInfo,
+  type Discussion,
+  type DiscussionPayload,
+  type EventPayload,
+  type Group,
+  type GroupEvent,
+  type GroupSnapshot,
+  type HubApi,
+  type HubUpdate,
+  type Member,
+  type MemberDraft,
+  type MessagePayload,
+  type ProviderView,
+  type Role,
+  type Task,
+  type Topic,
+} from "../shared/types.js";
+import { digestLine } from "./context.js";
+import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
+import { ModelRegistry, ModelWatcher } from "./models.js";
+import { decideWakes, inScope, mentionTargets, parseMentions, scopesOverlap } from "./router.js";
+import { branchFor, MemberRunner, readSpec, type RunnerHost } from "./runner.js";
+import { Store } from "./store.js";
+import { ApiProviderStore, type SecretBox } from "./api-providers.js";
+import { ApiAdapter, detectFormats, sdkBaseUrl, testConnection } from "../adapters/api/index.js";
+import {
+  API_DEFAULTS,
+  API_PROVIDER_PREFIX,
+  cleanBaseUrl,
+  isApiProviderId,
+  keyHint,
+  type ApiDetectInput,
+  type ApiDetectResult,
+  type ApiProviderConfig,
+  type ApiProviderInput,
+  type ApiProviderMeta,
+  type ApiProviderUsage,
+  type ApiTestInput,
+  type ApiTestResult,
+} from "../shared/api-providers.js";
+import { branchDiff, commitFile, hasGit, inspectDirectory, mergeBranch, mergeCheck, prepareProject } from "./workspace.js";
+
+export interface HubOptions {
+  dbPath: string;
+  adapters: ProviderAdapter[];
+  /** 手动模型表的位置，默认 ~/.ai-workgroup/models.json */
+  modelsFile?: string;
+  pickDirectory?: () => Promise<string | null>;
+  /** 用系统程序打开文件，或在文件夹里显示（Electron 的 shell）；不给就不能从界面打开附件 */
+  openPath?: (path: string, reveal: boolean) => Promise<void>;
+  /** 定时刷新模型列表（默认开；单测关掉） */
+  watchModels?: boolean;
+  /** 每个接入方式同时跑几个成员（同一账号额度共享），默认 2 */
+  maxConcurrentPerProvider?: number;
+  /** 导入的 API Key 的加解密器（Electron safeStorage）；不给就不能导入 API 接入 */
+  secrets?: SecretBox;
+  /** 单测：API 接入用的 fetch 和重试间隔 */
+  apiFetch?: typeof fetch;
+  apiRetryBaseMs?: number;
+}
+
+/** 简单的计数信号量：先到先得 */
+class Slots {
+  private used = 0;
+  private waiters: (() => void)[] = [];
+  /** limit 每次现取：你在界面上调大后，排队的成员马上能开跑 */
+  constructor(private readonly limit: () => number) {}
+  acquire(): Promise<() => void> {
+    return new Promise((resolve) => {
+      const grant = () => {
+        this.used++;
+        let released = false;
+        resolve(() => {
+          if (released) return;
+          released = true;
+          this.used--;
+          this.poke();
+        });
+      };
+      this.waiters.push(grant);
+      this.poke();
+    });
+  }
+  /** 名额有空就放排队的进来 */
+  poke(): void {
+    while (this.waiters.length && this.used < this.limit()) this.waiters.shift()!();
+  }
+}
+
+const MIN_CONCURRENT = 1;
+const MAX_CONCURRENT = 3;
+/** 每条消息链里，成员完成或卡住任务最多叫醒主持人几次 */
+const MAX_HOST_TASK_WAKES = 3;
+
+const SNAPSHOT_EVENTS_PER_TOPIC = 200;
+const MAX_DIFF_CHARS = 200_000;
+
+export class Hub implements HubApi, RunnerHost {
+  readonly store: Store;
+  private readonly mcp: GroupMcpServer;
+  private readonly adapters = new Map<string, ProviderAdapter>();
+  private readonly registry: ModelRegistry;
+  private readonly watcher: ModelWatcher;
+  private readonly providerViews = new Map<string, ProviderView>();
+  private readonly runners = new Map<string, MemberRunner>();
+  private readonly listeners = new Set<(u: HubUpdate) => void>();
+  private readonly cliApprovals = new Map<number, { runner: MemberRunner; requestId: string }>();
+  private readonly mcpApprovals = new Map<number, (d: "allow" | "deny") => void>();
+  /** 每条消息链（rootId）因为任务完成或卡住叫醒过主持人几次 */
+  private readonly hostTaskWakes = new Map<number, number>();
+  /** 正在请主持人判断「有没有共识」的讨论 */
+  private readonly consensusChecks = new Set<string>();
+  /** 模型观察者看的接入方式：导入、删除 API 接入时就地增删 */
+  private readonly watched: ProviderAdapter[] = [];
+  private readonly apiStore: ApiProviderStore;
+
+  constructor(private readonly opts: HubOptions) {
+    this.store = new Store(opts.dbPath);
+    // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
+    const backend: GroupBackend = {
+      postMessage: (who, text, mentions) => this.memberPost(who, text, mentions),
+      shareArtifact: (who, args) => this.memberShareArtifact(who, args),
+      updateTask: (who, args) => this.memberUpdateTask(who, args),
+      requestApproval: (who, args) => this.memberRequestApproval(who, args),
+      readHistory: (who, since, limit) => this.memberReadHistory(who, since, limit),
+      createTask: (who, args) => this.memberCreateTask(who, args),
+      concludeDiscussion: (who, conclusion) => this.memberConcludeDiscussion(who, conclusion),
+    };
+    this.mcp = new GroupMcpServer(backend);
+    for (const a of opts.adapters) {
+      this.adapters.set(a.id, a);
+      this.watched.push(a);
+      this.providerViews.set(a.id, { id: a.id, label: a.label, models: [], loaded: false, maxConcurrent: this.concurrency(a.id) });
+    }
+    this.apiStore = new ApiProviderStore(this.store, join(this.dataDir(), "api-keys.json"), opts.secrets);
+    for (const c of this.apiStore.list()) this.registerApiAdapter(c);
+    this.registry = new ModelRegistry(opts.modelsFile);
+    this.watcher = new ModelWatcher(this.watched, this.registry, (c) => {
+      const v = this.providerViews.get(c.providerId);
+      if (!v) return;
+      v.models = c.models;
+      v.discoveryError = c.discoveryError;
+      v.loaded = true;
+      this.emit({ type: "providers", providers: [...this.providerViews.values()] });
+    });
+  }
+
+  async start(): Promise<void> {
+    await this.mcp.listen();
+    await this.registry.load();
+    for (const g of this.store.listGroups()) {
+      if (g.status !== "active") continue;
+      // 软件重启时急停状态保留，你解除之前不会自动跑
+      for (const m of this.store.listMembers(g.id)) if (!m.removed) this.attachRunner(m);
+      // 上次关软件时还没讨论完的：轮次是在内存里推进的，接不上了，标为已叫停
+      for (const d of this.store.listDiscussions(g.id)) {
+        if (d.status !== "running" && d.status !== "concluding") continue;
+        this.saveDiscussion({ ...d, status: "stopped" });
+        this.system(g.id, d.parentTopicId, `讨论「${clip(d.question, 40)}」在软件关闭时还没结束，已标为叫停；需要的话可以重新发起`, "warn");
+      }
+    }
+    if (this.opts.watchModels !== false) void this.watcher.start().catch(() => undefined);
+  }
+
+  async close(): Promise<void> {
+    this.watcher.stop();
+    for (const r of this.runners.values()) await r.dispose({ keepWriterWorktree: true });
+    this.runners.clear();
+    for (const resolve of this.mcpApprovals.values()) resolve("deny");
+    await this.mcp.close();
+    this.store.close();
+  }
+
+  onUpdate(l: (u: HubUpdate) => void): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+
+  private emit(u: HubUpdate): void {
+    for (const l of this.listeners) {
+      try {
+        l(u);
+      } catch {
+        // 界面那边的错误不影响 Hub
+      }
+    }
+  }
+
+  // ======================= RunnerHost =======================
+
+  get mcpUrl(): string {
+    return this.mcp.url;
+  }
+
+  adapterFor(providerId: string): ProviderAdapter | undefined {
+    return this.adapters.get(providerId);
+  }
+
+  group(groupId: string): Group {
+    const g = this.store.getGroup(groupId);
+    if (!g) throw new Error(`群 ${groupId} 不存在`);
+    return g;
+  }
+
+  topic(topicId: string): Topic | undefined {
+    return this.store.getTopic(topicId);
+  }
+
+  private roleById(id: string | null): Role | undefined {
+    if (!id) return undefined;
+    return BUILTIN_ROLES.find((r) => r.id === id) ?? this.store.listCustomRoles().find((r) => r.id === id);
+  }
+
+  roleCard(m: Member): string {
+    return composeRoleCard(this.roleById(m.roleId), m.roleExtra, m.name);
+  }
+
+  nameOf(memberId: string | null): string {
+    if (memberId === null) return "用户";
+    return this.runners.get(memberId)?.member.name ?? this.store.getMember(memberId)?.name ?? "（已离开的成员）";
+  }
+
+  appendEvent(e: Omit<GroupEvent, "id" | "createdAt">): GroupEvent {
+    const ev = this.store.appendEvent(e);
+    this.emit({ type: "event", event: ev });
+    return ev;
+  }
+
+  patchEvent(id: number, payload: EventPayload): GroupEvent {
+    const ev = this.store.updateEventPayload(id, payload);
+    this.emit({ type: "event_patch", event: ev });
+    return ev;
+  }
+
+  registerCliApproval(eventId: number, runner: MemberRunner, requestId: string): void {
+    this.cliApprovals.set(eventId, { runner, requestId });
+  }
+
+  private readonly slots = new Map<string, Slots>();
+  acquireSlot(providerId: string): Promise<() => void> {
+    let s = this.slots.get(providerId);
+    if (!s) {
+      s = new Slots(() => this.concurrency(providerId));
+      this.slots.set(providerId, s);
+    }
+    return s.acquire();
+  }
+
+  /** 这家同时最多跑几个成员：你在界面上设的，没设过时默认 1 */
+  private concurrency(providerId: string): number {
+    const set = this.store.getSetting<Record<string, number>>("concurrency")?.[providerId];
+    const n = set ?? this.opts.maxConcurrentPerProvider ?? 1;
+    return Math.max(MIN_CONCURRENT, Math.min(MAX_CONCURRENT, Math.round(n)));
+  }
+
+  emitRuntime(runner: MemberRunner): void {
+    this.emit({ type: "runtime", groupId: runner.member.groupId, runtime: { ...runner.runtime } });
+  }
+
+  emitStream(groupId: string, topicId: string, memberId: string, text: string | null): void {
+    this.emit({ type: "stream", groupId, topicId, memberId, text });
+  }
+
+  /** 一条发言之后按 @ 唤醒（人类消息和成员发言共用） */
+  routeMessage(event: GroupEvent, explicitMentions: string[]): void {
+    if (event.kind !== "message") return;
+    const group = this.group(event.groupId);
+    const topic = this.store.getTopic(event.topicId);
+    if (!topic) return;
+    const members = this.store.listMembers(group.id);
+    const labels = new Map([...this.adapters.values()].map((a) => [a.id, a.label]));
+    const targets = mentionTargets(members, labels);
+    const p = event.payload as MessagePayload;
+    const mentioned = parseMentions(p.text, targets, explicitMentions);
+    const names = mentioned.map((t) => t.name);
+    if (names.join("|") !== p.mentions.join("|")) this.patchEvent(event.id, { ...p, mentions: names });
+    if (group.frozen) return;
+    // 讨论话题里由 Hub 按轮次叫人，@ 不唤醒；你在里面插的话下一轮大家都会看到
+    if (topic.discussionId) return;
+
+    const decision = decideWakes({
+      authorId: event.memberId,
+      hops: event.hops,
+      hopLimit: group.hopLimit,
+      mentioned,
+      topic,
+      members,
+      hostMemberId: group.hostMemberId,
+    });
+    const author = this.nameOf(event.memberId);
+    const rootId = event.rootId ?? event.id;
+    for (const id of decision.wake) {
+      const directlyMentioned = mentioned.some((t) => t.memberIds.includes(id));
+      const reason =
+        event.memberId === null
+          ? directlyMentioned
+            ? `用户在 #${event.id} 里 @ 了你，请回应`
+            : `用户在 #${event.id} 发了消息但没有 @ 具体的人；你是主持人，请决定怎么处理`
+          : `${author} 在 #${event.id} 里 @ 了你，请回应（这是 AI 之间的第 ${decision.hops} 跳，最多 ${group.hopLimit} 跳）`;
+      this.runners.get(id)?.wake({ topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id });
+    }
+    if (decision.suppressed.length) {
+      const who = decision.suppressed.map((id) => this.nameOf(id)).join("、");
+      this.system(group.id, event.topicId, `${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，没有唤醒；它们下次醒来时会看到`);
+    }
+  }
+
+  async createDiffCard(runner: MemberRunner, title: string, note: string | undefined): Promise<GroupEvent | null> {
+    const m = runner.member;
+    const ws = await runner.writerWorkspace();
+    if (!ws) throw new Error("只有写代码的成员才能发 diff 卡");
+    const group = this.group(m.groupId);
+    await ws.commitAll(`${m.name}：${title}`);
+    const info = await ws.diff();
+    if (info.files.length === 0) return null;
+    const check = await mergeCheck(group.rootDir, ws.branch).catch(() => undefined);
+    const outside = m.scopeGlobs.length ? info.files.filter((f) => !inScope(f, m.scopeGlobs)) : [];
+    const notes = [
+      ...(note ? [note] : []),
+      ...(outside.length ? [`注意：改动超出了 ${m.name} 声明的负责范围：${outside.join("、")}`] : []),
+    ];
+    const req = runner.turn?.req;
+    const older = this.openDiffCards(m.groupId, ws.branch);
+    const payload: ArtifactPayload = {
+      type: "diff",
+      title,
+      path: ws.branch,
+      ...(notes.length ? { note: notes.join("\n") } : {}),
+      diff: info.diff.length > MAX_DIFF_CHARS ? `${info.diff.slice(0, MAX_DIFF_CHARS)}\n…（diff 太长，已截断）` : info.diff,
+      branch: ws.branch,
+      stat: info.stat,
+      mergeCheck: check ? (check.clean ? "clean" : "conflict") : "unknown",
+      ...(check && !check.clean ? { conflictFiles: check.conflictFiles } : {}),
+    };
+    const card = this.appendEvent({
+      groupId: m.groupId,
+      topicId: req?.topicId ?? this.mainTopic(m.groupId).id,
+      memberId: m.id,
+      kind: "artifact",
+      payload,
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    // 分支的 diff 是累积的：新卡已包含旧卡的改动，旧卡不必再合并
+    for (const old of older) this.patchEvent(old.id, { ...(old.payload as ArtifactPayload), supersededBy: card.id });
+    return card;
+  }
+
+  /** 这个分支上还没合并、也没被取代的 diff 卡 */
+  private openDiffCards(groupId: string, branch: string): GroupEvent[] {
+    return this.store.listEvents(groupId, { kinds: ["artifact"] }).filter((e) => {
+      const p = e.payload as ArtifactPayload;
+      return p.type === "diff" && p.branch === branch && !p.mergedAt && !p.supersededBy;
+    });
+  }
+
+  // ======================= 内部工具 =======================
+
+  private mainTopic(groupId: string): Topic {
+    const t = this.store.listTopics(groupId)[0];
+    if (!t) throw new Error("群里没有话题");
+    return t;
+  }
+
+  private system(groupId: string, topicId: string | undefined, text: string, level: "info" | "warn" | "error" = "info"): GroupEvent {
+    return this.appendEvent({
+      groupId,
+      topicId: topicId ?? this.mainTopic(groupId).id,
+      memberId: null,
+      kind: "system",
+      payload: { text, level },
+      rootId: null,
+      hops: 0,
+    });
+  }
+
+  private attachRunner(m: Member): MemberRunner {
+    const existing = this.runners.get(m.id);
+    if (existing) return existing;
+    const token = this.mcp.issueToken(m.id, m.name);
+    const r = new MemberRunner(m, token, this);
+    this.runners.set(m.id, r);
+    return r;
+  }
+
+  private runnerOf(who: Identity): MemberRunner {
+    const r = this.runners.get(who.memberId);
+    if (!r) throw new Error("你已经不在这个群里了");
+    return r;
+  }
+
+  private member(memberId: string): Member {
+    const m = this.store.getMember(memberId);
+    if (!m) throw new Error(`成员 ${memberId} 不存在`);
+    return m;
+  }
+
+  private findMemberByName(groupId: string, name: string): Member | undefined {
+    const n = name.replace(/^@/, "").trim().toLowerCase();
+    return this.store.listMembers(groupId).find((m) => !m.removed && m.name.toLowerCase() === n);
+  }
+
+  private findTask(groupId: string, idOrCode: string): Task | undefined {
+    const key = idOrCode.trim().toLowerCase();
+    return this.store.listTasks(groupId).find((t) => t.id.toLowerCase() === key || t.code.toLowerCase() === key);
+  }
+
+  private checkName(groupId: string, name: string, exceptId?: string): void {
+    const n = name.trim();
+    if (!n) throw new Error("名字不能为空");
+    if (/[\s@]/.test(n)) throw new Error("名字里不能有空格或 @");
+    if (this.store.listMembers(groupId).some((m) => !m.removed && m.id !== exceptId && m.name.toLowerCase() === n.toLowerCase())) {
+      throw new Error(`群里已经有叫「${n}」的成员了`);
+    }
+  }
+
+  private newMember(groupId: string, d: MemberDraft): Member {
+    this.checkName(groupId, d.name);
+    if (!this.adapters.has(d.providerId)) throw new Error(`没有接入方式「${d.providerId}」`);
+    if (!d.model.trim()) throw new Error(`${d.name} 还没选模型`);
+    return {
+      id: randomUUID(),
+      groupId,
+      providerId: d.providerId,
+      name: d.name.trim(),
+      model: d.model.trim(),
+      effort: d.effort,
+      roleId: d.roleId,
+      roleExtra: d.roleExtra,
+      permissionTier: d.permissionTier,
+      // 默认带上你的插件、MCP 和技能：成员的能力不削；想省 token 再关
+      inheritPersonalSetup: d.inheritPersonalSetup ?? true,
+      scopeGlobs: d.scopeGlobs ?? [],
+      removed: false,
+      createdAt: Date.now(),
+    };
+  }
+
+  private describeMember(m: Member): string {
+    const provider = this.adapters.get(m.providerId)?.label ?? m.providerId;
+    const role = this.roleById(m.roleId)?.name ?? "手写角色";
+    return `${m.name}（${provider} · ${m.model} · ${m.effort}，${role}，${PERMISSION_LABEL[m.permissionTier]}）`;
+  }
+
+  private warnScopeOverlap(groupId: string, m: Member, scope: string[], topicId?: string): void {
+    if (m.permissionTier === "readonly") return;
+    const others = this.store
+      .listMembers(groupId)
+      .filter((o) => !o.removed && o.id !== m.id && o.permissionTier !== "readonly" && scopesOverlap(scope, o.scopeGlobs));
+    if (others.length) {
+      this.system(
+        groupId,
+        topicId,
+        `${m.name} 的负责范围（${scope.join(", ") || "整个仓库"}）可能和 ${others.map((o) => `${o.name}（${o.scopeGlobs.join(", ") || "整个仓库"}）`).join("、")} 重叠，合并时留意冲突`,
+        "warn",
+      );
+    }
+  }
+
+  // ======================= HubApi：群 =======================
+
+  async listGroups(): Promise<Group[]> {
+    return this.store.listGroups().filter((g) => g.status === "active");
+  }
+
+  async createGroup(input: CreateGroupInput): Promise<Group> {
+    const name = input.name.trim();
+    if (!name) throw new Error("群名不能为空");
+    if (!input.rootDir.trim()) throw new Error("请选择项目目录");
+    const rootDir = resolve(input.rootDir.trim());
+    const clash = this.store.listGroups().find((g) => g.status === "active" && resolve(g.rootDir).toLowerCase() === rootDir.toLowerCase());
+    if (clash) throw new Error(`这个目录已经属于群「${clash.name}」：一个目录同一时间只能属于一个进行中的群，想分开讨论请在群里开话题`);
+    const names = input.members.map((d) => d.name.trim().toLowerCase());
+    if (new Set(names).size !== names.length) throw new Error("成员名字有重复");
+
+    const useGit = input.useGit ?? true;
+    if (useGit && !(await hasGit())) throw new Error("这台电脑上找不到 git：可以先装 git，或者建群时选「不建仓库」");
+    let did: string[] = [];
+    if (useGit) did = await prepareProject(rootDir, { commitExisting: input.commitExisting });
+    else if (!existsSync(rootDir)) {
+      mkdirSync(rootDir, { recursive: true });
+      did = ["新建了目录"];
+    }
+    const group: Group = {
+      id: randomUUID(),
+      name,
+      rootDir,
+      goal: input.goal.trim(),
+      hostMemberId: null,
+      dispatchMode: input.dispatchMode,
+      hopLimit: 2,
+      turnTimeoutMin: 20,
+      wakeHostOnTaskDone: false,
+      useGit,
+      frozen: false,
+      status: "active",
+      createdAt: Date.now(),
+    };
+    const members = input.members.map((d) => this.newMember(group.id, d));
+    const host = input.hostIndex !== undefined ? members[input.hostIndex] : undefined;
+    group.hostMemberId = host?.id ?? null;
+    this.store.saveGroup(group);
+    const topic = this.store.saveTopic({ id: randomUUID(), groupId: group.id, name: "主线", memberIds: null, createdAt: Date.now() });
+    for (const m of members) {
+      this.store.saveMember(m);
+      this.attachRunner(m);
+    }
+
+    const specPath = join(rootDir, "SPEC.md");
+    let specNote = "";
+    if (!existsSync(specPath)) {
+      writeFileSync(specPath, initialSpec(name, group.goal), "utf8");
+      if (!useGit) specNote = "已在项目根目录生成初版 SPEC.md。它的内容每次唤醒成员都会注入。";
+      else {
+        const committed = await commitFile(rootDir, "SPEC.md", "SPEC：建群时生成（AI 工作群）").catch(() => false);
+        specNote = committed
+          ? "已在项目根目录生成初版 SPEC.md 并提交（只改了这一个文件）。它的内容每次唤醒成员都会注入。"
+          : "已在项目根目录生成初版 SPEC.md，但没能提交（只读成员的临时副本里看不到这个文件；它的内容每次唤醒仍会注入）。";
+      }
+    }
+    this.system(
+      group.id,
+      topic.id,
+      [
+        `群「${name}」建好了，项目目录：${rootDir}`,
+        ...(useGit
+          ? did.length
+            ? [`为了让成员能用 worktree 工作，Hub ${did.join("、")}。`]
+            : []
+          : [
+              `${did.length ? `Hub ${did.join("、")}。` : ""}这个群不用 git 仓库：成员直接在项目目录里改文件，没有分支和合并这一步，改动无法一键撤回；每轮结束会列出改了哪些文件。`,
+            ]),
+        ...(specNote ? [specNote] : []),
+        `成员：${members.map((m) => this.describeMember(m)).join("；") || "还没有"}`,
+        `派活方式：${DISPATCH_LABEL[group.dispatchMode]}${host ? `；主持人：${host.name}` : ""}`,
+      ].join("\n"),
+    );
+    this.emit({ type: "group", group });
+    return group;
+  }
+
+  async getSnapshot(groupId: string): Promise<GroupSnapshot> {
+    const group = this.group(groupId);
+    const topics = this.store.listTopics(groupId);
+    const events = topics
+      .flatMap((t) => this.store.listEvents(groupId, { topicId: t.id, limit: SNAPSHOT_EVENTS_PER_TOPIC }))
+      .sort((a, b) => a.id - b.id);
+    const members = this.store.listMembers(groupId);
+    return {
+      group,
+      topics,
+      members,
+      runtimes: members.flatMap((m) => {
+        const r = this.runners.get(m.id);
+        return r ? [{ ...r.runtime }] : [];
+      }),
+      tasks: this.store.listTasks(groupId),
+      discussions: this.store.listDiscussions(groupId),
+      events,
+      spec: readSpec(group.rootDir),
+    };
+  }
+
+  async loadEarlier(groupId: string, topicId: string, beforeId: number, limit = 100): Promise<GroupEvent[]> {
+    return this.store.listEvents(groupId, { topicId, beforeId, limit });
+  }
+
+  async updateGroup(
+    groupId: string,
+    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone">>,
+  ): Promise<Group> {
+    const g = this.group(groupId);
+    const next: Group = { ...g, ...patch };
+    if (patch.name !== undefined && !patch.name.trim()) throw new Error("群名不能为空");
+    if (patch.hopLimit !== undefined) next.hopLimit = Math.max(0, Math.min(10, Math.round(patch.hopLimit)));
+    if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
+    if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
+    this.store.saveGroup(next);
+    if (patch.dispatchMode && patch.dispatchMode !== g.dispatchMode) this.system(groupId, undefined, `派活方式改为「${DISPATCH_LABEL[patch.dispatchMode]}」`);
+    if (patch.hostMemberId !== undefined && patch.hostMemberId !== g.hostMemberId) {
+      this.system(groupId, undefined, patch.hostMemberId ? `主持人改为 ${this.nameOf(patch.hostMemberId)}` : "群里暂时没有主持人");
+    }
+    if (patch.hopLimit !== undefined && next.hopLimit !== g.hopLimit) this.system(groupId, undefined, `AI 互相 @ 的跳数上限改为 ${next.hopLimit}`);
+    if (patch.wakeHostOnTaskDone !== undefined && Boolean(patch.wakeHostOnTaskDone) !== Boolean(g.wakeHostOnTaskDone)) {
+      this.system(
+        groupId,
+        undefined,
+        patch.wakeHostOnTaskDone
+          ? `成员完成或卡住任务时会叫醒主持人（每条消息链最多 ${MAX_HOST_TASK_WAKES} 次）`
+          : "成员完成或卡住任务时不再叫醒主持人",
+      );
+    }
+    this.emit({ type: "group", group: next });
+    return next;
+  }
+
+  async archiveGroup(groupId: string): Promise<void> {
+    const g = this.group(groupId);
+    for (const m of this.store.listMembers(groupId)) {
+      const r = this.runners.get(m.id);
+      if (!r) continue;
+      await r.dispose({ keepWriterWorktree: false });
+      this.mcp.revokeToken(r.token);
+      this.runners.delete(m.id);
+    }
+    const next: Group = { ...g, status: "archived" };
+    this.store.saveGroup(next);
+    this.emit({ type: "group", group: next });
+  }
+
+  async pickDirectory(): Promise<string | null> {
+    return this.opts.pickDirectory ? this.opts.pickDirectory() : null;
+  }
+
+  async inspectDirectory(dir: string): Promise<DirectoryInfo> {
+    if (!dir.trim()) return { exists: false, gitAvailable: await hasGit(), isGit: false, fileCount: 0, uncommitted: 0 };
+    return inspectDirectory(dir.trim());
+  }
+
+  // ======================= HubApi：聊天 =======================
+
+  async sendMessage(groupId: string, topicId: string, text: string, attachments: AttachmentUpload[] = []): Promise<GroupEvent> {
+    const body = text.trim();
+    if (!body && !attachments.length) throw new Error("消息不能为空");
+    if (!this.store.getTopic(topicId)) throw new Error("话题不存在");
+    const saved = this.saveAttachments(groupId, attachments);
+    const payload: MessagePayload = { text: body, mentions: [], ...(saved.length ? { attachments: saved } : {}) };
+    const ev = this.appendEvent({ groupId, topicId, memberId: null, kind: "message", payload, rootId: null, hops: 0 });
+    this.routeMessage(ev, []);
+    return this.store.getEvent(ev.id) ?? ev;
+  }
+
+  async openAttachment(path: string, reveal = false): Promise<void> {
+    const p = resolve(path);
+    const rel = relative(this.attachmentsRoot(), p);
+    if (!rel || rel.startsWith("..") || resolve(this.attachmentsRoot(), rel) !== p) throw new Error("只能打开群里上传的附件");
+    if (!existsSync(p)) throw new Error("附件已经不在了");
+    if (!this.opts.openPath) throw new Error("当前环境不能打开文件");
+    await this.opts.openPath(p, reveal);
+  }
+
+  /** 附件放在数据库旁边的 attachments 目录：<群>/<时间-随机>/<文件名> */
+  private attachmentsRoot(): string {
+    return join(this.dataDir(), "attachments");
+  }
+
+  /** 数据目录：数据库所在的目录 */
+  private dataDir(): string {
+    return dirname(resolve(this.opts.dbPath));
+  }
+
+  private saveAttachments(groupId: string, uploads: AttachmentUpload[]): Attachment[] {
+    if (!uploads.length) return [];
+    const { count, fileBytes, totalBytes } = ATTACHMENT_LIMITS;
+    const mb = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
+    if (uploads.length > count) throw new Error(`一条消息最多带 ${count} 个附件`);
+    let total = 0;
+    for (const u of uploads) {
+      if (!(u?.data instanceof Uint8Array)) throw new Error("附件内容无效");
+      if (u.data.byteLength > fileBytes) throw new Error(`「${u.name}」超过 ${mb(fileBytes)}`);
+      total += u.data.byteLength;
+    }
+    if (total > totalBytes) throw new Error(`附件一共超过 ${mb(totalBytes)}`);
+    const dir = join(this.attachmentsRoot(), groupId, `${Date.now()}-${randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const used = new Set<string>();
+    return uploads.map((u) => {
+      const name = uniqueName(safeFileName(u.name), used);
+      const path = join(dir, name);
+      writeFileSync(path, u.data);
+      return { name, path, size: u.data.byteLength, ...(u.mime ? { mime: u.mime } : {}) };
+    });
+  }
+
+  async createTopic(groupId: string, name: string, memberIds: string[] | null): Promise<Topic> {
+    const n = name.trim().replace(/^#\s*/, "");
+    if (!n) throw new Error("话题名不能为空");
+    if (this.store.listTopics(groupId).some((t) => t.name === n)) throw new Error(`已经有话题「${n}」了`);
+    const t = this.store.saveTopic({ id: randomUUID(), groupId, name: n, memberIds: memberIds?.length ? memberIds : null, createdAt: Date.now() });
+    this.emit({ type: "topic", topic: t });
+    this.system(groupId, t.id, `话题「${n}」开张，成员：${t.memberIds ? t.memberIds.map((id) => this.nameOf(id)).join("、") : "全员"}`);
+    return t;
+  }
+
+  // ======================= HubApi：成员 =======================
+
+  async addMember(groupId: string, draft: MemberDraft): Promise<Member> {
+    const g = this.group(groupId);
+    if (g.status !== "active") throw new Error("群已归档");
+    const m = this.store.saveMember(this.newMember(groupId, draft));
+    this.attachRunner(m);
+    this.emit({ type: "member", member: m });
+    this.system(groupId, undefined, `${this.describeMember(m)} 加入了群`);
+    if (m.scopeGlobs.length) this.warnScopeOverlap(groupId, m, m.scopeGlobs);
+    return m;
+  }
+
+  async updateMember(
+    memberId: string,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleId" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    opts: { confirmEscalation?: boolean; applyNow?: boolean } = {},
+  ): Promise<{ member: Member; needsConfirm: boolean }> {
+    const m = this.member(memberId);
+    if (m.removed) throw new Error("成员已离群");
+    const next: Member = { ...m, ...patch };
+    if (patch.name !== undefined) {
+      this.checkName(m.groupId, patch.name, m.id);
+      next.name = patch.name.trim();
+    }
+    let needsConfirm = false;
+    const rank = (t: Member["permissionTier"]) => PERMISSION_ORDER.indexOf(t);
+    const roleChanged = patch.roleId !== undefined && patch.roleId !== m.roleId;
+    if (roleChanged && patch.permissionTier === undefined) {
+      // 切换角色不悄悄提权：建议权限更高时等你确认；更低时立即降下来
+      const suggested = this.roleById(patch.roleId ?? null)?.suggestedTier;
+      if (suggested && rank(suggested) > rank(m.permissionTier)) {
+        // 没确认之前什么都不改：界面确认后带 confirmEscalation 再调一次
+        if (!opts.confirmEscalation) return { member: m, needsConfirm: true };
+        next.permissionTier = suggested;
+      } else if (suggested && rank(suggested) < rank(m.permissionTier)) {
+        next.permissionTier = suggested;
+      }
+    }
+
+    const g = this.group(m.groupId);
+    // 切成主持人：原主持人变回切换前的角色
+    if (roleChanged && patch.roleId === "host" && g.hostMemberId !== m.id) {
+      next.previousRoleId = m.roleId;
+      const prevHost = g.hostMemberId ? this.store.getMember(g.hostMemberId) : undefined;
+      if (prevHost && !prevHost.removed && prevHost.roleId === "host") {
+        const back: Member = { ...prevHost, roleId: prevHost.previousRoleId ?? null, previousRoleId: null };
+        this.store.saveMember(back);
+        this.runners.get(back.id)?.updateMember(back);
+        this.emit({ type: "member", member: back });
+        this.system(g.id, undefined, `${back.name} 不再是主持人，变回「${this.roleById(back.roleId)?.name ?? "手写角色"}」`);
+      }
+      await this.updateGroup(g.id, { hostMemberId: m.id });
+    }
+
+    this.store.saveMember(next);
+    if (patch.name !== undefined && next.name !== m.name) this.mcp.renameMember(m.id, next.name);
+    this.runners.get(m.id)?.updateMember(next, { applyNow: opts.applyNow });
+    this.emit({ type: "member", member: next });
+
+    const changes: string[] = [];
+    if (next.name !== m.name) changes.push(`改名为 ${next.name}`);
+    if (roleChanged) changes.push(`角色：${this.roleById(m.roleId)?.name ?? "手写"} → ${this.roleById(next.roleId)?.name ?? "手写"}`);
+    else if (next.roleExtra !== m.roleExtra) changes.push("角色补充说明更新了");
+    if (next.model !== m.model || next.effort !== m.effort) changes.push(`模型：${next.model} · ${next.effort}`);
+    if (next.permissionTier !== m.permissionTier) changes.push(`权限：${PERMISSION_LABEL[m.permissionTier]} → ${PERMISSION_LABEL[next.permissionTier]}`);
+    if (next.inheritPersonalSetup !== m.inheritPersonalSetup) changes.push(next.inheritPersonalSetup ? "改为带上你的插件、MCP 和技能" : "改为精简模式（不带你的插件和 MCP）");
+    if (changes.length) {
+      const when = opts.applyNow ? "（立即生效）" : "（下次唤醒时生效）";
+      this.system(m.groupId, undefined, `${m.name}：${changes.join("；")}${when}${needsConfirm ? `。新角色建议的权限更高，等你确认后才会提权` : ""}`);
+    }
+    if (patch.scopeGlobs) this.warnScopeOverlap(m.groupId, next, next.scopeGlobs);
+    return { member: next, needsConfirm };
+  }
+
+  async removeMember(memberId: string): Promise<void> {
+    const m = this.member(memberId);
+    const r = this.runners.get(memberId);
+    if (r) {
+      await r.dispose({ keepWriterWorktree: false });
+      this.mcp.revokeToken(r.token);
+      this.runners.delete(memberId);
+    }
+    const next: Member = { ...m, removed: true };
+    this.store.saveMember(next);
+    this.emit({ type: "member", member: next });
+    const g = this.group(m.groupId);
+    if (g.hostMemberId === memberId) await this.updateGroup(g.id, { hostMemberId: null });
+    this.system(m.groupId, undefined, `${m.name} 离开了群${m.permissionTier !== "readonly" ? `（它的分支 ${branchFor(m)} 保留着）` : ""}`);
+  }
+
+  async interruptMember(memberId: string): Promise<void> {
+    await this.runners.get(memberId)?.interrupt();
+  }
+
+  async steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent> {
+    const m = this.member(memberId);
+    const body = text.trim();
+    if (!body) throw new Error("插话不能为空");
+    const r = this.runners.get(memberId);
+    if (!r || m.removed) throw new Error(`${m.name} 已经不在群里了`);
+    const topic = this.store.getTopic(topicId);
+    if (!topic || topic.groupId !== m.groupId) throw new Error("话题不存在");
+    const ev = this.appendEvent({
+      groupId: m.groupId,
+      topicId,
+      memberId: null,
+      kind: "message",
+      payload: { text: `@${m.name} ${body}`, mentions: [m.name] },
+      rootId: null,
+      hops: 0,
+    });
+    const steered = r.isTurnIn(topicId) && (await r.steer(`用户插话（群消息 #${ev.id}）：${body}`));
+    if (steered) return this.patchEvent(ev.id, { text: `@${m.name} ${body}`, mentions: [m.name], steered: true });
+    // 塞不进去：当普通 @ 处理，排在它当前这一轮后面
+    if (r.busy && r.isTurnIn(topicId)) this.system(m.groupId, topicId, `${m.name} 的接入方式不支持插话，这句话排在它这一轮之后`);
+    this.routeMessage(ev, [m.name]);
+    return this.store.getEvent(ev.id) ?? ev;
+  }
+
+  async previewRoleCard(roleId: string | null, roleExtra: string, memberName: string): Promise<string> {
+    const rolePrompt = composeRoleCard(this.roleById(roleId), roleExtra, memberName || "成员");
+    return groupRules({
+      id: "preview",
+      name: memberName || "成员",
+      providerId: "",
+      model: "",
+      effort: "medium",
+      rolePrompt,
+      permissionTier: "readonly",
+      cwd: "",
+      groupMcp: { url: "", token: "" },
+    });
+  }
+
+  // ======================= HubApi：护栏与审批 =======================
+
+  async emergencyStop(groupId: string): Promise<void> {
+    const g = this.group(groupId);
+    this.store.saveGroup({ ...g, frozen: true });
+    this.emit({ type: "group", group: { ...g, frozen: true } });
+    const runners = [...this.runners.values()].filter((r) => r.member.groupId === groupId);
+    const busy = runners.filter((r) => r.busy).length;
+    await Promise.all(runners.map((r) => r.stop()));
+    // 等你批的请求一律拒绝
+    for (const e of this.store.listEvents(groupId, { kinds: ["approval"] })) {
+      const p = e.payload as ApprovalPayload;
+      if (!p.decision) await this.decideApproval(e.id, "deny");
+    }
+    this.system(groupId, undefined, `急停：已打断 ${busy} 个正在干活的成员，清空了所有排队，待批的请求一律拒绝。群已冻结，解除前不会唤醒任何成员。`, "warn");
+  }
+
+  async unfreeze(groupId: string): Promise<void> {
+    const g = this.group(groupId);
+    this.store.saveGroup({ ...g, frozen: false });
+    this.emit({ type: "group", group: { ...g, frozen: false } });
+    this.system(groupId, undefined, "已解除冻结，成员可以被唤醒了");
+  }
+
+  async decideApproval(eventId: number, decision: "allow" | "deny"): Promise<void> {
+    const ev = this.store.getEvent(eventId);
+    if (!ev || ev.kind !== "approval") throw new Error("审批卡不存在");
+    const p = ev.payload as ApprovalPayload;
+    if (p.decision) return;
+    this.patchEvent(eventId, { ...p, decision, decidedAt: Date.now() });
+    const cli = this.cliApprovals.get(eventId);
+    if (cli) {
+      this.cliApprovals.delete(eventId);
+      cli.runner.session?.respondApproval(cli.requestId, decision);
+    }
+    const mcp = this.mcpApprovals.get(eventId);
+    if (mcp) {
+      this.mcpApprovals.delete(eventId);
+      mcp(decision);
+    }
+  }
+
+  // ======================= HubApi：任务与产物 =======================
+
+  private nextTaskCode(groupId: string): string {
+    const n = this.store.listTasks(groupId).reduce((max, t) => Math.max(max, Number(t.code.replace(/\D/g, "")) || 0), 0);
+    return `T-${n + 1}`;
+  }
+
+  private wakeTaskOwner(task: Task, why: string, rootId: number | null, hops: number): void {
+    if (!task.ownerId || task.proposed || task.cancelled) return;
+    this.runners.get(task.ownerId)?.wake({
+      topicId: task.topicId,
+      reason: `${why}：${task.code}「${task.title}」${task.acceptance ? `，验收条件：${task.acceptance}` : ""}。开工时用 update_task 把它标为 doing。`,
+      rootId,
+      hops,
+      triggerEventId: null,
+    });
+  }
+
+  async createTask(
+    groupId: string,
+    input: { topicId: string; title: string; ownerId: string | null; acceptance: string; scopeGlobs: string[] },
+  ): Promise<Task> {
+    const title = input.title.trim();
+    if (!title) throw new Error("任务标题不能为空");
+    if (input.ownerId) this.member(input.ownerId);
+    const now = Date.now();
+    const task: Task = {
+      id: randomUUID(),
+      groupId,
+      topicId: input.topicId,
+      code: this.nextTaskCode(groupId),
+      title,
+      ownerId: input.ownerId,
+      status: "todo",
+      acceptance: input.acceptance.trim(),
+      scopeGlobs: input.scopeGlobs,
+      assignedBy: null,
+      proposed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveTask(task);
+    this.emit({ type: "task", task });
+    const ev = this.system(groupId, input.topicId, `你建了任务 ${task.code}「${title}」${task.ownerId ? `，派给 ${this.nameOf(task.ownerId)}` : ""}`);
+    if (task.ownerId) {
+      this.applyTaskScope(task);
+      if (!this.group(groupId).frozen) this.wakeTaskOwner(task, "用户派给你一个任务", ev.id, 1);
+    }
+    return task;
+  }
+
+  /** 任务带了负责范围：记到负责人身上（它的 diff 会按范围检查） */
+  private applyTaskScope(task: Task): void {
+    if (!task.ownerId || task.scopeGlobs.length === 0) return;
+    const owner = this.store.getMember(task.ownerId);
+    if (!owner || owner.permissionTier === "readonly") return;
+    const scope = [...new Set([...owner.scopeGlobs, ...task.scopeGlobs])];
+    if (scope.join("|") === owner.scopeGlobs.join("|")) return;
+    const next = { ...owner, scopeGlobs: scope };
+    this.store.saveMember(next);
+    this.runners.get(owner.id)?.updateMember(next);
+    this.emit({ type: "member", member: next });
+    this.warnScopeOverlap(task.groupId, next, task.scopeGlobs, task.topicId);
+  }
+
+  async updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs">>): Promise<Task> {
+    const t = this.store.getTask(taskId);
+    if (!t) throw new Error("任务不存在");
+    const next: Task = { ...t, ...patch, updatedAt: Date.now() };
+    this.store.saveTask(next);
+    this.emit({ type: "task", task: next });
+    if (patch.status && patch.status !== t.status) {
+      this.appendEvent({
+        groupId: t.groupId,
+        topicId: t.topicId,
+        memberId: null,
+        kind: "task_update",
+        payload: { taskId: t.code, status: patch.status },
+        rootId: null,
+        hops: 0,
+      });
+    }
+    if (patch.ownerId !== undefined && patch.ownerId !== t.ownerId && next.ownerId) {
+      const ev = this.system(t.groupId, t.topicId, `${next.code} 改派给 ${this.nameOf(next.ownerId)}`);
+      this.applyTaskScope(next);
+      if (!this.group(t.groupId).frozen) this.wakeTaskOwner(next, "用户把一个任务改派给你", ev.id, 1);
+    }
+    return next;
+  }
+
+  async confirmTask(taskId: string, accept: boolean): Promise<void> {
+    const t = this.store.getTask(taskId);
+    if (!t || !t.proposed) throw new Error("这不是待确认的任务");
+    const next: Task = accept ? { ...t, proposed: false, updatedAt: Date.now() } : { ...t, proposed: false, cancelled: true, updatedAt: Date.now() };
+    this.store.saveTask(next);
+    this.emit({ type: "task", task: next });
+    const ev = this.system(t.groupId, t.topicId, accept ? `你确认了 ${t.code}「${t.title}」，派给 ${this.nameOf(t.ownerId)}` : `你撤回了 ${t.code}「${t.title}」`);
+    if (accept) {
+      this.applyTaskScope(next);
+      if (!this.group(t.groupId).frozen) this.wakeTaskOwner(next, "主持人提议、用户确认后派给你一个任务", ev.id, 1);
+    }
+  }
+
+  private diffEvent(eventId: number): { ev: GroupEvent; p: ArtifactPayload } {
+    const ev = this.store.getEvent(eventId);
+    if (!ev || ev.kind !== "artifact") throw new Error("产物卡不存在");
+    const p = ev.payload as ArtifactPayload;
+    if (p.type !== "diff" || !p.branch) throw new Error("这不是 diff 卡");
+    return { ev, p };
+  }
+
+  async mergeArtifact(eventId: number): Promise<GroupEvent> {
+    const { ev, p } = this.diffEvent(eventId);
+    if (p.mergedAt) return ev;
+    const g = this.group(ev.groupId);
+    try {
+      await mergeBranch(g.rootDir, p.branch!, `合并 ${this.nameOf(ev.memberId)}：${p.title}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const patched = this.patchEvent(eventId, { ...p, mergeError: msg });
+      this.system(g.id, ev.topicId, `合并「${p.title}」失败，仓库已退回合并前的状态：${msg}`, "error");
+      return patched;
+    }
+    const { mergeError: _drop, ...rest } = p;
+    const now = Date.now();
+    const patched = this.patchEvent(eventId, { ...rest, mergedAt: now, mergeCheck: "clean" });
+    // 合并的是整条分支：同一分支上已有的其他卡也一并进了主分支
+    const also = this.store.listEvents(g.id, { kinds: ["artifact"] }).filter((e) => {
+      const q = e.payload as ArtifactPayload;
+      return e.id !== eventId && q.type === "diff" && q.branch === p.branch && !q.mergedAt;
+    });
+    for (const e of also) {
+      const { mergeError: _d, ...q } = e.payload as ArtifactPayload;
+      this.patchEvent(e.id, { ...q, mergedAt: now, mergedWith: eventId, mergeCheck: "clean" });
+    }
+    const extra = also.length ? `，同一分支上另外 ${also.length} 张改动卡也一起合并了` : "";
+    this.system(g.id, ev.topicId, `已合并 ${this.nameOf(ev.memberId)} 的「${p.title}」（分支 ${p.branch}${extra}）`);
+    return patched;
+  }
+
+  async recheckArtifact(eventId: number): Promise<GroupEvent> {
+    const { ev, p } = this.diffEvent(eventId);
+    if (p.mergedAt) return ev;
+    const g = this.group(ev.groupId);
+    const [info, check] = await Promise.all([branchDiff(g.rootDir, p.branch!), mergeCheck(g.rootDir, p.branch!).catch(() => undefined)]);
+    const { mergeError: _drop, conflictFiles: _cf, ...rest } = p;
+    return this.patchEvent(eventId, {
+      ...rest,
+      diff: info.diff.length > MAX_DIFF_CHARS ? `${info.diff.slice(0, MAX_DIFF_CHARS)}\n…（diff 太长，已截断）` : info.diff,
+      stat: info.stat,
+      mergeCheck: check ? (check.clean ? "clean" : "conflict") : "unknown",
+      ...(check && !check.clean ? { conflictFiles: check.conflictFiles } : {}),
+    });
+  }
+
+  // ======================= HubApi：讨论模式 =======================
+
+  /** 存讨论、推给界面，并同步更新讨论卡 */
+  private saveDiscussion(d: Discussion): Discussion {
+    if ((d.status === "done" || d.status === "stopped") && !d.endCardEventId && d.cardEventId) {
+      const end = this.appendEvent({ groupId: d.groupId, topicId: d.topicId, memberId: null, kind: "discussion", payload: discussionPayload(d), rootId: d.cardEventId, hops: 0 });
+      d = { ...d, endCardEventId: end.id };
+    }
+    this.store.saveDiscussion(d);
+    this.emit({ type: "discussion", discussion: d });
+    for (const id of [d.cardEventId, d.endCardEventId]) if (id && this.store.getEvent(id)) this.patchEvent(id, discussionPayload(d));
+    return d;
+  }
+
+  async startDiscussion(
+    groupId: string,
+    input: { parentTopicId: string; question: string; memberIds: string[]; maxRounds: number; order: "round" | "free"; earlyStop?: boolean },
+  ): Promise<Discussion> {
+    const g = this.group(groupId);
+    if (g.status !== "active") throw new Error("群已归档");
+    if (g.frozen) throw new Error("群处于急停冻结中，先解除再发起讨论");
+    const question = input.question.trim();
+    if (!question) throw new Error("讨论的问题不能为空");
+    const parent = this.store.getTopic(input.parentTopicId);
+    if (!parent || parent.groupId !== groupId) throw new Error("话题不存在");
+    if (parent.discussionId) throw new Error("不能在讨论话题里再发起讨论");
+    const memberIds = [...new Set(input.memberIds)];
+    if (memberIds.length === 0) throw new Error("至少选一个成员参加讨论");
+    for (const id of memberIds) {
+      const m = this.member(id);
+      if (m.removed || m.groupId !== groupId) throw new Error(`${m.name} 不在这个群里`);
+    }
+    const maxRounds = Math.max(1, Math.min(10, Math.round(input.maxRounds || 1)));
+    const order = input.order === "free" ? "free" : "round";
+    const earlyStop = input.earlyStop ?? true;
+
+    const id = randomUUID();
+    const taken = new Set(this.store.listTopics(groupId).map((t) => t.name));
+    const base = `讨论：${clip(question, 16)}`;
+    let name = base;
+    for (let i = 2; taken.has(name); i++) name = `${base}（${i}）`;
+    const topic = this.store.saveTopic({ id: randomUUID(), groupId, name, memberIds, discussionId: id, createdAt: Date.now() });
+    this.emit({ type: "topic", topic });
+
+    const d: Discussion = {
+      id,
+      groupId,
+      topicId: topic.id,
+      parentTopicId: parent.id,
+      cardEventId: 0,
+      question,
+      memberIds,
+      order,
+      maxRounds,
+      earlyStop,
+      round: 0,
+      status: "running",
+      conclusion: null,
+      adoptedAt: null,
+      createdAt: Date.now(),
+    };
+    const card = this.appendEvent({ groupId, topicId: parent.id, memberId: null, kind: "discussion", payload: discussionPayload(d), rootId: null, hops: 0 });
+    d.cardEventId = card.id;
+    this.saveDiscussion(d);
+    const host = g.hostMemberId ? this.store.getMember(g.hostMemberId) : undefined;
+    this.system(
+      groupId,
+      topic.id,
+      [
+        `讨论开始：${question}`,
+        `参加：${memberIds.map((m) => this.nameOf(m)).join("、")}；共 ${maxRounds} 轮，${order === "round" ? "每轮依次发言（后说的能看到前面的）" : "每轮同时发言"}。`,
+        host && !host.removed ? `讨论完由主持人 ${host.name} 写结论，你决定是否采纳进 SPEC。` : "群里没有主持人，讨论完不会自动写结论。",
+        "你随时可以在这里插话，下一轮大家都会看到。",
+      ].join("\n"),
+    );
+    void this.runDiscussion(id).catch((e) => {
+      const cur = this.store.getDiscussion(id);
+      if (cur && (cur.status === "running" || cur.status === "concluding")) this.saveDiscussion({ ...cur, status: "stopped" });
+      this.system(groupId, parent.id, `讨论「${clip(question, 40)}」出错停下了：${e instanceof Error ? e.message : e}`, "error");
+    });
+    return d;
+  }
+
+  private discussionReason(d: Discussion, round: number): string {
+    const names = d.memberIds.map((m) => this.nameOf(m)).join("、");
+    return [
+      `这是一场讨论（第 ${round}/${d.maxRounds} 轮）。问题：${d.question}`,
+      `参加的人：${names}。${d.order === "round" ? "这一轮大家依次发言，排在你前面的人刚说的话你都能看到。" : "这一轮大家同时发言。"}`,
+      "只说不做：不要改文件，也不要跑会改东西的命令（可以读代码找依据）。",
+      "读完这个话题里前面的发言（包括用户的插话），用 post_message 发言一次：表明立场、给出理由，具体回应你同意或反对的观点。不要 @ 别人，Hub 会按轮次叫人。",
+      ...(round === d.maxRounds ? ["这是最后一轮，请给出你的最终立场，以及你能接受的折中。"] : []),
+    ].join("\n");
+  }
+
+  /** 讨论的轮次在后台一轮一轮推进 */
+  private async runDiscussion(id: string): Promise<void> {
+    const current = (): Discussion => {
+      const x = this.store.getDiscussion(id);
+      if (!x) throw new Error("讨论不见了");
+      return x;
+    };
+    const alive = () => current().status === "running" && !this.group(current().groupId).frozen;
+    let d = current();
+    for (let r = 1; r <= d.maxRounds && alive(); r++) {
+      d = this.saveDiscussion({ ...current(), round: r });
+      const participants = d.memberIds.flatMap((m) => {
+        const runner = this.runners.get(m);
+        return runner ? [runner] : [];
+      });
+      if (!participants.length) {
+        this.system(d.groupId, d.topicId, "参加讨论的成员都已经不在群里了", "warn");
+        break;
+      }
+      const ask = (runner: MemberRunner) =>
+        runner.wakeAndWait({ topicId: d.topicId, reason: this.discussionReason(d, r), rootId: d.cardEventId, hops: 1, triggerEventId: null });
+      if (d.order === "round") {
+        for (const p of participants) {
+          if (!alive()) break;
+          await ask(p);
+        }
+      } else {
+        await Promise.all(participants.map(ask));
+      }
+      if (r < d.maxRounds && d.earlyStop && alive() && (await this.checkConsensus(current(), r))) break;
+    }
+
+    d = current();
+    if (d.status !== "running") return; // 被叫停了
+    if (this.group(d.groupId).frozen) {
+      this.saveDiscussion({ ...d, status: "stopped" });
+      this.system(d.groupId, d.parentTopicId, `急停：讨论「${clip(d.question, 40)}」已停在第 ${d.round} 轮`, "warn");
+      return;
+    }
+    const g = this.group(d.groupId);
+    const host = g.hostMemberId ? this.runners.get(g.hostMemberId) : undefined;
+    if (!host) {
+      this.saveDiscussion({ ...d, status: "done" });
+      this.system(d.groupId, d.parentTopicId, `讨论「${clip(d.question, 40)}」${d.maxRounds} 轮结束。群里没有主持人，没人写结论；你可以看完讨论话题自己定。`);
+      return;
+    }
+
+    d = this.saveDiscussion({ ...d, status: "concluding" });
+    const before = this.store.latestEventId(d.groupId);
+    await host.wakeAndWait({
+      topicId: d.topicId,
+      reason: `讨论「${d.question}」已经进行完 ${d.maxRounds} 轮。你是主持人：读完这个话题里所有的发言，调用 conclude_discussion 写结论（Markdown，简洁）：共识、仍有的分歧和各方理由、建议写进 SPEC 的决议。不需要再用 post_message 发言。`,
+      rootId: d.cardEventId,
+      hops: 1,
+      triggerEventId: null,
+    });
+
+    d = current();
+    if (d.status !== "concluding") return; // 已经用 conclude_discussion 写了，或者被叫停
+    // 主持人没调用工具：拿它这一轮在讨论话题里的最后一句话当结论
+    const said = this.store
+      .listEvents(d.groupId, { topicId: d.topicId, afterId: before, kinds: ["message"], limit: 500 })
+      .filter((e) => e.memberId === host.member.id)
+      .pop();
+    const text = said ? (said.payload as MessagePayload).text.trim() : "";
+    this.saveDiscussion({ ...d, status: "done", conclusion: text || null });
+    this.system(
+      d.groupId,
+      d.parentTopicId,
+      text ? `讨论「${clip(d.question, 40)}」结束，${host.member.name} 的总结放在讨论卡上了，等你决定是否采纳` : `讨论「${clip(d.question, 40)}」结束，但 ${host.member.name} 没写出结论`,
+      text ? "info" : "warn",
+    );
+  }
+
+  /**
+   * 每轮之后问主持人一次：已经有共识就用 conclude_discussion 提前收场；没有就安静地继续。
+   * 返回讨论是否已经结束（写了结论或被叫停）。
+   */
+  private async checkConsensus(d: Discussion, round: number): Promise<boolean> {
+    const g = this.group(d.groupId);
+    const host = g.hostMemberId ? this.runners.get(g.hostMemberId) : undefined;
+    if (!host) return false;
+    this.consensusChecks.add(d.id);
+    try {
+      await host.wakeAndWait({
+        topicId: d.topicId,
+        reason: [
+          `讨论「${d.question}」第 ${round}/${d.maxRounds} 轮结束。你是主持人，请判断：大家是否已经达成共识，再讨论也不会有新东西？`,
+          "- 是：直接调用 conclude_discussion 写结论（共识、仍有的分歧和理由、建议写进 SPEC 的决议），提前收场。",
+          "- 否：什么工具都不用调，回一句「继续」就行。不要用 post_message，也不要在这里发表你自己的立场（轮到你发言时再说）。",
+        ].join("\n"),
+        rootId: d.cardEventId,
+        hops: 1,
+        triggerEventId: null,
+        quiet: true,
+      });
+    } finally {
+      this.consensusChecks.delete(d.id);
+    }
+    return this.store.getDiscussion(d.id)?.status !== "running";
+  }
+
+  async stopDiscussion(discussionId: string): Promise<void> {
+    const d = this.store.getDiscussion(discussionId);
+    if (!d) throw new Error("讨论不存在");
+    if (d.status !== "running" && d.status !== "concluding") return;
+    this.saveDiscussion({ ...d, status: "stopped" });
+    for (const r of this.runners.values()) {
+      if (r.member.groupId !== d.groupId) continue;
+      r.dropQueue((q) => q.topicId === d.topicId);
+      if (r.isTurnIn(d.topicId)) await r.interrupt().catch(() => undefined);
+    }
+    this.system(d.groupId, d.parentTopicId, `你叫停了讨论「${clip(d.question, 40)}」（进行到第 ${d.round}/${d.maxRounds} 轮）`);
+  }
+
+  async adoptConclusion(discussionId: string): Promise<void> {
+    const d = this.store.getDiscussion(discussionId);
+    if (!d) throw new Error("讨论不存在");
+    if (!d.conclusion) throw new Error("这场讨论还没有结论");
+    if (d.adoptedAt) return;
+    const g = this.group(d.groupId);
+    const path = join(g.rootDir, "SPEC.md");
+    const old = existsSync(path) ? readFileSync(path, "utf8") : initialSpec(g.name, g.goal);
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const entry = `### ${today} ·${clip(d.question, 80)}\n\n${d.conclusion.trim()}\n`;
+    writeFileSync(path, appendDecision(old, entry), "utf8");
+    this.saveDiscussion({ ...d, adoptedAt: Date.now() });
+    this.emit({ type: "spec", groupId: g.id, spec: readSpec(g.rootDir) });
+    if (g.useGit === false) {
+      this.system(g.id, d.parentTopicId, `已把讨论「${clip(d.question, 40)}」的结论写进 SPEC.md 的「决议」一节`);
+      return;
+    }
+    let committed = false;
+    let why = "";
+    try {
+      committed = await commitFile(g.rootDir, "SPEC.md", `SPEC：采纳讨论结论「${clip(d.question, 50)}」`);
+    } catch (e) {
+      why = e instanceof Error ? e.message : String(e);
+    }
+    this.system(
+      g.id,
+      d.parentTopicId,
+      committed
+        ? `已把讨论「${clip(d.question, 40)}」的结论写进 SPEC.md 的「决议」一节并提交（只提交了这一个文件）`
+        : `已把讨论「${clip(d.question, 40)}」的结论写进 SPEC.md 的「决议」一节，但没能提交${why ? `：${why}` : ""}`,
+      committed ? "info" : "warn",
+    );
+  }
+
+  // ======================= HubApi：接入方式与模型 =======================
+
+  async listProviders(): Promise<ProviderView[]> {
+    if ([...this.providerViews.values()].some((v) => !v.loaded)) void this.watcher.refresh().catch(() => undefined);
+    return [...this.providerViews.values()];
+  }
+
+  async refreshModels(providerId?: string): Promise<void> {
+    await this.watcher.refresh(providerId);
+  }
+
+  async addManualModel(providerId: string, model: { id: string; label?: string }): Promise<void> {
+    if (!this.adapters.has(providerId)) throw new Error(`没有接入方式「${providerId}」`);
+    await this.registry.add(providerId, { id: model.id, ...(model.label ? { label: model.label } : {}) });
+  }
+
+  async removeManualModel(providerId: string, modelId: string): Promise<void> {
+    await this.registry.remove(providerId, modelId);
+  }
+
+  async setProviderConcurrency(providerId: string, n: number): Promise<void> {
+    if (!this.adapters.has(providerId)) throw new Error(`没有接入方式「${providerId}」`);
+    if (!Number.isInteger(n) || n < MIN_CONCURRENT || n > MAX_CONCURRENT) throw new Error(`同时跑的成员数只能是 ${MIN_CONCURRENT}–${MAX_CONCURRENT}`);
+    const all = { ...(this.store.getSetting<Record<string, number>>("concurrency") ?? {}), [providerId]: n };
+    this.store.setSetting("concurrency", all);
+    const v = this.providerViews.get(providerId);
+    if (v) v.maxConcurrent = n;
+    this.slots.get(providerId)?.poke();
+    this.emit({ type: "providers", providers: [...this.providerViews.values()] });
+  }
+
+  // ======================= HubApi：导入的 API 接入 =======================
+
+  private apiMeta(c: ApiProviderConfig): ApiProviderMeta {
+    let hint = "（未保存）";
+    try {
+      if (this.apiStore.hasKey(c.id)) hint = keyHint(this.apiStore.key(c.id));
+    } catch {
+      hint = "（解不开，请重新填）";
+    }
+    return {
+      vendor: c.vendor,
+      kind: c.kind,
+      baseUrl: c.baseUrl,
+      keyHint: hint,
+      maxSteps: c.maxSteps,
+      maxOutputTokens: c.maxOutputTokens,
+      toolSupport: { ...c.toolSupport },
+    };
+  }
+
+  private registerApiAdapter(c: ApiProviderConfig): void {
+    const id = c.id;
+    const adapter = new ApiAdapter({
+      config: () => this.apiStore.get(id) ?? c,
+      apiKey: () => this.apiStore.key(id),
+      host: {
+        backend: this.mcp.backend,
+        identify: (token) => this.mcp.identify(token),
+        readRoots: () => [this.attachmentsRoot()],
+      },
+      sessionsDir: join(this.dataDir(), "api-sessions"),
+      onToolsUnsupported: (model) => {
+        const cur = this.apiStore.get(id);
+        if (!cur || cur.toolSupport[model] === "no") return;
+        this.apiStore.save({ ...cur, toolSupport: { ...cur.toolSupport, [model]: "no" } });
+        this.refreshApiView(id);
+      },
+      ...(this.opts.apiFetch ? { fetch: this.opts.apiFetch } : {}),
+      ...(this.opts.apiRetryBaseMs !== undefined ? { retryBaseMs: this.opts.apiRetryBaseMs } : {}),
+    });
+    this.adapters.set(id, adapter);
+    if (!this.watched.some((a) => a.id === id)) this.watched.push(adapter);
+    this.providerViews.set(id, { id, label: c.vendor, models: [], loaded: false, maxConcurrent: this.concurrency(id), api: this.apiMeta(c) });
+  }
+
+  /** 配置变了：更新界面上的接入信息并重新列模型 */
+  private refreshApiView(id: string): void {
+    const c = this.apiStore.get(id);
+    const v = this.providerViews.get(id);
+    if (!c || !v) return;
+    v.label = c.vendor;
+    v.api = this.apiMeta(c);
+    this.emit({ type: "providers", providers: [...this.providerViews.values()] });
+    void this.watcher.refresh(id).catch(() => undefined);
+  }
+
+  /** 识别和测试用的 Key：这次填的，或者编辑时存着的 */
+  private apiKeyFor(input: { apiKey?: string; providerId?: string }): string {
+    const k = input.apiKey?.trim();
+    if (k) {
+      if (k.includes("*")) throw new Error("这个 Key 看起来打了码（含 *），请填完整的 Key");
+      return k;
+    }
+    if (input.providerId && isApiProviderId(input.providerId)) return this.apiStore.key(input.providerId);
+    throw new Error("请填 API Key");
+  }
+
+  async detectApiProvider(input: ApiDetectInput): Promise<ApiDetectResult> {
+    if (!cleanBaseUrl(input.baseUrl ?? "")) throw new Error("请填 Base URL");
+    return detectFormats(input.baseUrl, this.apiKeyFor(input), this.opts.apiFetch);
+  }
+
+  async testApiProvider(input: ApiTestInput): Promise<ApiTestResult> {
+    if (!cleanBaseUrl(input.baseUrl ?? "")) throw new Error("请填 Base URL");
+    if (!input.model?.trim()) throw new Error("请先选或填一个模型");
+    return testConnection(input.kind, sdkBaseUrl(input.kind, input.baseUrl), this.apiKeyFor(input), input.model.trim(), this.opts.apiFetch);
+  }
+
+  async saveApiProvider(input: ApiProviderInput): Promise<ProviderView> {
+    const vendor = input.vendor?.trim();
+    if (!vendor) throw new Error("请给这个接入起个名字（通常是厂商名）");
+    const base = cleanBaseUrl(input.baseUrl ?? "");
+    if (!base) throw new Error("请填 Base URL");
+    if (input.kind !== "openai" && input.kind !== "anthropic") throw new Error("请选择调用格式");
+    const models = (input.models ?? []).map((m) => ({ ...m, id: m.id.trim() })).filter((m) => m.id);
+    if (!models.length) throw new Error("至少选一个模型（识别不出来时可以手填模型 id）");
+    const prev = input.id ? this.apiStore.get(input.id) : undefined;
+    if (input.id && !prev) throw new Error("这个接入已经不在了");
+    const key = input.apiKey?.trim() || undefined;
+    if (key?.includes("*")) throw new Error("这个 Key 看起来打了码（含 *），请填完整的 Key");
+    if (!prev && !key) throw new Error("请填 API Key");
+    const id = prev?.id ?? `${API_PROVIDER_PREFIX}${randomUUID().slice(0, 8)}`;
+    const clampInt = (v: number | undefined, lo: number, hi: number, d: number) => (v === undefined || !Number.isFinite(v) ? d : Math.max(lo, Math.min(hi, Math.round(v))));
+    const config: ApiProviderConfig = {
+      id,
+      vendor,
+      kind: input.kind,
+      baseUrl: sdkBaseUrl(input.kind, base),
+      models: [...new Map(models.map((m) => [m.id, m])).values()],
+      maxSteps: clampInt(input.maxSteps ?? prev?.maxSteps, 1, 200, API_DEFAULTS.maxSteps),
+      maxOutputTokens: clampInt(input.maxOutputTokens ?? prev?.maxOutputTokens, 0, 200_000, input.kind === "anthropic" ? API_DEFAULTS.maxOutputTokens : 0),
+      toolSupport: { ...(prev?.toolSupport ?? {}), ...(input.toolSupport ?? {}) },
+      createdAt: prev?.createdAt ?? Date.now(),
+    };
+    this.apiStore.save(config, key);
+    if (!prev) this.registerApiAdapter(config);
+    this.refreshApiView(id);
+    await this.watcher.refresh(id).catch(() => undefined);
+    return { ...this.providerViews.get(id)! };
+  }
+
+  async deleteApiProvider(providerId: string, force = false): Promise<ApiProviderUsage> {
+    if (!isApiProviderId(providerId) || !this.apiStore.get(providerId)) throw new Error("只能删除导入的 API 接入");
+    const usedBy = this.store
+      .listGroups()
+      .filter((g) => g.status === "active")
+      .flatMap((g) => this.store.listMembers(g.id).filter((m) => !m.removed && m.providerId === providerId).map((m) => ({ groupName: g.name, memberName: m.name })));
+    if (usedBy.length && !force) return { deleted: false, usedBy };
+    // 还在用它的成员：停掉正在跑的这一轮，之后被叫醒时会提示接入方式不在了
+    for (const r of this.runners.values()) if (r.member.providerId === providerId) await r.stop().catch(() => undefined);
+    this.apiStore.remove(providerId);
+    this.adapters.delete(providerId);
+    const i = this.watched.findIndex((a) => a.id === providerId);
+    if (i >= 0) this.watched.splice(i, 1);
+    this.watcher.forget(providerId);
+    this.providerViews.delete(providerId);
+    this.emit({ type: "providers", providers: [...this.providerViews.values()] });
+    return { deleted: true, usedBy };
+  }
+
+  // ======================= HubApi：角色库与名片夹 =======================
+
+  async listRoles(): Promise<Role[]> {
+    return [...BUILTIN_ROLES, ...this.store.listCustomRoles()];
+  }
+
+  async saveRole(role: Omit<Role, "builtin" | "id"> & { id?: string }): Promise<Role> {
+    if (!role.name.trim()) throw new Error("角色名不能为空");
+    const builtin = role.id ? BUILTIN_ROLES.find((r) => r.id === role.id) : undefined;
+    // 改内置预设时先复制一份，原版不动
+    const saved: Role = builtin
+      ? { ...role, id: randomUUID(), builtin: false, copiedFrom: builtin.id, name: role.name === builtin.name ? `${role.name}（副本）` : role.name }
+      : { ...role, id: role.id ?? randomUUID(), builtin: false };
+    this.store.saveRole(saved);
+    this.emit({ type: "roles", roles: await this.listRoles() });
+    return saved;
+  }
+
+  async deleteRole(roleId: string): Promise<void> {
+    if (BUILTIN_ROLES.some((r) => r.id === roleId)) throw new Error("内置角色不能删");
+    this.store.deleteRole(roleId);
+    this.emit({ type: "roles", roles: await this.listRoles() });
+  }
+
+  async listCards(): Promise<Card[]> {
+    return this.store.listCards();
+  }
+
+  async saveCard(card: Omit<Card, "id"> & { id?: string }): Promise<Card> {
+    if (!card.name.trim()) throw new Error("名片要有名字");
+    const saved: Card = { ...card, id: card.id ?? randomUUID() };
+    this.store.saveCard(saved);
+    this.emit({ type: "cards", cards: this.store.listCards() });
+    return saved;
+  }
+
+  async deleteCard(cardId: string): Promise<void> {
+    this.store.deleteCard(cardId);
+    this.emit({ type: "cards", cards: this.store.listCards() });
+  }
+
+  // ======================= GroupBackend（成员经群聊 MCP 调用） =======================
+
+  private async memberPost(who: Identity, text: string, mentions: string[]): Promise<string> {
+    const r = this.runnerOf(who);
+    const req = r.turn?.req;
+    const ev = this.appendEvent({
+      groupId: r.member.groupId,
+      topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
+      memberId: r.member.id,
+      kind: "message",
+      payload: { text, mentions: [] },
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    r.markPosted();
+    this.routeMessage(ev, mentions);
+    return `已发到群里（#${ev.id}）`;
+  }
+
+  private async memberShareArtifact(who: Identity, args: ArtifactArgs): Promise<string> {
+    const r = this.runnerOf(who);
+    r.markPosted();
+    if (args.type === "diff") {
+      if (this.group(r.member.groupId).useGit === false) {
+        return "这个群不用 git 仓库：你的改动已经直接在项目目录里了，这一轮结束时 Hub 会自动列出你改了哪些文件，不用发 diff 卡";
+      }
+      const ev = await this.createDiffCard(r, args.title, args.note);
+      return ev ? `diff 卡已发到群里（#${ev.id}），等用户合并` : "你的分支相对主分支没有改动，没有发 diff 卡";
+    }
+    const req = r.turn?.req;
+    const base = r.runtime.cwd ?? this.group(r.member.groupId).rootDir;
+    const ev = this.appendEvent({
+      groupId: r.member.groupId,
+      topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
+      memberId: r.member.id,
+      kind: "artifact",
+      payload: { type: args.type, title: args.title, path: resolve(base, args.path), ...(args.note ? { note: args.note } : {}) },
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    return `产物卡片已发到群里（#${ev.id}）`;
+  }
+
+  private async memberUpdateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string> {
+    const r = this.runnerOf(who);
+    const t = this.findTask(r.member.groupId, args.taskId);
+    if (!t || t.cancelled) throw new Error(`找不到任务 ${args.taskId}`);
+    const next: Task = { ...t, status: args.status, updatedAt: Date.now() };
+    this.store.saveTask(next);
+    this.emit({ type: "task", task: next });
+    const req = r.turn?.req;
+    const ev = this.appendEvent({
+      groupId: t.groupId,
+      topicId: req?.topicId ?? t.topicId,
+      memberId: r.member.id,
+      kind: "task_update",
+      payload: { taskId: t.code, status: args.status, ...(args.note ? { note: args.note } : {}) },
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    if (args.status === "done" || args.status === "blocked") this.wakeHostForTask(r.member, next, args.status, args.note, ev);
+    return `${t.code} 已标为 ${args.status}`;
+  }
+
+  /** 群里开了「完成或卡住任务时叫醒主持人」：叫醒主持人，同一条消息链最多 3 次 */
+  private wakeHostForTask(by: Member, task: Task, status: "done" | "blocked", note: string | undefined, ev: GroupEvent): void {
+    const g = this.group(by.groupId);
+    if (!g.wakeHostOnTaskDone || g.frozen || !g.hostMemberId || g.hostMemberId === by.id) return;
+    const host = this.runners.get(g.hostMemberId);
+    if (!host) return;
+    const root = ev.rootId ?? ev.id;
+    const used = this.hostTaskWakes.get(root) ?? 0;
+    if (used >= MAX_HOST_TASK_WAKES) {
+      this.system(g.id, ev.topicId, `${by.name} 把 ${task.code} 标为${status === "done" ? "完成" : "卡住"}，但这条消息链已经叫醒主持人 ${MAX_HOST_TASK_WAKES} 次了，这次不叫；主持人下次醒来会看到`);
+      return;
+    }
+    this.hostTaskWakes.set(root, used + 1);
+    host.wake({
+      topicId: ev.topicId,
+      reason: `${by.name} 把任务 ${task.code}「${task.title}」标为${status === "done" ? "完成" : "卡住"}${note ? `：${note}` : ""}。你是主持人：${status === "done" ? "看一下验收条件是否满足，决定下一步（派下一个任务、请人评审，或向用户汇报）" : "看看卡在哪，帮它解决或调整分工"}。`,
+      rootId: root,
+      hops: ev.hops,
+      triggerEventId: ev.id,
+    });
+  }
+
+  private async memberRequestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny"> {
+    const r = this.runnerOf(who);
+    if (this.group(r.member.groupId).frozen) return "deny";
+    const req = r.turn?.req;
+    const ev = this.appendEvent({
+      groupId: r.member.groupId,
+      topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
+      memberId: r.member.id,
+      kind: "approval",
+      payload: { action: args.action, detail: args.reason, source: "mcp" },
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    return new Promise((resolve) => this.mcpApprovals.set(ev.id, resolve));
+  }
+
+  private async memberReadHistory(who: Identity, since: number | undefined, limit: number): Promise<unknown[]> {
+    const r = this.runnerOf(who);
+    const topicId = r.turn?.req.topicId ?? this.mainTopic(r.member.groupId).id;
+    const events =
+      since !== undefined
+        ? this.store.listEvents(r.member.groupId, { topicId, afterId: since, limit })
+        : this.store.listEvents(r.member.groupId, { topicId, limit });
+    return events.flatMap((e) => {
+      const line = digestLine(e, (id) => this.nameOf(id));
+      return line ? [{ id: e.id, kind: e.kind, text: line }] : [];
+    });
+  }
+
+  private async memberCreateTask(who: Identity, args: CreateTaskArgs): Promise<string> {
+    const r = this.runnerOf(who);
+    const g = this.group(r.member.groupId);
+    if (g.hostMemberId !== r.member.id) throw new Error("只有主持人能建任务；你可以用 post_message 提建议");
+    if (g.dispatchMode === "manual") throw new Error("当前派活方式是「我亲手派」：主持人只能提建议，请用 post_message 把分工建议发给用户");
+    const owner = this.findMemberByName(g.id, args.owner);
+    if (!owner) throw new Error(`群里没有叫「${args.owner}」的成员`);
+    const req = r.turn?.req;
+    const now = Date.now();
+    const task: Task = {
+      id: randomUUID(),
+      groupId: g.id,
+      topicId: req?.topicId ?? this.mainTopic(g.id).id,
+      code: this.nextTaskCode(g.id),
+      title: args.title.trim(),
+      ownerId: owner.id,
+      status: "todo",
+      acceptance: (args.acceptance ?? "").trim(),
+      scopeGlobs: args.scopeGlobs ?? [],
+      assignedBy: r.member.id,
+      proposed: g.dispatchMode === "confirm",
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveTask(task);
+    this.emit({ type: "task", task });
+    if (task.proposed) {
+      this.system(g.id, task.topicId, `${r.member.name} 提议：${task.code}「${task.title}」派给 ${owner.name}，等你确认`);
+      return `${task.code} 已提议，等用户确认后才会派出`;
+    }
+    const ev = this.system(g.id, task.topicId, `${r.member.name} 派了任务 ${task.code}「${task.title}」给 ${owner.name}`);
+    this.applyTaskScope(task);
+    // 主持人派活不受 AI 互相 @ 的跳数限制（那是为了防止闲聊循环）
+    if (!g.frozen) this.wakeTaskOwner(task, `主持人 ${r.member.name} 派给你一个任务`, req?.rootId ?? ev.id, (req?.hops ?? 0) + 1);
+    return `${task.code} 已派给 ${owner.name}`;
+  }
+
+  private async memberConcludeDiscussion(who: Identity, conclusion: string): Promise<string> {
+    const r = this.runnerOf(who);
+    const g = this.group(r.member.groupId);
+    if (g.hostMemberId !== r.member.id) throw new Error("只有主持人能写讨论结论");
+    const topicId = r.turn?.req.topicId;
+    const d = topicId ? this.store.listDiscussions(g.id).find((x) => x.topicId === topicId) : undefined;
+    if (!d) throw new Error("你现在不在讨论话题里");
+    const early = d.status === "running" && this.consensusChecks.has(d.id);
+    if (d.status !== "concluding" && !early) throw new Error(d.status === "running" ? "讨论还没结束，等 Hub 请你写结论时再调用" : "这场讨论已经结束了");
+    const text = conclusion.trim();
+    if (!text) throw new Error("结论不能为空");
+    r.markPosted();
+    this.saveDiscussion({ ...d, status: "done", conclusion: text });
+    this.system(
+      g.id,
+      d.parentTopicId,
+      early
+        ? `讨论「${clip(d.question, 40)}」第 ${d.round} 轮就达成了共识，${r.member.name} 提前收场写好了结论，等你决定是否采纳`
+        : `讨论「${clip(d.question, 40)}」结束，${r.member.name} 写好了结论，等你决定是否采纳`,
+    );
+    return "结论已放到讨论卡上，等用户决定是否采纳进 SPEC";
+  }
+}
+
+function clip(s: string, n: number): string {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+function discussionPayload(d: Discussion): DiscussionPayload {
+  return {
+    discussionId: d.id,
+    topicId: d.topicId,
+    order: d.order,
+    earlyStop: d.earlyStop ?? false,
+    question: d.question,
+    memberIds: d.memberIds,
+    round: d.round,
+    maxRounds: d.maxRounds,
+    status: d.status,
+    conclusion: d.conclusion,
+    adoptedAt: d.adoptedAt,
+  };
+}
+
+/** 把一条决议追加到 SPEC 的「## 决议」一节末尾；没有这一节就在文末新建 */
+export function appendDecision(spec: string, entry: string): string {
+  const text = spec.replace(/\r\n/g, "\n");
+  const m = /^##[ \t]*决议[ \t]*$/m.exec(text);
+  if (!m) return `${text.replace(/\s*$/, "")}\n\n## 决议\n\n${entry}`;
+  const after = m.index + m[0].length;
+  const next = text.slice(after).search(/^## /m);
+  const end = next === -1 ? text.length : after + next;
+  const section = text.slice(0, end).replace(/\s*$/, "");
+  const rest = text.slice(end);
+  return `${section}\n\n${entry}${rest ? `\n${rest}` : ""}`;
+}
+
+function initialSpec(name: string, goal: string): string {
+  return `# ${name} · SPEC
+
+> 共享黑板：决议、接口约定和进度都写在这里。每次唤醒成员时都会注入这份文件。
+
+## 目标
+
+${goal || "（待补充）"}
+
+## 决议
+
+## 接口约定
+
+## 进度
+`;
+}
+
+/** 文件名只留最后一段，去掉 Windows 不认的字符和结尾的点、空格；保留的设备名前面加下划线 */
+export function safeFileName(raw: string): string {
+  const base = (raw ?? "").split(/[\\/]/).pop() ?? "";
+  // eslint-disable-next-line no-control-regex
+  let n = base.replace(/[<>:"|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "").trim();
+  if (!n || n === "." || n === "..") n = "附件";
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(n)) n = `_${n}`;
+  if (n.length > 120) {
+    const dot = n.lastIndexOf(".");
+    const ext = dot > 0 && n.length - dot <= 16 ? n.slice(dot) : "";
+    n = n.slice(0, 120 - ext.length) + ext;
+  }
+  return n;
+}
+
+function uniqueName(name: string, used: Set<string>): string {
+  let n = name;
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  for (let i = 2; used.has(n.toLowerCase()); i++) n = `${stem} (${i})${ext}`;
+  used.add(n.toLowerCase());
+  return n;
+}

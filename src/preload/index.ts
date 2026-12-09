@@ -1,0 +1,21 @@
+// 预加载脚本：只把这几件事交给界面——调用 Hub 方法、订阅实时更新、读写外观设置。不暴露任何 Node 能力。
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type { AiwgBridge, HubUpdate, ThemeMode } from "../shared/types.js";
+
+const bridge: AiwgBridge = {
+  call: ((method: string, ...args: unknown[]) =>
+    ipcRenderer.invoke("aiwg:call", method, args).catch((e: unknown) => {
+      // Electron 会在错误前面加「Error invoking remote method ...」，去掉只留 Hub 的原话
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(msg.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ""));
+    })) as AiwgBridge["call"],
+  onUpdate(listener) {
+    const h = (_e: IpcRendererEvent, u: HubUpdate) => listener(u);
+    ipcRenderer.on("aiwg:update", h);
+    return () => ipcRenderer.removeListener("aiwg:update", h);
+  },
+  getTheme: () => ipcRenderer.invoke("aiwg:getTheme") as Promise<ThemeMode>,
+  setTheme: (mode) => ipcRenderer.invoke("aiwg:setTheme", mode) as Promise<void>,
+};
+
+contextBridge.exposeInMainWorld("aiwg", bridge);

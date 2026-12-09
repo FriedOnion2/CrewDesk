@@ -1,0 +1,65 @@
+// 附件：消息里已发出的附件条，和输入框里待发送的附件。
+import type { Attachment } from "../../../shared/types.js";
+import { hub } from "../actions";
+import { fmtBytes, isImageName } from "../util";
+import { IFile, IFolder, IImage, IX } from "./icons";
+
+/** 已发出的附件：点名字用系统程序打开，右边的按钮在文件夹里显示 */
+export function AttachmentList({ items }: { items: Attachment[] }) {
+  if (!items.length) return null;
+  return (
+    <div className="att-list">
+      {items.map((a) => (
+        <div key={a.path} className="att-chip" title={a.path}>
+          <button className="att-open" onClick={() => void hub("openAttachment", a.path, false).catch(() => undefined)}>
+            <span className="att-ico">{isImageName(a.name, a.mime) ? <IImage size={14} /> : <IFile size={14} />}</span>
+            <span className="att-name">{a.name}</span>
+            <span className="att-size">{fmtBytes(a.size)}</span>
+          </button>
+          <button
+            className="att-side"
+            onClick={() => void hub("openAttachment", a.path, true).catch(() => undefined)}
+            title="在文件夹中显示"
+            aria-label={`在文件夹中显示 ${a.name}`}
+          >
+            <IFolder size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export interface PendingFile {
+  id: number;
+  file: File;
+  /** 图片的预览地址（blob:），不是图片为 undefined */
+  preview?: string;
+}
+
+/** 输入框里待发送的附件：图片显示缩略图，可以逐个移除 */
+export function PendingFiles({ files, onRemove }: { files: PendingFile[]; onRemove: (id: number) => void }) {
+  if (!files.length) return null;
+  return (
+    <div className="att-pending" aria-label="待发送的附件">
+      {files.map((f) => (
+        <div key={f.id} className="att-pend" title={f.file.name}>
+          {f.preview ? (
+            <img className="att-thumb" src={f.preview} alt="" />
+          ) : (
+            <span className="att-thumb att-thumb-file">
+              <IFile size={16} />
+            </span>
+          )}
+          <span className="att-pend-text">
+            <span className="att-name">{f.file.name}</span>
+            <span className="att-size">{fmtBytes(f.file.size)}</span>
+          </span>
+          <button className="att-remove" onClick={() => onRemove(f.id)} title="移除" aria-label={`移除 ${f.file.name}`}>
+            <IX size={12} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}

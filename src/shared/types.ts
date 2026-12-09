@@ -1,0 +1,501 @@
+// 界面和 Hub 共用的数据类型。这里只放纯类型和纯数据，渲染进程也会引用，不能 import 任何 Node 模块。
+import type { AgentState, Effort, ModelInfo, PermissionTier, Usage } from "../core/types.js";
+import type { ApiDetectInput, ApiDetectResult, ApiProviderInput, ApiProviderMeta, ApiProviderUsage, ApiTestInput, ApiTestResult } from "./api-providers.js";
+
+export type { AgentState, Effort, ModelInfo, PermissionTier, Usage };
+
+/** 派活方式：我亲手派 / 主持人提议我确认 / 主持人直接派 */
+export type DispatchMode = "manual" | "confirm" | "auto";
+
+export interface Role {
+  id: string;
+  name: string;
+  /** 角色定位：负责什么、怎么做 */
+  prompt: string;
+  /** 什么时候说话 */
+  speakRule: string;
+  suggestedTier: PermissionTier;
+  builtin: boolean;
+  /** 改内置预设时先复制一份，记下原版 id */
+  copiedFrom?: string;
+}
+
+/** 群 = 项目 */
+export interface Group {
+  id: string;
+  name: string;
+  /** 项目目录（git 仓库） */
+  rootDir: string;
+  /** 建群时写的项目目标 */
+  goal: string;
+  hostMemberId: string | null;
+  dispatchMode: DispatchMode;
+  /** 每条人类消息最多引出几跳 AI 互相 @（默认 2） */
+  hopLimit: number;
+  /** 单轮超时（分钟），到时自动打断 */
+  turnTimeoutMin: number;
+  /**
+   * 成员把任务标为完成或卡住时叫醒主持人（每条消息链最多 3 次，防止来回循环）。
+   * 旧数据没有这个字段，按关处理。
+   */
+  wakeHostOnTaskDone?: boolean;
+  /**
+   * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
+   * false 时不建仓库：成员直接在项目目录里改，每轮结束列出改了哪些文件。旧数据没有这个字段，按 true 处理。
+   */
+  useGit?: boolean;
+  /** 急停后冻结：不再唤醒任何成员，直到你解除 */
+  frozen: boolean;
+  status: "active" | "archived";
+  createdAt: number;
+}
+
+export interface Topic {
+  id: string;
+  groupId: string;
+  name: string;
+  /** null 表示全员 */
+  memberIds: string[] | null;
+  /** 讨论专用的话题：里面的发言不按 @ 唤醒，由讨论按轮次调度 */
+  discussionId?: string;
+  createdAt: number;
+}
+
+export type DiscussionStatus = "running" | "concluding" | "done" | "stopped";
+
+/** 讨论模式：几个 AI 围着一个问题多轮讨论，主持人写结论卡，你采纳才写进 SPEC */
+export interface Discussion {
+  id: string;
+  groupId: string;
+  /** 讨论在这个独立话题里进行 */
+  topicId: string;
+  /** 讨论卡显示在哪个话题（发起时所在的话题） */
+  parentTopicId: string;
+  /** 讨论卡事件 id（进度和结论都更新在这张卡上） */
+  cardEventId: number;
+  /** 讨论结束时在讨论话题末尾也放一张同样的卡，在那里就能看到结论 */
+  endCardEventId?: number;
+  question: string;
+  memberIds: string[];
+  /** round：每轮每人依次说一次，后说的能看到前面的；free：每轮所有人同时说 */
+  order: "round" | "free";
+  maxRounds: number;
+  /** 每轮结束后请主持人判断是否已有共识，有就提前收场写结论（没有主持人时不起作用） */
+  earlyStop?: boolean;
+  /** 已经进行到第几轮（从 1 开始；还没开始为 0） */
+  round: number;
+  status: DiscussionStatus;
+  /** 主持人写的结论（共识、分歧、理由、建议的决议） */
+  conclusion: string | null;
+  adoptedAt: number | null;
+  createdAt: number;
+}
+
+export interface DiscussionPayload {
+  discussionId: string;
+  /** 讨论话题 */
+  topicId: string;
+  order: "round" | "free";
+  /** 有共识就提前收场 */
+  earlyStop?: boolean;
+  question: string;
+  memberIds: string[];
+  round: number;
+  maxRounds: number;
+  status: DiscussionStatus;
+  conclusion: string | null;
+  adoptedAt: number | null;
+}
+
+/** 群里的一个成员实例 */
+export interface Member {
+  id: string;
+  groupId: string;
+  providerId: string;
+  name: string;
+  model: string;
+  effort: Effort;
+  roleId: string | null;
+  /** 在角色上补充的话，或完全手写时的定位 */
+  roleExtra: string;
+  permissionTier: PermissionTier;
+  inheritPersonalSetup: boolean;
+  /** 写代码成员声明的负责范围（glob），只读成员为空 */
+  scopeGlobs: string[];
+  /** 已离群的成员保留记录，不再唤醒 */
+  removed: boolean;
+  /** 被切成主持人之前的角色：别人当上主持人时它自动变回去 */
+  previousRoleId?: string | null;
+  createdAt: number;
+}
+
+/** 成员的运行时状态（不入库） */
+export interface MemberRuntime {
+  memberId: string;
+  state: AgentState | "queued";
+  /** 排队等待的唤醒数 */
+  queued: number;
+  /** 当前工作目录：只读成员的一次性 worktree，或写代码成员的 worktree */
+  cwd: string | null;
+  branch: string | null;
+  /** 累计用量 */
+  usage: Usage;
+  turns: number;
+  lastError: string | null;
+}
+
+export type EventKind = "message" | "worklog" | "tool_call" | "task_update" | "artifact" | "approval" | "system" | "discussion";
+
+export interface MessagePayload {
+  text: string;
+  /** Hub 解析出的 @ 目标名字（成员名、接入方式名或「所有人」），不是 id */
+  mentions: string[];
+  /** 成员这一轮没调用 post_message，Hub 用它的最终回答代发 */
+  fallback?: boolean;
+  /** 你在成员干活时插的话（已塞进它正在跑的这一轮） */
+  steered?: boolean;
+  /** 你随消息上传的附件：已复制到数据目录，成员按路径自己读 */
+  attachments?: Attachment[];
+}
+
+/** 存好的附件 */
+export interface Attachment {
+  name: string;
+  /** 绝对路径（在数据目录的 attachments 下） */
+  path: string;
+  size: number;
+  mime?: string;
+}
+
+/** 界面上传的附件：文件内容经 IPC 传给 Hub */
+export interface AttachmentUpload {
+  name: string;
+  mime?: string;
+  data: Uint8Array;
+}
+
+/** 附件上限：一条消息最多几个、单个多大、一共多大 */
+export const ATTACHMENT_LIMITS = { count: 10, fileBytes: 50 * 1024 * 1024, totalBytes: 100 * 1024 * 1024 };
+export interface WorklogPayload {
+  text: string;
+}
+export interface ToolCallPayload {
+  name: string;
+  input: unknown;
+  callId: string;
+  ok?: boolean;
+  summary?: string;
+}
+export interface TaskUpdatePayload {
+  taskId: string;
+  status: TaskStatus;
+  note?: string;
+}
+export interface ArtifactPayload {
+  /** changes：不建仓库的群里，成员这一轮直接改了目录里的哪些文件 */
+  type: "file" | "diff" | "image" | "changes";
+  title: string;
+  path: string;
+  note?: string;
+  /** diff 类型：完整 diff 文本（可能被截断） */
+  diff?: string;
+  /** diff 类型：成员的分支与改动统计 */
+  branch?: string;
+  stat?: string;
+  /** diff 类型：试合并结果 */
+  mergeCheck?: "clean" | "conflict" | "unknown";
+  conflictFiles?: string[];
+  mergedAt?: number;
+  mergeError?: string;
+  /** diff 类型：同一分支后来又交了新卡（新卡的 diff 已包含这张的改动），这张不用再合并 */
+  supersededBy?: number;
+  /** changes 类型：改动的文件（相对项目目录） */
+  files?: { path: string; change: "added" | "modified" | "deleted" }[];
+  /** diff 类型：随另一张卡一起合并进来（合并的是整条分支） */
+  mergedWith?: number;
+}
+export interface ApprovalPayload {
+  action: string;
+  detail: string;
+  /** cli：CLI 自己的权限请求；mcp：成员调用 request_approval */
+  source: "cli" | "mcp";
+  decision?: "allow" | "deny";
+  decidedAt?: number;
+}
+export interface SystemPayload {
+  text: string;
+  level?: "info" | "warn" | "error";
+}
+
+export type EventPayload =
+  | MessagePayload
+  | WorklogPayload
+  | ToolCallPayload
+  | TaskUpdatePayload
+  | ArtifactPayload
+  | ApprovalPayload
+  | SystemPayload
+  | DiscussionPayload;
+
+/** 一切都是事件，聊天流是其中一种视图 */
+export interface GroupEvent {
+  id: number;
+  groupId: string;
+  topicId: string;
+  /** null 表示你（人类）或系统，看 kind：message 是你，system 是系统 */
+  memberId: string | null;
+  kind: EventKind;
+  payload: EventPayload;
+  /** 引出这条事件的人类消息 id（@ 跳数链的根） */
+  rootId: number | null;
+  /** 这条事件在跳数链上的跳数：人类消息 0，被它唤醒的成员发言 1，再被 @ 的 2…… */
+  hops: number;
+  createdAt: number;
+}
+
+export type TaskStatus = "todo" | "doing" | "blocked" | "review" | "done";
+
+export interface Task {
+  id: string;
+  groupId: string;
+  topicId: string;
+  /** 群内短编号，如 T-3 */
+  code: string;
+  title: string;
+  ownerId: string | null;
+  status: TaskStatus;
+  acceptance: string;
+  scopeGlobs: string[];
+  /** null 表示你派的 */
+  assignedBy: string | null;
+  /** confirm 模式下主持人提议、等你确认的任务 */
+  proposed: boolean;
+  /** 被你撤回的提议任务：界面上不再显示 */
+  cancelled?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** 名片夹：只存配置，拉进群时生成新实例 */
+export interface Card {
+  id: string;
+  name: string;
+  providerId: string;
+  model: string;
+  effort: Effort;
+  roleId: string | null;
+  roleExtra: string;
+  permissionTier: PermissionTier;
+  inheritPersonalSetup: boolean;
+}
+
+export interface ProviderView {
+  id: string;
+  label: string;
+  models: ModelInfo[];
+  /** 这家同时最多跑几个成员（同一账号额度共享）：1–3，默认 1 */
+  maxConcurrent: number;
+  discoveryError?: string;
+  /** 已刷新过至少一次 */
+  loaded: boolean;
+  /** 导入的 API 接入（OpenAI / Anthropic 兼容）才有；三家 CLI 没有 */
+  api?: ApiProviderMeta;
+}
+
+/** 新建或拉人时填的成员配置 */
+export interface MemberDraft {
+  providerId: string;
+  name: string;
+  model: string;
+  effort: Effort;
+  roleId: string | null;
+  roleExtra: string;
+  permissionTier: PermissionTier;
+  inheritPersonalSetup?: boolean;
+  scopeGlobs?: string[];
+}
+
+export interface CreateGroupInput {
+  name: string;
+  rootDir: string;
+  goal: string;
+  dispatchMode: DispatchMode;
+  members: MemberDraft[];
+  /** 成员草稿里的第几个当主持人（可选） */
+  hostIndex?: number;
+  /** 目录不是 git 仓库但已经有文件时：把现有文件做成初始提交（只读成员才看得到它们） */
+  commitExisting?: boolean;
+  /** 不传或 true：不是仓库就 git init；false：不建仓库，成员直接改目录（目录已经是仓库时也不用它的分支） */
+  useGit?: boolean;
+}
+
+/** 建群前看一眼选的目录 */
+export interface DirectoryInfo {
+  exists: boolean;
+  /** 本机装没装 git：没装时只能选「不建仓库」 */
+  gitAvailable: boolean;
+  isGit: boolean;
+  /** 目录里的文件数（不含 .git；数到 1000 为止） */
+  fileCount: number;
+  /** 是 git 仓库时：没提交的改动数（只读成员看不到这些） */
+  uncommitted: number;
+}
+
+export interface GroupSnapshot {
+  group: Group;
+  topics: Topic[];
+  members: Member[];
+  runtimes: MemberRuntime[];
+  tasks: Task[];
+  discussions: Discussion[];
+  /** 每个话题最近的事件（按 id 升序） */
+  events: GroupEvent[];
+  /** SPEC.md 的内容（没有时为空串） */
+  spec: string;
+}
+
+/** Hub 推给界面的实时更新 */
+export type HubUpdate =
+  | { type: "event"; event: GroupEvent }
+  /** 已有事件的内容变了（审批结果、工具调用结果、合并状态） */
+  | { type: "event_patch"; event: GroupEvent }
+  /** 成员正在打字：这一轮到目前为止的可见回答；text 为 null 表示这一轮结束、清掉打字气泡 */
+  | { type: "stream"; groupId: string; topicId: string; memberId: string; text: string | null }
+  | { type: "runtime"; groupId: string; runtime: MemberRuntime }
+  | { type: "group"; group: Group }
+  | { type: "member"; member: Member }
+  | { type: "topic"; topic: Topic }
+  | { type: "task"; task: Task }
+  | { type: "discussion"; discussion: Discussion }
+  /** SPEC.md 被 Hub 改过（比如采纳了讨论结论） */
+  | { type: "spec"; groupId: string; spec: string }
+  | { type: "providers"; providers: ProviderView[] }
+  | { type: "roles"; roles: Role[] }
+  | { type: "cards"; cards: Card[] };
+
+/**
+ * 界面能调用的全部 Hub 方法。主进程用 ipcMain.handle 暴露，渲染进程经 preload 的 window.aiwg.call 调用。
+ * 所有方法都返回 Promise（IPC 本来就是异步）。
+ */
+export interface HubApi {
+  // 群
+  listGroups(): Promise<Group[]>;
+  createGroup(input: CreateGroupInput): Promise<Group>;
+  getSnapshot(groupId: string): Promise<GroupSnapshot>;
+  /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
+  loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
+  updateGroup(
+    groupId: string,
+    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone">>,
+  ): Promise<Group>;
+  archiveGroup(groupId: string): Promise<void>;
+  /** 选择项目目录（弹系统对话框），取消时返回 null */
+  pickDirectory(): Promise<string | null>;
+  /** 建群向导选完目录后调用：是不是 git 仓库、有没有文件 */
+  inspectDirectory(dir: string): Promise<DirectoryInfo>;
+
+  // 聊天
+  sendMessage(groupId: string, topicId: string, text: string, attachments?: AttachmentUpload[]): Promise<GroupEvent>;
+  /** 用系统默认程序打开附件（reveal 为 true 时在文件夹里显示）；只认数据目录里的附件 */
+  openAttachment(path: string, reveal?: boolean): Promise<void>;
+  createTopic(groupId: string, name: string, memberIds: string[] | null): Promise<Topic>;
+
+  // 成员
+  addMember(groupId: string, draft: MemberDraft): Promise<Member>;
+  /**
+   * 改成员配置。改角色时如果新角色的建议权限比现在高，需要 confirmEscalation=true 才会生效（角色和提权一起），
+   * 否则什么都不改，返回原样的成员和 needsConfirm=true；界面问过你之后带 confirmEscalation 再调一次。
+   */
+  updateMember(
+    memberId: string,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleId" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    opts?: { confirmEscalation?: boolean; applyNow?: boolean },
+  ): Promise<{ member: Member; needsConfirm: boolean }>;
+  removeMember(memberId: string): Promise<void>;
+  interruptMember(memberId: string): Promise<void>;
+  /**
+   * 插话：成员正在这个话题里干活时，把这句话塞进它正在跑的这一轮（Claude、Codex 支持）。
+   * 没在干活、在别的话题干活、或接入方式不支持时，按普通 @ 排队。消息都会发到群里。
+   */
+  steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
+  /** 预览拼好的角色卡 */
+  previewRoleCard(roleId: string | null, roleExtra: string, memberName: string): Promise<string>;
+
+  // 护栏与审批
+  emergencyStop(groupId: string): Promise<void>;
+  unfreeze(groupId: string): Promise<void>;
+  decideApproval(eventId: number, decision: "allow" | "deny"): Promise<void>;
+
+  // 任务与产物
+  createTask(groupId: string, input: { topicId: string; title: string; ownerId: string | null; acceptance: string; scopeGlobs: string[] }): Promise<Task>;
+  updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs">>): Promise<Task>;
+  /** confirm 模式下确认或撤回主持人提议的任务 */
+  confirmTask(taskId: string, accept: boolean): Promise<void>;
+  /** 合并 diff 卡（只有你点才会合并） */
+  mergeArtifact(eventId: number): Promise<GroupEvent>;
+  /** 重新试合并 */
+  recheckArtifact(eventId: number): Promise<GroupEvent>;
+
+  // 讨论模式
+  /** 发起讨论：新开一个讨论话题，在 parentTopicId 里放一张讨论卡；轮数 1–10 */
+  startDiscussion(
+    groupId: string,
+    input: { parentTopicId: string; question: string; memberIds: string[]; maxRounds: number; order: "round" | "free"; earlyStop?: boolean },
+  ): Promise<Discussion>;
+  /** 叫停：打断正在说的成员，不再进行后面的轮次 */
+  stopDiscussion(discussionId: string): Promise<void>;
+  /** 采纳结论：追加到 SPEC.md 的「决议」一节 */
+  adoptConclusion(discussionId: string): Promise<void>;
+
+  // 接入方式与模型
+  listProviders(): Promise<ProviderView[]>;
+  refreshModels(providerId?: string): Promise<void>;
+  addManualModel(providerId: string, model: { id: string; label?: string }): Promise<void>;
+  removeManualModel(providerId: string, modelId: string): Promise<void>;
+  /** 这家同时最多跑几个成员：1–3 */
+  setProviderConcurrency(providerId: string, n: number): Promise<void>;
+
+  // 导入的 API 接入（应用自己调厂商 API，不经过本机 CLI）
+  /** 识别：只查免费的模型列表（GET /models），按响应形状判断格式 */
+  detectApiProvider(input: ApiDetectInput): Promise<ApiDetectResult>;
+  /** 测试连接：发一条极短的真实请求（会消耗少量额度），顺便看支不支持工具调用 */
+  testApiProvider(input: ApiTestInput): Promise<ApiTestResult>;
+  /** 新建（不带 id）或编辑；编辑时 apiKey 不填表示沿用 */
+  saveApiProvider(input: ApiProviderInput): Promise<ProviderView>;
+  /** 删除。还有成员在用且没带 force 时不删，返回谁在用 */
+  deleteApiProvider(providerId: string, force?: boolean): Promise<ApiProviderUsage>;
+
+  // 角色库与名片夹
+  listRoles(): Promise<Role[]>;
+  saveRole(role: Omit<Role, "builtin" | "id"> & { id?: string }): Promise<Role>;
+  deleteRole(roleId: string): Promise<void>;
+  listCards(): Promise<Card[]>;
+  saveCard(card: Omit<Card, "id"> & { id?: string }): Promise<Card>;
+  deleteCard(cardId: string): Promise<void>;
+}
+
+export type HubMethod = keyof HubApi;
+
+/** preload 暴露在 window.aiwg 上的对象 */
+/** 外观：跟随系统、日间、夜间 */
+export type ThemeMode = "system" | "light" | "dark";
+export const THEME_MODES: ThemeMode[] = ["system", "light", "dark"];
+
+export interface AiwgBridge {
+  call<M extends HubMethod>(method: M, ...args: Parameters<HubApi[M]>): ReturnType<HubApi[M]>;
+  onUpdate(listener: (u: HubUpdate) => void): () => void;
+  getTheme(): Promise<ThemeMode>;
+  setTheme(mode: ThemeMode): Promise<void>;
+}
+
+export const PERMISSION_ORDER: PermissionTier[] = ["readonly", "workspace", "exec"];
+export const PERMISSION_LABEL: Record<PermissionTier, string> = {
+  readonly: "只读",
+  workspace: "写工作区",
+  exec: "写工作区 + 命令审批",
+};
+export const DISPATCH_LABEL: Record<DispatchMode, string> = {
+  manual: "我亲手派",
+  confirm: "主持人提议，我确认",
+  auto: "主持人直接派",
+};

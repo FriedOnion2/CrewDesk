@@ -1,0 +1,97 @@
+// 导入的 API 接入：配置存 sqlite（不含 Key），Key 经注入的加密器（Electron safeStorage）加密后单独存一个文件。
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ApiProviderConfig } from "../shared/api-providers.js";
+import type { Store } from "./store.js";
+
+/** 加解密器：主进程用 Electron 的 safeStorage；单测注入一个假的。Hub 本身不碰明文落盘。 */
+export interface SecretBox {
+  /** 能不能用（Linux 没有钥匙串时 safeStorage 不可用） */
+  available(): boolean;
+  /** 返回 base64 密文 */
+  encrypt(plain: string): string;
+  decrypt(cipher: string): string;
+}
+
+const SETTING = "apiProviders";
+
+export class ApiProviderStore {
+  private readonly configs = new Map<string, ApiProviderConfig>();
+  /** 解密后的 Key 只放内存 */
+  private readonly plain = new Map<string, string>();
+  private cipher: Record<string, string> = {};
+
+  constructor(
+    private readonly store: Store,
+    private readonly keysFile: string,
+    private readonly box: SecretBox | undefined,
+  ) {
+    for (const c of store.getSetting<ApiProviderConfig[]>(SETTING) ?? []) this.configs.set(c.id, c);
+    try {
+      if (existsSync(keysFile)) this.cipher = JSON.parse(readFileSync(keysFile, "utf8")) as Record<string, string>;
+    } catch {
+      this.cipher = {};
+    }
+  }
+
+  list(): ApiProviderConfig[] {
+    return [...this.configs.values()].sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  get(id: string): ApiProviderConfig | undefined {
+    return this.configs.get(id);
+  }
+
+  /** 取明文 Key（只在内存里用） */
+  key(id: string): string {
+    const cached = this.plain.get(id);
+    if (cached !== undefined) return cached;
+    const c = this.cipher[id];
+    if (!c) throw new Error("这个接入还没有保存 Key，请在「模型与接入」里重新填");
+    if (!this.box) throw new Error("当前环境不能解密 API Key");
+    let k: string;
+    try {
+      k = this.box.decrypt(c);
+    } catch {
+      throw new Error("API Key 解不开（可能换了电脑或系统账户），请在「模型与接入」里重新填");
+    }
+    this.plain.set(id, k);
+    return k;
+  }
+
+  hasKey(id: string): boolean {
+    return this.plain.has(id) || id in this.cipher;
+  }
+
+  save(config: ApiProviderConfig, apiKey?: string): void {
+    if (apiKey !== undefined) {
+      if (!this.box || !this.box.available()) throw new Error("当前系统不能加密保存 API Key（没有可用的系统钥匙串），为了安全不保存明文");
+      this.cipher[config.id] = this.box.encrypt(apiKey);
+      this.plain.set(config.id, apiKey);
+      this.writeKeys();
+    }
+    this.configs.set(config.id, config);
+    this.persist();
+  }
+
+  remove(id: string): void {
+    this.configs.delete(id);
+    this.plain.delete(id);
+    if (id in this.cipher) {
+      delete this.cipher[id];
+      this.writeKeys();
+    }
+    this.persist();
+  }
+
+  private persist(): void {
+    this.store.setSetting(SETTING, this.list());
+  }
+
+  private writeKeys(): void {
+    mkdirSync(dirname(this.keysFile), { recursive: true });
+    const tmp = `${this.keysFile}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.cipher, null, 2), { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, this.keysFile);
+  }
+}

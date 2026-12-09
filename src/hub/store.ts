@@ -1,0 +1,295 @@
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import type { Usage } from "../core/types.js";
+import type { Card, Discussion, EventKind, EventPayload, Group, GroupEvent, Member, Role, Task, Topic } from "../shared/types.js";
+
+/** 成员的会话状态：CLI 会话 ID、已读到的事件、累计用量 */
+export interface MemberState {
+  memberId: string;
+  cliSessionId: string | null;
+  /** 会话是在哪种模式下建的（干净/继承），切换后旧会话不能续接 */
+  sessionMode: string | null;
+  /** 旧版的全群已读位置；新版按话题记在 lastSeenByTopic 里 */
+  lastSeenEventId: number;
+  /** 每个话题已经读到哪条事件 */
+  lastSeenByTopic?: Record<string, number>;
+  usage: Usage;
+  turns: number;
+}
+
+const SCHEMA_VERSION = 3;
+
+/**
+ * Hub 的持久化：node:sqlite（Electron 45 自带，不用原生模块）。
+ * 事件表是唯一的事实来源；其他实体用 JSON 列存，字段演进不用每次迁移。
+ */
+export class Store {
+  readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    this.migrate();
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private migrate(): void {
+    const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+    if (version >= SCHEMA_VERSION) return;
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS member_state (member_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS discussions (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id TEXT NOT NULL,
+        topic_id TEXT NOT NULL,
+        member_id TEXT,
+        kind TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        root_id INTEGER,
+        hops INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS events_by_topic ON events (group_id, topic_id, id);
+      CREATE INDEX IF NOT EXISTS topics_by_group ON topics (group_id);
+      CREATE INDEX IF NOT EXISTS members_by_group ON members (group_id);
+      CREATE INDEX IF NOT EXISTS tasks_by_group ON tasks (group_id);
+      PRAGMA user_version = ${SCHEMA_VERSION};
+    `);
+  }
+
+  // ---------- 通用 JSON 表 ----------
+
+  private put(table: string, row: { id: string; createdAt?: number }, groupId?: string): void {
+    const json = JSON.stringify(row);
+    const created = row.createdAt ?? Date.now();
+    if (groupId !== undefined) {
+      this.db
+        .prepare(`INSERT INTO ${table} (id, group_id, json, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json`)
+        .run(row.id, groupId, json, created);
+    } else {
+      this.db
+        .prepare(`INSERT INTO ${table} (id, json, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json`)
+        .run(row.id, json, created);
+    }
+  }
+
+  private one<T>(table: string, id: string): T | undefined {
+    const r = this.db.prepare(`SELECT json FROM ${table} WHERE id = ?`).get(id) as { json: string } | undefined;
+    return r ? (JSON.parse(r.json) as T) : undefined;
+  }
+
+  private all<T>(table: string, where = "", ...params: SQLInputValue[]): T[] {
+    const rows = this.db.prepare(`SELECT json FROM ${table} ${where} ORDER BY created_at, rowid`).all(...params) as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json) as T);
+  }
+
+  private remove(table: string, id: string): void {
+    this.db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
+  }
+
+  // ---------- 群、话题、成员、任务 ----------
+
+  saveGroup(g: Group): Group {
+    this.put("groups", g);
+    return g;
+  }
+  getGroup(id: string): Group | undefined {
+    return this.one<Group>("groups", id);
+  }
+  listGroups(): Group[] {
+    return this.all<Group>("groups");
+  }
+
+  saveTopic(t: Topic): Topic {
+    this.put("topics", t, t.groupId);
+    return t;
+  }
+  getTopic(id: string): Topic | undefined {
+    return this.one<Topic>("topics", id);
+  }
+  listTopics(groupId: string): Topic[] {
+    return this.all<Topic>("topics", "WHERE group_id = ?", groupId);
+  }
+
+  saveMember(m: Member): Member {
+    this.put("members", m, m.groupId);
+    return m;
+  }
+  getMember(id: string): Member | undefined {
+    return this.one<Member>("members", id);
+  }
+  listMembers(groupId: string): Member[] {
+    return this.all<Member>("members", "WHERE group_id = ?", groupId);
+  }
+
+  saveTask(t: Task): Task {
+    this.put("tasks", t, t.groupId);
+    return t;
+  }
+  getTask(id: string): Task | undefined {
+    return this.one<Task>("tasks", id);
+  }
+  listTasks(groupId: string): Task[] {
+    return this.all<Task>("tasks", "WHERE group_id = ?", groupId);
+  }
+
+  saveDiscussion(d: Discussion): Discussion {
+    this.put("discussions", d, d.groupId);
+    return d;
+  }
+  getDiscussion(id: string): Discussion | undefined {
+    return this.one<Discussion>("discussions", id);
+  }
+  listDiscussions(groupId: string): Discussion[] {
+    return this.all<Discussion>("discussions", "WHERE group_id = ?", groupId);
+  }
+
+  // ---------- 角色库、名片夹（内置角色不入库） ----------
+
+  saveRole(r: Role): Role {
+    this.put("roles", r);
+    return r;
+  }
+  listCustomRoles(): Role[] {
+    return this.all<Role>("roles");
+  }
+  deleteRole(id: string): void {
+    this.remove("roles", id);
+  }
+
+  saveCard(c: Card): Card {
+    this.put("cards", c);
+    return c;
+  }
+  listCards(): Card[] {
+    return this.all<Card>("cards");
+  }
+  deleteCard(id: string): void {
+    this.remove("cards", id);
+  }
+
+  // ---------- 成员会话状态 ----------
+
+  // ---------- 全局设置（键值） ----------
+
+  getSetting<T>(key: string): T | undefined {
+    const r = this.db.prepare("SELECT json FROM settings WHERE key = ?").get(key) as { json: string } | undefined;
+    return r ? (JSON.parse(r.json) as T) : undefined;
+  }
+  setSetting(key: string, value: unknown): void {
+    this.db.prepare("INSERT INTO settings (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json").run(key, JSON.stringify(value));
+  }
+
+  getMemberState(memberId: string): MemberState {
+    const r = this.db.prepare("SELECT json FROM member_state WHERE member_id = ?").get(memberId) as { json: string } | undefined;
+    return r
+      ? (JSON.parse(r.json) as MemberState)
+      : { memberId, cliSessionId: null, sessionMode: null, lastSeenEventId: 0, lastSeenByTopic: {}, usage: {}, turns: 0 };
+  }
+  saveMemberState(s: MemberState): void {
+    this.db
+      .prepare("INSERT INTO member_state (member_id, json) VALUES (?, ?) ON CONFLICT(member_id) DO UPDATE SET json = excluded.json")
+      .run(s.memberId, JSON.stringify(s));
+  }
+
+  // ---------- 事件 ----------
+
+  appendEvent(e: Omit<GroupEvent, "id" | "createdAt"> & { createdAt?: number }): GroupEvent {
+    const createdAt = e.createdAt ?? Date.now();
+    const r = this.db
+      .prepare(
+        "INSERT INTO events (group_id, topic_id, member_id, kind, payload, root_id, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(e.groupId, e.topicId, e.memberId, e.kind, JSON.stringify(e.payload), e.rootId, e.hops, createdAt);
+    return { ...e, id: Number(r.lastInsertRowid), createdAt };
+  }
+
+  getEvent(id: number): GroupEvent | undefined {
+    const r = this.db.prepare("SELECT * FROM events WHERE id = ?").get(id) as EventRow | undefined;
+    return r ? toEvent(r) : undefined;
+  }
+
+  updateEventPayload(id: number, payload: EventPayload): GroupEvent {
+    this.db.prepare("UPDATE events SET payload = ? WHERE id = ?").run(JSON.stringify(payload), id);
+    const e = this.getEvent(id);
+    if (!e) throw new Error(`事件 #${id} 不存在`);
+    return e;
+  }
+
+  /** 按话题取事件。afterId/beforeId 互斥；带 beforeId 时取它之前最近的 limit 条，结果仍按 id 升序 */
+  listEvents(
+    groupId: string,
+    opts: { topicId?: string; afterId?: number; beforeId?: number; limit?: number; kinds?: EventKind[] } = {},
+  ): GroupEvent[] {
+    const where = ["group_id = ?"];
+    const params: SQLInputValue[] = [groupId];
+    if (opts.topicId) {
+      where.push("topic_id = ?");
+      params.push(opts.topicId);
+    }
+    if (opts.afterId !== undefined) {
+      where.push("id > ?");
+      params.push(opts.afterId);
+    }
+    if (opts.beforeId !== undefined) {
+      where.push("id < ?");
+      params.push(opts.beforeId);
+    }
+    if (opts.kinds?.length) {
+      where.push(`kind IN (${opts.kinds.map(() => "?").join(",")})`);
+      params.push(...opts.kinds);
+    }
+    const limit = opts.limit ?? 10_000;
+    // 有 afterId 时从前往后取；否则取最近的 limit 条
+    const newestFirst = opts.afterId === undefined;
+    const rows = this.db
+      .prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY id ${newestFirst ? "DESC" : "ASC"} LIMIT ?`)
+      .all(...params, limit) as unknown as EventRow[];
+    const events = rows.map(toEvent);
+    return newestFirst ? events.reverse() : events;
+  }
+
+  latestEventId(groupId: string): number {
+    const r = this.db.prepare("SELECT MAX(id) AS id FROM events WHERE group_id = ?").get(groupId) as { id: number | null };
+    return r.id ?? 0;
+  }
+}
+
+interface EventRow {
+  id: number;
+  group_id: string;
+  topic_id: string;
+  member_id: string | null;
+  kind: string;
+  payload: string;
+  root_id: number | null;
+  hops: number;
+  created_at: number;
+}
+
+function toEvent(r: EventRow): GroupEvent {
+  return {
+    id: Number(r.id),
+    groupId: r.group_id,
+    topicId: r.topic_id,
+    memberId: r.member_id,
+    kind: r.kind as EventKind,
+    payload: JSON.parse(r.payload) as EventPayload,
+    rootId: r.root_id === null ? null : Number(r.root_id),
+    hops: Number(r.hops),
+    createdAt: Number(r.created_at),
+  };
+}

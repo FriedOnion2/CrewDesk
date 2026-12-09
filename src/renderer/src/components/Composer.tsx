@@ -1,0 +1,487 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import type { AttachmentUpload, GroupSnapshot, Topic } from "../../../shared/types.js";
+import { ATTACHMENT_LIMITS, PERMISSION_LABEL } from "../../../shared/types.js";
+import { hub, toast, updateMemberWithConfirm } from "../actions";
+import { dispatch, getState, useApp } from "../store";
+import { cx, fmtBytes, fmtHM, initials, memberColor, roleName } from "../util";
+import { PendingFiles, type PendingFile } from "./Attachments";
+import { Avatar, Kbd, StateDot } from "./common";
+import { IAt, IClip, IDiscuss, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
+
+interface MentionState {
+  /** @ 所在位置 */
+  start: number;
+  query: string;
+}
+
+/** 光标前最近的一个 @，且 @ 和光标之间没有空白 */
+function findMention(text: string, caret: number): MentionState | null {
+  const before = text.slice(0, caret);
+  const at = before.lastIndexOf("@");
+  if (at < 0) return null;
+  const query = before.slice(at + 1);
+  if (/\s/.test(query) || query.length > 20) return null;
+  const prev = at > 0 ? before[at - 1] : "";
+  // 邮箱之类的 a@b 不触发
+  if (prev && /[A-Za-z0-9._%+-]/.test(prev)) return null;
+  return { start: at, query };
+}
+
+const ROLE_CMD = /^\/角色\s+@(\S+)\s+(.+)$/;
+const STEER_CMD = /^\/插话\s+@(\S+)\s+([\s\S]+)$/;
+
+interface Command {
+  name: string;
+  insert: string;
+  usage: string;
+  desc: string;
+  icon: ReactNode;
+}
+const COMMANDS: Command[] = [
+  { name: "讨论", insert: "/讨论 ", usage: "/讨论 问题", desc: "几位成员多轮讨论，主持人写结论", icon: <IDiscuss /> },
+  { name: "插话", insert: "/插话 @", usage: "/插话 @名字 内容", desc: "塞进正在干活的成员这一轮", icon: <ITerminal /> },
+  { name: "角色", insert: "/角色 @", usage: "/角色 @名字 角色名", desc: "给成员换角色（「手写」不用预设）", icon: <IRole /> },
+];
+
+type Pop =
+  | { kind: "mention"; m: MentionState }
+  | { kind: "cmd"; query: string }
+  | { kind: "role"; start: number; query: string }
+  | null;
+
+export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topic: Topic; onDiscuss: (question: string) => void }) {
+  const roles = useApp((s) => s.roles);
+  const [text, setText] = useState("");
+  const [pop, setPop] = useState<Pop>(null);
+  const [sel, setSel] = useState(0);
+  const [sending, setSending] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileSeq = useRef(0);
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  // 离开时把图片预览的 blob 地址还回去
+  useEffect(() => () => filesRef.current.forEach((f) => f.preview && URL.revokeObjectURL(f.preview)), []);
+
+  const addFiles = (list: Iterable<File>) => {
+    const { count, fileBytes, totalBytes } = ATTACHMENT_LIMITS;
+    const next = [...files];
+    for (const raw of list) {
+      if (next.length >= count) {
+        toast(`一条消息最多带 ${count} 个附件`);
+        break;
+      }
+      if (raw.size > fileBytes) {
+        toast(`「${raw.name}」超过 ${fmtBytes(fileBytes)}`);
+        continue;
+      }
+      if (next.reduce((n, f) => n + f.file.size, 0) + raw.size > totalBytes) {
+        toast(`附件一共不能超过 ${fmtBytes(totalBytes)}`);
+        break;
+      }
+      // 截图直接粘贴时浏览器给的名字都是 image.png：换成带时间的名字，免得重名
+      const file =
+        raw.type.startsWith("image/") && /^image\.\w+$/i.test(raw.name)
+          ? new File([raw], `粘贴的图片 ${fmtHM(Date.now()).replace(":", "")}-${fileSeq.current + 1}.${raw.name.split(".").pop()}`, { type: raw.type })
+          : raw;
+      next.push({ id: ++fileSeq.current, file, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
+    }
+    setFiles(next);
+    ta.current?.focus();
+  };
+  const removeFile = (id: number) =>
+    setFiles((fs) => {
+      const hit = fs.find((f) => f.id === id);
+      if (hit?.preview) URL.revokeObjectURL(hit.preview);
+      return fs.filter((f) => f.id !== id);
+    });
+  const clearFiles = () => {
+    files.forEach((f) => f.preview && URL.revokeObjectURL(f.preview));
+    setFiles([]);
+  };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = [...e.clipboardData.files];
+    if (!pasted.length) return;
+    e.preventDefault();
+    addFiles(pasted);
+  };
+  const hasFiles = (e: DragEvent) => [...e.dataTransfer.types].includes("Files");
+  const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    setDragging(true);
+  };
+  const onDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+  };
+  const onDrop = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDragging(false);
+    addFiles([...e.dataTransfer.files]);
+  };
+
+  const topicMembers = useMemo(
+    () => snap.members.filter((m) => !m.removed && (topic.memberIds === null || topic.memberIds.includes(m.id))),
+    [snap.members, topic.memberIds],
+  );
+
+  type Item = { key: string; label: ReactNode; sub?: ReactNode; icon: ReactNode; apply: () => void };
+  const items: Item[] = useMemo(() => {
+    if (!pop) return [];
+    if (pop.kind === "cmd") {
+      return COMMANDS.filter((c) => c.name.startsWith(pop.query) || c.insert.includes(pop.query)).map((c) => ({
+        key: c.name,
+        label: <span className="mono">{c.usage}</span>,
+        sub: c.desc,
+        icon: <span className="pop-ico">{c.icon}</span>,
+        apply: () => replaceAll(c.insert),
+      }));
+    }
+    if (pop.kind === "role") {
+      const q = pop.query.toLowerCase();
+      const list = [...roles.map((r) => ({ id: r.id, name: r.name, sub: `建议权限：${PERMISSION_LABEL[r.suggestedTier]}` })), { id: "", name: "手写", sub: "不用预设，用补充里写的定位" }];
+      return list
+        .filter((r) => r.name.toLowerCase().includes(q))
+        .map((r) => ({
+          key: r.id || "manual",
+          label: r.name,
+          sub: r.sub,
+          icon: (
+            <span className="pop-ico">
+              <IRole />
+            </span>
+          ),
+          apply: () => replaceRange(pop.start, r.name),
+        }));
+    }
+    const q = pop.m.query.toLowerCase();
+    return topicMembers
+      .filter((m) => m.name.toLowerCase().includes(q))
+      .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+      .map((m) => {
+        const rt = snap.runtimes.find((r) => r.memberId === m.id);
+        return {
+          key: m.id,
+          label: m.name,
+          sub: (
+            <>
+              {m.model} · {roleName(roles, m.roleId, m.roleExtra)}
+              {rt && <StateDot state={rt.state} label />}
+            </>
+          ),
+          icon: <Avatar text={initials(m.name)} color={memberColor(m, snap.members)} size={24} providerId={m.providerId} />,
+          apply: () => pickMember(pop.m, m.name),
+        };
+      });
+  }, [pop, topicMembers, roles, snap.runtimes, snap.members, text]);
+
+  // 自动长高：最多 10 行左右，超出滚动。窗口宽度变了也要重量（占位文字换行数会变）
+  const fitHeight = () => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = `${Math.min(240, Math.max(22, el.scrollHeight))}px`;
+  };
+  useLayoutEffect(fitHeight, [text]);
+  useEffect(() => {
+    window.addEventListener("resize", fitHeight);
+    return () => window.removeEventListener("resize", fitHeight);
+  }, []);
+
+  const setCaret = (pos: number) =>
+    requestAnimationFrame(() => {
+      ta.current?.focus();
+      ta.current?.setSelectionRange(pos, pos);
+    });
+
+  const refreshPop = (value: string, caret: number) => {
+    setSel(0);
+    const before = value.slice(0, caret);
+    if (/^\/\S*$/.test(before) && !value.slice(caret).trim()) {
+      const q = before.slice(1);
+      if (!COMMANDS.some((c) => c.name === q)) return setPop({ kind: "cmd", query: q });
+    }
+    const rm = /^\/角色\s+@\S+\s+(\S*)$/.exec(before);
+    if (rm) return setPop({ kind: "role", start: caret - (rm[1] ?? "").length, query: rm[1] ?? "" });
+    const m = findMention(value, caret);
+    setPop(m ? { kind: "mention", m } : null);
+  };
+
+  const replaceAll = (v: string) => {
+    setText(v);
+    setCaret(v.length);
+    // 插话、角色命令紧接着要选成员
+    if (v.endsWith("@")) setPop({ kind: "mention", m: { start: v.length - 1, query: "" } });
+    else setPop(null);
+    setSel(0);
+  };
+  const replaceRange = (start: number, word: string) => {
+    const caret = ta.current?.selectionStart ?? text.length;
+    const next = `${text.slice(0, start)}${word}${text.slice(caret)}`;
+    setText(next);
+    setPop(null);
+    setCaret(start + word.length);
+  };
+  const pickMember = (m: MentionState, name: string) => {
+    const caret = ta.current?.selectionStart ?? text.length;
+    const next = `${text.slice(0, m.start)}@${name} ${text.slice(caret)}`;
+    const pos = m.start + name.length + 2;
+    setText(next);
+    setCaret(pos);
+    const before = next.slice(0, pos);
+    if (/^\/角色\s+@\S+\s$/.test(before)) setPop({ kind: "role", start: pos, query: "" });
+    else setPop(null);
+    setSel(0);
+  };
+
+  const runRoleCommand = async (raw: string): Promise<boolean> => {
+    const m = ROLE_CMD.exec(raw.trim());
+    if (!m) {
+      toast("用法：/角色 @名字 角色名（角色名写「手写」表示不用预设）");
+      return false;
+    }
+    const [, who, roleText] = m;
+    const member = snap.members.find((x) => !x.removed && x.name === who);
+    if (!member) {
+      toast(`群里没有叫「${who}」的成员`);
+      return false;
+    }
+    const rn = (roleText ?? "").trim();
+    const { roles } = getState();
+    let roleId: string | null;
+    if (rn === "手写") roleId = null;
+    else {
+      const role = roles.find((r) => r.name === rn) ?? roles.find((r) => r.id === rn);
+      if (!role) {
+        toast(`没有叫「${rn}」的角色。可用：${roles.map((r) => r.name).join("、")}`);
+        return false;
+      }
+      roleId = role.id;
+    }
+    if (roleId === member.roleId) {
+      toast(`${member.name} 已经是「${roleName(roles, roleId, member.roleExtra)}」了`, "info");
+      return true;
+    }
+    const updated = await updateMemberWithConfirm(member, { roleId });
+    if (updated) toast(`${member.name} 的角色已换成「${roleName(roles, updated.roleId, updated.roleExtra)}」`, "info");
+    return updated !== null;
+  };
+
+  const send = async () => {
+    const value = text;
+    if ((!value.trim() && !files.length) || sending) return;
+    if (files.length && value.trim().startsWith("/")) {
+      toast("附件只能随普通消息发送：先去掉命令，或者把附件移除");
+      return;
+    }
+    setSending(true);
+    setPop(null);
+    try {
+      const discussCmd = /^\/讨论(?:\s+([\s\S]*))?$/.exec(value.trim());
+      if (discussCmd) {
+        onDiscuss((discussCmd[1] ?? "").trim());
+        setText("");
+        return;
+      }
+      if (value.trim().startsWith("/插话")) {
+        const sc = STEER_CMD.exec(value.trim());
+        const member = sc ? topicMembers.find((x) => x.name === sc[1]) : undefined;
+        if (!sc) toast("用法：/插话 @名字 内容（成员正在干活时直接塞进它这一轮）");
+        else if (!member) toast(`这个话题里没有叫「${sc[1]}」的成员`);
+        else {
+          const ev = await hub("steerMember", member.id, topic.id, sc[2] ?? "");
+          dispatch({ type: "hub", u: { type: "event", event: ev } });
+          setText("");
+        }
+        return;
+      }
+      if (value.trim().startsWith("/角色")) {
+        if (await runRoleCommand(value)) setText("");
+        return;
+      }
+      const uploads: AttachmentUpload[] = await Promise.all(
+        files.map(async (f) => ({ name: f.file.name, mime: f.file.type || undefined, data: new Uint8Array(await f.file.arrayBuffer()) })),
+      );
+      const ev = await hub("sendMessage", snap.group.id, topic.id, value, uploads);
+      dispatch({ type: "hub", u: { type: "event", event: ev } });
+      setText("");
+      clearFiles();
+    } catch {
+      /* 已弹 toast，保留草稿 */
+    } finally {
+      setSending(false);
+      ta.current?.focus();
+    }
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return; // 输入法正在选词
+    if (pop && items.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSel((s) => (s + 1) % items.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSel((s) => (s - 1 + items.length) % items.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        (items[sel] ?? items[0])?.apply();
+        return;
+      }
+    }
+    if (pop && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setPop(null);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  const insertAtCaret = (s: string) => {
+    const el = ta.current;
+    const caret = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? caret;
+    const pre = text.slice(0, caret);
+    const pad = s === "@" && pre && !/\s$/.test(pre) ? " " : "";
+    const next = `${pre}${pad}${s}${text.slice(end)}`;
+    setText(next);
+    const pos = caret + pad.length + s.length;
+    setCaret(pos);
+    refreshPop(next, pos);
+  };
+
+  const isCmd = text.trimStart().startsWith("/");
+  const placeholder = topic.discussionId
+    ? "在讨论里补充：你说的话不会唤醒成员，参与者下一轮会看到"
+    : `发到 # ${topic.name}　@ 成员派活，/ 打开命令`;
+  const popTitle = pop?.kind === "cmd" ? "命令" : pop?.kind === "role" ? "角色" : "成员";
+
+  return (
+    <div className="composer-wrap">
+      <div
+        className={cx("composer", focused && "focus", isCmd && "cmd", snap.group.frozen && "frozen", dragging && "drop")}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+      >
+        {dragging && <div className="drop-hint">松开即可添加附件</div>}
+        <PendingFiles files={files} onRemove={removeFile} />
+        {pop && items.length > 0 && (
+          <div className="pop-list" role="listbox" aria-label={popTitle}>
+            <div className="pop-title">{popTitle}</div>
+            {items.map((it, i) => (
+              <div
+                key={it.key}
+                role="option"
+                aria-selected={i === sel}
+                className={cx("pop-item", i === sel && "on")}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  it.apply();
+                }}
+                onMouseEnter={() => setSel(i)}
+              >
+                {it.icon}
+                <span className="pop-label">{it.label}</span>
+                {it.sub && <span className="pop-sub">{it.sub}</span>}
+              </div>
+            ))}
+            <div className="pop-foot">
+              <Kbd>↑</Kbd>
+              <Kbd>↓</Kbd> 选择 <Kbd>Enter</Kbd> 确定 <Kbd>Esc</Kbd> 关闭
+            </div>
+          </div>
+        )}
+        <textarea
+          ref={ta}
+          value={text}
+          rows={1}
+          aria-label="消息"
+          placeholder={placeholder}
+          onChange={(e) => {
+            setText(e.target.value);
+            refreshPop(e.target.value, e.target.selectionStart);
+          }}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          onKeyUp={(e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") refreshPop(e.currentTarget.value, e.currentTarget.selectionStart);
+          }}
+          onClick={(e) => refreshPop(e.currentTarget.value, e.currentTarget.selectionStart)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            setPop(null);
+          }}
+        />
+        <div className="composer-bar">
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              addFiles([...(e.target.files ?? [])]);
+              e.target.value = "";
+            }}
+          />
+          <button
+            className="icon-btn sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => fileInput.current?.click()}
+            title="添加附件（也可以直接粘贴或拖进来）"
+            aria-label="添加附件"
+          >
+            <IClip />
+          </button>
+          <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret("@")} title="提及成员" aria-label="提及成员">
+            <IAt />
+          </button>
+          <button
+            className="icon-btn sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (!text) insertAtCaret("/");
+              else ta.current?.focus();
+            }}
+            title="命令"
+            aria-label="命令"
+            disabled={!!text}
+          >
+            <ISlash />
+          </button>
+          {!topic.discussionId && (
+            <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => onDiscuss("")} title="发起讨论" aria-label="发起讨论">
+              <IDiscuss />
+            </button>
+          )}
+          <span className="composer-hint">
+            {snap.group.frozen ? (
+              "群已冻结：消息照发，但不会唤醒成员"
+            ) : (
+              <>
+                <Kbd>Enter</Kbd> 发送　<Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> 换行
+              </>
+            )}
+          </span>
+          <button className="send" disabled={sending || (!text.trim() && !files.length)} onClick={() => void send()} aria-label="发送" title="发送（Enter）">
+            {sending ? <ISpinner size={16} /> : <ISend />}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

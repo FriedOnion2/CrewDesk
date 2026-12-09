@@ -1,0 +1,301 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { z } from "zod";
+
+/** 群里的一条记录：成员通过群聊 MCP 发出的东西（内存后端用）。 */
+export interface GroupPost {
+  seq: number;
+  ts: number;
+  memberId: string;
+  memberName: string;
+  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "conclusion";
+  body: Record<string, unknown>;
+}
+
+export interface Identity {
+  memberId: string;
+  memberName: string;
+}
+
+export interface ArtifactArgs {
+  type: "file" | "diff" | "image";
+  path: string;
+  title: string;
+  note?: string;
+}
+
+export interface CreateTaskArgs {
+  title: string;
+  owner: string;
+  acceptance?: string;
+  scopeGlobs?: string[];
+}
+
+/**
+ * 群聊 MCP 工具背后的实现。Hub 用数据库实现它；M0 和单测用内存实现。
+ * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
+ */
+export interface GroupBackend {
+  postMessage(who: Identity, text: string, mentions: string[]): Promise<string>;
+  shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
+  updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
+  /** 阻塞直到用户批复 */
+  requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
+  readHistory(who: Identity, since: number | undefined, limit: number): Promise<unknown[]>;
+  createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
+  /** 主持人给讨论写结论 */
+  concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
+}
+
+/** 内存后端：M0 和单测用，行为和最初的版本一致 */
+export class MemoryGroupBackend implements GroupBackend {
+  readonly posts: GroupPost[] = [];
+  private listeners = new Set<(p: GroupPost) => void>();
+  readonly approvalResolvers = new Map<number, (d: "allow" | "deny") => void>();
+
+  onPost(l: (p: GroupPost) => void): () => void {
+    this.listeners.add(l);
+    return () => this.listeners.delete(l);
+  }
+
+  private record(who: Identity, kind: GroupPost["kind"], body: Record<string, unknown>): GroupPost {
+    const post: GroupPost = { seq: this.posts.length + 1, ts: Date.now(), ...who, kind, body };
+    this.posts.push(post);
+    for (const l of this.listeners) l(post);
+    return post;
+  }
+
+  async postMessage(who: Identity, text: string, mentions: string[]): Promise<string> {
+    return `已发到群里（#${this.record(who, "message", { text, mentions }).seq}）`;
+  }
+  async shareArtifact(who: Identity, args: ArtifactArgs): Promise<string> {
+    return `产物卡片已发到群里（#${this.record(who, "artifact", { ...args }).seq}）`;
+  }
+  async updateTask(who: Identity, args: { taskId: string; status: string; note?: string }): Promise<string> {
+    return `任务状态已更新（#${this.record(who, "task_update", { ...args }).seq}）`;
+  }
+  requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny"> {
+    const p = this.record(who, "approval_request", { ...args });
+    return new Promise((resolve) => this.approvalResolvers.set(p.seq, resolve));
+  }
+  async readHistory(_who: Identity, since: number | undefined, limit: number): Promise<unknown[]> {
+    const items = since !== undefined ? this.posts.filter((p) => p.seq > since).slice(0, limit) : this.posts.slice(-limit);
+    return items.map((p) => ({ seq: p.seq, from: p.memberName, kind: p.kind, ...p.body }));
+  }
+  async createTask(who: Identity, args: CreateTaskArgs): Promise<string> {
+    return `任务已创建（#${this.record(who, "task_create", { ...args }).seq}）`;
+  }
+  async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
+    return `结论已记下（#${this.record(who, "conclusion", { conclusion }).seq}）`;
+  }
+}
+
+/**
+ * 本机群聊 MCP 服务（Streamable HTTP，无状态）。
+ * 每个成员拿一个 Bearer 令牌，服务端据此知道是谁在发言；工具的实际效果交给 GroupBackend。
+ */
+export class GroupMcpServer {
+  private http: Server | undefined;
+  private tokens = new Map<string, Identity>();
+  readonly backend: GroupBackend;
+  port = 0;
+
+  constructor(backend?: GroupBackend) {
+    this.backend = backend ?? new MemoryGroupBackend();
+  }
+
+  private get memory(): MemoryGroupBackend {
+    if (!(this.backend instanceof MemoryGroupBackend)) throw new Error("只有内存后端支持这个方法");
+    return this.backend;
+  }
+
+  /** 给成员签发令牌 */
+  issueToken(memberId: string, memberName: string): string {
+    const token = randomBytes(24).toString("hex");
+    this.tokens.set(token, { memberId, memberName });
+    return token;
+  }
+
+  revokeToken(token: string): void {
+    this.tokens.delete(token);
+  }
+
+  /** 成员改名后更新令牌上的名字 */
+  renameMember(memberId: string, memberName: string): void {
+    for (const id of this.tokens.values()) if (id.memberId === memberId) id.memberName = memberName;
+  }
+
+  get url(): string {
+    return `http://127.0.0.1:${this.port}/mcp`;
+  }
+
+  /** 内存后端：群记录 */
+  history(): readonly GroupPost[] {
+    return this.memory.posts;
+  }
+
+  /** 内存后端：订阅发言 */
+  onPost(l: (p: GroupPost) => void): () => void {
+    return this.memory.onPost(l);
+  }
+
+  /** 内存后端：用户在群里批复某条审批请求 */
+  resolveApproval(seq: number, decision: "allow" | "deny"): boolean {
+    const r = this.memory.approvalResolvers.get(seq);
+    if (!r) return false;
+    this.memory.approvalResolvers.delete(seq);
+    r(decision);
+    return true;
+  }
+
+  async listen(port = 0): Promise<void> {
+    this.http = createServer((req, res) => {
+      this.handle(req, res).catch((e: unknown) => {
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: String(e) }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      this.http!.once("error", reject);
+      this.http!.listen(port, "127.0.0.1", () => resolve());
+    });
+    const addr = this.http.address();
+    if (addr && typeof addr === "object") this.port = addr.port;
+  }
+
+  async close(): Promise<void> {
+    if (this.backend instanceof MemoryGroupBackend) {
+      for (const r of this.backend.approvalResolvers.values()) r("deny");
+      this.backend.approvalResolvers.clear();
+    }
+    await new Promise<void>((resolve) => (this.http ? this.http.close(() => resolve()) : resolve()));
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = (req.url ?? "").split("?")[0];
+    if (path !== "/mcp") {
+      res.writeHead(404).end();
+      return;
+    }
+    const auth = req.headers.authorization ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    const who = this.tokens.get(token);
+    if (!who) {
+      res.writeHead(401, { "content-type": "application/json" }).end(JSON.stringify({ error: "unknown member token" }));
+      return;
+    }
+    if (req.method !== "POST") {
+      // 无状态模式不提供 SSE 订阅流
+      res.writeHead(405, { allow: "POST" }).end();
+      return;
+    }
+    const body = await readJson(req);
+    const server = this.buildServer(who);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on("close", () => {
+      void transport.close();
+      void server.close();
+    });
+    await server.connect(transport);
+    await transport.handleRequest(req, res, body);
+  }
+
+  private buildServer(who: Identity): McpServer {
+    const server = new McpServer({ name: "group-chat", version: "0.1.0" });
+    const ok = (text: string) => ({ content: [{ type: "text" as const, text }] });
+    const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: e instanceof Error ? e.message : String(e) }], isError: true });
+    const b = this.backend;
+    for (const t of GROUP_TOOLS) {
+      server.registerTool(t.name, { description: t.description, inputSchema: t.shape }, async (args: Record<string, unknown>) =>
+        t.run(b, who, args).then(ok, fail),
+      );
+    }
+    return server;
+  }
+
+  /** API 成员不走 MCP：按令牌认出是谁，直接调后端 */
+  identify(token: string): Identity | undefined {
+    const id = this.tokens.get(token);
+    return id ? { ...id } : undefined;
+  }
+}
+
+/** 群聊工具的定义：MCP 服务和 API 成员的工具循环共用同一份 */
+export interface GroupToolDef {
+  name: string;
+  description: string;
+  shape: z.ZodRawShape;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  run(b: GroupBackend, who: Identity, args: any): Promise<string>;
+}
+
+export const GROUP_TOOLS: GroupToolDef[] = [
+  {
+    name: "post_message",
+    description: "在 AI 工作群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。",
+    shape: { text: z.string().min(1), mentions: z.array(z.string()).optional() },
+    run: (b, who, { text, mentions }: { text: string; mentions?: string[] }) => b.postMessage(who, text, mentions ?? []),
+  },
+  {
+    name: "share_artifact",
+    description:
+      "把一个产物以卡片形式发到群里：文件、diff 或图片。path 是相对你工作目录的路径。type 为 diff 时会把你工作区的改动提交到你的分支并生成 diff 卡，等用户合并。",
+    shape: {
+      type: z.enum(["file", "diff", "image"]),
+      path: z.string().min(1),
+      title: z.string().min(1),
+      note: z.string().optional(),
+    },
+    run: (b, who, args: ArtifactArgs) => b.shareArtifact(who, args),
+  },
+  {
+    name: "update_task",
+    description: "更新你负责的任务卡状态。taskId 用任务的 id 或编号（如 T-3）。",
+    shape: {
+      taskId: z.string().min(1),
+      status: z.enum(["doing", "blocked", "review", "done"]),
+      note: z.string().optional(),
+    },
+    run: (b, who, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }) => b.updateTask(who, args),
+  },
+  {
+    name: "request_approval",
+    description: "请用户批准一个操作（执行命令、联网、写工作区以外的文件）。会阻塞直到用户在群里点批准或拒绝。",
+    shape: { action: z.string().min(1), reason: z.string().min(1) },
+    run: (b, who, args: { action: string; reason: string }) =>
+      b.requestApproval(who, args).then((d) => (d === "allow" ? "用户已批准" : "用户已拒绝，请换一种做法")),
+  },
+  {
+    name: "read_history",
+    description: "按序号读取群里的记录（你所在话题）。since 为上次读到的序号，默认读最近 20 条。",
+    shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional() },
+    run: (b, who, { since, limit }: { since?: number; limit?: number }) => b.readHistory(who, since, limit ?? 20).then((items) => JSON.stringify(items)),
+  },
+  {
+    name: "create_task",
+    description: "主持人专用：建一张任务卡并派给某个成员（owner 填成员名字）。按群的派活方式，可能直接派出，也可能先等用户确认。",
+    shape: {
+      title: z.string().min(1),
+      owner: z.string().min(1),
+      acceptance: z.string().optional(),
+      scopeGlobs: z.array(z.string()).optional(),
+    },
+    run: (b, who, args: CreateTaskArgs) => b.createTask(who, args),
+  },
+  {
+    name: "conclude_discussion",
+    description:
+      "主持人专用：讨论结束后给讨论写结论（Markdown）：共识、分歧、各方理由、建议写进 SPEC 的决议。只在 Hub 请你写结论时调用；结论由用户决定是否采纳。",
+    shape: { conclusion: z.string().min(1) },
+    run: (b, who, { conclusion }: { conclusion: string }) => b.concludeDiscussion(who, conclusion),
+  },
+];
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : undefined;
+}
