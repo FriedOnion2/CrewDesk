@@ -44,7 +44,7 @@ import type {
   Topic,
 } from "../../shared/types.js";
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../shared/types.js";
-import { BUILTIN_ROLES, composeRoleCard } from "../../shared/roles.js";
+import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf } from "../../shared/roles.js";
 import { EARLIER_PAGE, SNAPSHOT_LIMIT } from "./store";
 
 const clone = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
@@ -237,7 +237,7 @@ class MockHub implements HubApi {
       providerId: "codex",
       model: "gpt-6.2-sol",
       effort: "high",
-      roleId: "custom-hard",
+      roleIds: ["custom-hard"],
       roleExtra: "",
       permissionTier: "exec",
       inheritPersonalSetup: false,
@@ -248,7 +248,7 @@ class MockHub implements HubApi {
       providerId: "agy",
       model: "gemini-4-carbon",
       effort: "low",
-      roleId: "researcher",
+      roleIds: ["researcher"],
       roleExtra: "只查官方文档和 GitHub",
       permissionTier: "readonly",
       inheritPersonalSetup: true,
@@ -378,7 +378,7 @@ class MockHub implements HubApi {
       name,
       model: d.model,
       effort: d.effort,
-      roleId: d.roleId,
+      roleIds: [...new Set(d.roleIds)],
       roleExtra: d.roleExtra,
       permissionTier: d.permissionTier,
       inheritPersonalSetup: d.inheritPersonalSetup ?? true,
@@ -423,9 +423,9 @@ class MockHub implements HubApi {
     const main: Topic = { id: "t-main", groupId: g.id, name: "主线", memberIds: null, createdAt: t0 };
     this.topics.push(main);
 
-    const opus = this.makeMember(g.id, { providerId: "claude", name: "Opus", model: "claude-opus-5-5", effort: "high", roleId: "host", roleExtra: "兼做评审", permissionTier: "readonly" }, t0);
-    const astra = this.makeMember(g.id, { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "medium", roleId: "implementer", roleExtra: "", permissionTier: "exec", scopeGlobs: ["src/pages/**", "src/auth/**"] }, t0 + 1);
-    const neon = this.makeMember(g.id, { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "medium", roleId: "architect", roleExtra: "兼做 UI 验收", permissionTier: "readonly" }, t0 + 2);
+    const opus = this.makeMember(g.id, { providerId: "claude", name: "Opus", model: "claude-opus-5-5", effort: "high", roleIds: ["host", "reviewer"], roleExtra: "", permissionTier: "readonly" }, t0);
+    const astra = this.makeMember(g.id, { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "medium", roleIds: ["implementer"], roleExtra: "", permissionTier: "exec", scopeGlobs: ["src/pages/**", "src/auth/**"] }, t0 + 1);
+    const neon = this.makeMember(g.id, { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "medium", roleIds: ["architect", "ui-qa"], roleExtra: "", permissionTier: "readonly" }, t0 + 2);
     g.hostMemberId = opus.id;
     const ui: Topic = { id: "t-ui", groupId: g.id, name: "UI", memberIds: [neon.id, astra.id], createdAt: t0 + 5 };
     this.topics.push(ui);
@@ -600,8 +600,8 @@ class MockHub implements HubApi {
     };
     this.groups.push(g2);
     this.topics.push({ id: "t-paper", groupId: g2.id, name: "主线", memberIds: null, createdAt: g2.createdAt });
-    const neon2 = this.makeMember(g2.id, { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "low", roleId: "writer", roleExtra: "", permissionTier: "workspace" }, g2.createdAt);
-    this.makeMember(g2.id, { providerId: "agy", name: "Carbon", model: "gemini-4-carbon", effort: "low", roleId: "ui-qa", roleExtra: "", permissionTier: "readonly" }, g2.createdAt + 1);
+    const neon2 = this.makeMember(g2.id, { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "low", roleIds: ["writer"], roleExtra: "", permissionTier: "workspace" }, g2.createdAt);
+    this.makeMember(g2.id, { providerId: "agy", name: "Carbon", model: "gemini-4-carbon", effort: "low", roleIds: ["ui-qa"], roleExtra: "", permissionTier: "readonly" }, g2.createdAt + 1);
     this.addEvent(g2.id, "t-paper", null, "message", { text: "@Neon 把图 3 换成统一配色。", mentions: ["Neon"] }, { createdAt: g2.createdAt + 60_000, silent: true });
     this.addEvent(g2.id, "t-paper", neon2.id, "message", { text: "图 3 的三张子图都换成了 viridis 配色，字号统一成 9pt，旧的 png 删掉了。", mentions: [] }, { createdAt: g2.createdAt + 90_000, silent: true });
     this.addEvent(
@@ -820,9 +820,9 @@ class MockHub implements HubApi {
     }
     const { permissionTier, ...rest } = patch;
     let target = permissionTier ?? m.permissionTier;
-    if (permissionTier === undefined && patch.roleId !== undefined && patch.roleId !== m.roleId) {
-      const role = this.roles.find((r) => r.id === patch.roleId);
-      if (role) target = role.suggestedTier;
+    if (permissionTier === undefined && patch.roleIds !== undefined && !sameRoleIds(patch.roleIds, m.roleIds)) {
+      const t = suggestedTierOf(this.roles.filter((r) => patch.roleIds!.includes(r.id)));
+      if (t) target = t;
     }
     const escalate = PERMISSION_ORDER.indexOf(target) > PERMISSION_ORDER.indexOf(m.permissionTier);
     // 需要提权但没确认：什么都不改
@@ -855,8 +855,9 @@ class MockHub implements HubApi {
     const ev = await this.sendMessage(m.groupId, topicId, `@${m.name} ${text.trim()}`);
     return ev;
   }
-  async previewRoleCard(roleId: string | null, roleExtra: string, memberName: string) {
-    return composeRoleCard(this.roles.find((r) => r.id === roleId), roleExtra, memberName || "成员");
+  async previewRoleCard(roleIds: string[], roleExtra: string, memberName: string) {
+    const roles = roleIds.map((id) => this.roles.find((r) => r.id === id)).filter((r): r is Role => !!r);
+    return composeRoleCard(roles, roleExtra, memberName || "成员");
   }
   async emergencyStop(groupId: string) {
     const g = this.getGroup(groupId);

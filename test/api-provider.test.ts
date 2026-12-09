@@ -49,7 +49,7 @@ async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
   });
   const view = await hub.saveApiProvider({ vendor: "假厂商", baseUrl: kind === "openai" ? `${llm.base}/v1` : llm.base, apiKey: KEY, kind, models: [{ id: "m-1" }] });
   const root = join(tmp("awg-api-proj-"), "proj");
-  const draft: MemberDraft = { providerId: view.id, name: "Api", model: "m-1", effort: "medium", roleId: "advisor", roleExtra: "", permissionTier: tier };
+  const draft: MemberDraft = { providerId: view.id, name: "Api", model: "m-1", effort: "medium", roleIds: ["advisor"], roleExtra: "", permissionTier: tier };
   const group = await hub.createGroup({ name: "API 群", rootDir: root, goal: "测 API 接入", dispatchMode: "auto", members: [draft], useGit: false });
   const snap = await hub.getSnapshot(group.id);
   const topicId = snap.topics[0]!.id;
@@ -335,8 +335,8 @@ test("只有 API 模型、没有任何 CLI：API 成员当主持人，派活给�
     // 应用里能选的接入方式只有这一家
     assert.deepEqual((await hub.listProviders()).map((p) => p.id), [view.id]);
     const base = { providerId: view.id, model: "m-1", effort: "medium" as const, roleExtra: "" };
-    const host: MemberDraft = { ...base, name: "Host", roleId: "host", permissionTier: "readonly" };
-    const worker: MemberDraft = { ...base, name: "Worker", roleId: "implementer", permissionTier: "workspace" };
+    const host: MemberDraft = { ...base, name: "Host", roleIds: ["host"], permissionTier: "readonly" };
+    const worker: MemberDraft = { ...base, name: "Worker", roleIds: ["implementer"], permissionTier: "workspace" };
     const root = join(tmp("awg-api-proj-"), "proj");
     const group = await hub.createGroup({ name: "纯 API 群", rootDir: root, goal: "写 hello", dispatchMode: "auto", members: [host, worker], hostIndex: 0, useGit: false });
     const snap = await hub.getSnapshot(group.id);

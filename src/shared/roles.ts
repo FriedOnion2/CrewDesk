@@ -1,4 +1,4 @@
-import type { PermissionTier, Role } from "./types.js";
+import { PERMISSION_ORDER, type PermissionTier, type Role } from "./types.js";
 
 /** 十个内置角色预设（设计稿 v0.5 定稿） */
 export const BUILTIN_ROLES: Role[] = [
@@ -74,13 +74,41 @@ export const BUILTIN_ROLES: Role[] = [
   },
 ].map((r) => ({ ...r, suggestedTier: r.suggestedTier as PermissionTier, builtin: true }));
 
-/** 拼角色卡：角色定位 + 发言规则 + 你的补充。roleId 为 null 时完全手写，roleExtra 就是定位。 */
-export function composeRoleCard(role: Role | undefined, roleExtra: string, memberName: string): string {
+/** 拼角色卡：角色定位 + 发言规则 + 你的补充。一个角色都没选时完全手写，roleExtra 就是定位；选了几个就同时担任几个。 */
+export function composeRoleCard(roles: Role[], roleExtra: string, memberName: string): string {
   const extra = roleExtra.trim();
-  if (!role) return extra ? `你的角色（${memberName}）：${extra}` : `你是 ${memberName}。`;
+  if (roles.length === 0) return extra ? `你的角色（${memberName}）：${extra}` : `你是 ${memberName}。`;
+  const tail = extra ? [`补充要求：${extra}`] : [];
+  if (roles.length === 1) {
+    const role = roles[0]!;
+    return [`你的角色：${role.name}。${role.prompt}`, `什么时候说话：${role.speakRule}。`, ...tail].join("\n");
+  }
   return [
-    `你的角色：${role.name}。${role.prompt}`,
-    `什么时候说话：${role.speakRule}。`,
-    ...(extra ? [`补充要求：${extra}`] : []),
+    `你同时担任 ${roles.length} 个角色：${roles.map((r) => r.name).join("、")}。`,
+    // 内置角色的说明本来就以「你是评审员：」开头，不再重复角色名
+    ...roles.map((r) => (r.prompt.slice(0, r.name.length + 4).includes(r.name) ? `- ${r.prompt}` : `- ${r.name}：${r.prompt}`)),
+    `什么时候说话：${roles.map((r) => r.speakRule).join("；")}。`,
+    ...tail,
   ].join("\n");
+}
+
+/** 几个角色里建议权限最高的那个；一个都没选时没有建议 */
+export function suggestedTierOf(roles: Role[]): PermissionTier | undefined {
+  let best: PermissionTier | undefined;
+  for (const r of roles) if (!best || PERMISSION_ORDER.indexOf(r.suggestedTier) > PERMISSION_ORDER.indexOf(best)) best = r.suggestedTier;
+  return best;
+}
+
+export function sameRoleIds(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+/** 旧数据只有单个 roleId（和 previousRoleId）：读出来时换成 roleIds / previousRoleIds */
+export function withRoleIds<T extends object>(o: T): T {
+  const old = o as T & { roleIds?: string[]; roleId?: string | null; previousRoleId?: string | null; previousRoleIds?: string[] };
+  if (old.roleId === undefined && old.previousRoleId === undefined && Array.isArray(old.roleIds)) return o;
+  const { roleId, previousRoleId, ...rest } = old;
+  const out = { ...rest, roleIds: Array.isArray(old.roleIds) ? old.roleIds : roleId ? [roleId] : [] } as typeof old;
+  if (previousRoleId !== undefined && out.previousRoleIds === undefined) out.previousRoleIds = previousRoleId ? [previousRoleId] : [];
+  return out as T;
 }

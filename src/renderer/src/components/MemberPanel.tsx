@@ -27,7 +27,7 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
         providerId: m.providerId,
         model: m.model,
         effort: m.effort,
-        roleId: m.roleId,
+        roleIds: m.roleIds,
         roleExtra: m.roleExtra,
         permissionTier: m.permissionTier,
         inheritPersonalSetup: m.inheritPersonalSetup,
@@ -93,8 +93,8 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
       <dl className="mem-kv" title={where || undefined}>
         <dt>角色</dt>
         <dd title={m.roleExtra || undefined}>
-          {roleName(roles, m.roleId, m.roleExtra)}
-          {m.roleId !== null && m.roleExtra.trim() && <span className="muted"> + 补充</span>}
+          {roleName(roles, m.roleIds, m.roleExtra)}
+          {m.roleIds.length > 0 && m.roleExtra.trim() && <span className="muted"> + 补充</span>}
         </dd>
         <dt>权限</dt>
         <dd className={cx("tier", `tier-${m.permissionTier}`)}>

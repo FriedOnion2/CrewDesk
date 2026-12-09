@@ -12,7 +12,7 @@ function memberToDraft(m: Member): MemberDraft {
     name: m.name,
     model: m.model,
     effort: m.effort,
-    roleId: m.roleId,
+    roleIds: [...m.roleIds],
     roleExtra: m.roleExtra,
     permissionTier: m.permissionTier,
     inheritPersonalSetup: m.inheritPersonalSetup,
@@ -27,7 +27,7 @@ function diffPatch(m: Member, d: MemberDraft): Patch {
   if (d.name.trim() !== m.name) p.name = d.name.trim();
   if (d.model !== m.model) p.model = d.model;
   if (d.effort !== m.effort) p.effort = d.effort;
-  if (d.roleId !== m.roleId) p.roleId = d.roleId;
+  if (d.roleIds.length !== m.roleIds.length || d.roleIds.some((id) => !m.roleIds.includes(id))) p.roleIds = d.roleIds;
   if (d.roleExtra !== m.roleExtra) p.roleExtra = d.roleExtra;
   if (d.permissionTier !== m.permissionTier) p.permissionTier = d.permissionTier;
   if ((d.inheritPersonalSetup ?? true) !== m.inheritPersonalSetup) p.inheritPersonalSetup = d.inheritPersonalSetup ?? true;

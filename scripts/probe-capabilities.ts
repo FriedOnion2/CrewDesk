@@ -39,8 +39,8 @@ const g = await hub.createGroup({
   dispatchMode: "manual",
   commitExisting: true,
   members: [
-    { providerId: "claude", name: "Sonnet", model: "claude-sonnet-5-5", effort: "low", roleId: "advisor", roleExtra: "回答尽量一句话。", permissionTier: "readonly" },
-    { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "low", roleId: "advisor", roleExtra: "回答尽量一句话。", permissionTier: "readonly" },
+    { providerId: "claude", name: "Sonnet", model: "claude-sonnet-5-5", effort: "low", roleIds: ["advisor"], roleExtra: "回答尽量一句话。", permissionTier: "readonly" },
+    { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "low", roleIds: ["advisor"], roleExtra: "回答尽量一句话。", permissionTier: "readonly" },
   ],
 });
 const snap = await hub.getSnapshot(g.id);

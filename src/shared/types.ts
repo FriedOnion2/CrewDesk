@@ -115,7 +115,8 @@ export interface Member {
   name: string;
   model: string;
   effort: Effort;
-  roleId: string | null;
+  /** 可以同时担任几个角色；空表示完全手写 */
+  roleIds: string[];
   /** 在角色上补充的话，或完全手写时的定位 */
   roleExtra: string;
   permissionTier: PermissionTier;
@@ -124,8 +125,8 @@ export interface Member {
   scopeGlobs: string[];
   /** 已离群的成员保留记录，不再唤醒 */
   removed: boolean;
-  /** 被切成主持人之前的角色：别人当上主持人时它自动变回去 */
-  previousRoleId?: string | null;
+  /** 被切成主持人之前的角色：别人当上主持人、去掉主持人后什么都不剩时，变回这些 */
+  previousRoleIds?: string[];
   createdAt: number;
 }
 
@@ -283,7 +284,7 @@ export interface Card {
   providerId: string;
   model: string;
   effort: Effort;
-  roleId: string | null;
+  roleIds: string[];
   roleExtra: string;
   permissionTier: PermissionTier;
   inheritPersonalSetup: boolean;
@@ -308,7 +309,7 @@ export interface MemberDraft {
   name: string;
   model: string;
   effort: Effort;
-  roleId: string | null;
+  roleIds: string[];
   roleExtra: string;
   permissionTier: PermissionTier;
   inheritPersonalSetup?: boolean;
@@ -408,7 +409,7 @@ export interface HubApi {
    */
   updateMember(
     memberId: string,
-    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleId" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
     opts?: { confirmEscalation?: boolean; applyNow?: boolean },
   ): Promise<{ member: Member; needsConfirm: boolean }>;
   removeMember(memberId: string): Promise<void>;
@@ -419,7 +420,7 @@ export interface HubApi {
    */
   steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
   /** 预览拼好的角色卡 */
-  previewRoleCard(roleId: string | null, roleExtra: string, memberName: string): Promise<string>;
+  previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string>;
 
   // 护栏与审批
   emergencyStop(groupId: string): Promise<void>;

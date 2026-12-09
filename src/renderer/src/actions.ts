@@ -3,7 +3,7 @@ import type { GroupEvent, HubApi, HubMethod, HubUpdate, Member } from "../../sha
 import { PERMISSION_LABEL } from "../../shared/types.js";
 import { bridge } from "./bridge";
 import { dispatch, EARLIER_PAGE, getState, updateGroupId } from "./store";
-import { errMsg } from "./util";
+import { errMsg, suggestedTierFor } from "./util";
 
 let toastSeq = 1;
 export function toast(text: string, level: "error" | "info" = "error"): void {
@@ -145,8 +145,7 @@ export async function updateMemberWithConfirm(
       return r.member;
     }
     const { roles } = getState();
-    const role = patch.roleId ? roles.find((x) => x.id === patch.roleId) : undefined;
-    const target = patch.permissionTier ?? role?.suggestedTier;
+    const target = patch.permissionTier ?? (patch.roleIds ? suggestedTierFor(roles, patch.roleIds) : undefined);
     const cur = PERMISSION_LABEL[member.permissionTier];
     const ok = await confirmDialog({
       title: "需要提高权限",

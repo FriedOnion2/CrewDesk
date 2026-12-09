@@ -11,7 +11,7 @@ function m(id: string, name: string, providerId: string, over: Partial<Member> =
     name,
     model: "x",
     effort: "low",
-    roleId: null,
+    roleIds: [],
     roleExtra: "",
     permissionTier: "readonly",
     inheritPersonalSetup: false,

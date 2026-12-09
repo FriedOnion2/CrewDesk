@@ -4,23 +4,54 @@ import type { Card, Effort, MemberDraft, ModelInfo, PermissionTier, ProviderView
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../../shared/types.js";
 import { hub } from "../actions";
 import { dispatch, useApp } from "../store";
-import { ALL_EFFORTS, providerFamily, providerOptionLabel, splitGlobs, providerUsable } from "../util";
+import { ALL_EFFORTS, cx, providerOptionLabel, splitGlobs, providerUsable, suggestedTierFor } from "../util";
 import { Badge } from "./common";
 
-const NAME_POOL: Record<string, string[]> = {
-  claude: ["Opus", "Sonnet", "Haiku", "Clay", "Sienna"],
-  codex: ["Astra", "Sol", "Vega", "Lyra", "Orion"],
-  agy: ["Neon", "Carbon", "Argon", "Xenon", "Helium"],
-  other: ["Alpha", "Beta", "Gamma", "Delta"],
-};
+/** 默认名字里的公司名：三家 CLI 用厂商，导入的 API 用你起的名字 */
+const COMPANY: Record<string, string> = { claude: "Anthropic", codex: "OpenAI", agy: "Google" };
+/** 模型 id 开头的产品线名字（公司名已经说明了，后缀里不再重复） */
+const BRAND = /^(claude|gpt|chatgpt|gemini|deepseek|qwen\d*|glm|kimi|moonshot|doubao|ernie|hunyuan|llama\d*|mistral|grok|baichuan|minimax|abab\d*|yi)$/;
 
-export function suggestName(providerId: string, label: string, taken: string[]): string {
-  for (const n of NAME_POOL[providerFamily(providerId)] ?? []) if (!taken.includes(n)) return n;
-  for (let i = 1; ; i++) {
-    const n = `${label}${i}`;
-    if (!taken.includes(n)) return n;
-  }
+function companyOf(provider: ProviderView | undefined, providerId: string): string {
+  const raw = provider?.api?.vendor || COMPANY[providerId] || provider?.label || providerId;
+  return raw.replace(/[\s@]+/g, "") || "成员";
 }
+
+/** 模型后缀：claude-opus-5-5 → Opus，gpt-6.2-astra → Astra，deepseek-chat → Chat；去掉产品线、纯数字版本号和日期 */
+export function modelSuffix(modelId: string, company = ""): string {
+  const tokens = modelId.split(/[-_/.:\s]+/).filter(Boolean);
+  const kept = tokens.filter((t, i) => {
+    const low = t.toLowerCase();
+    if (/^\d+$/.test(t) || low === "latest") return false;
+    if (i === 0 && (BRAND.test(low) || low === company.toLowerCase())) return false;
+    return true;
+  });
+  if (kept.length === 0) return modelId.replace(/[\s@]+/g, "");
+  return kept
+    .slice(0, 2)
+    .map((t) => t.charAt(0).toUpperCase() + t.slice(1))
+    .join("-");
+}
+
+function baseName(provider: ProviderView | undefined, providerId: string, modelId: string): string {
+  const company = companyOf(provider, providerId);
+  return modelId ? `${company}-${modelSuffix(modelId, company)}` : company;
+}
+
+/** 默认名字：公司名-模型后缀，如 Anthropic-Opus、OpenAI-Astra、DeepSeek-Chat；重名时加 2、3… */
+export function suggestName(provider: ProviderView | undefined, providerId: string, modelId: string, taken: string[]): string {
+  const base = baseName(provider, providerId, modelId);
+  if (!taken.includes(base)) return base;
+  for (let i = 2; ; i++) if (!taken.includes(`${base}${i}`)) return `${base}${i}`;
+}
+
+/** 名字还是自动起的（没手改过）：换模型、换接入方式时跟着变 */
+function isAutoName(name: string, provider: ProviderView | undefined, providerId: string, modelId: string): boolean {
+  const base = baseName(provider, providerId, modelId);
+  const n = name.trim();
+  return n === "" || n === base || (n.startsWith(base) && /^\d+$/.test(n.slice(base.length)));
+}
+
 
 export function effortsOf(model: ModelInfo | undefined): Effort[] {
   return model && model.efforts.length > 0 ? model.efforts : ALL_EFFORTS;
@@ -37,10 +68,10 @@ export function newDraft(provider: ProviderView, roles: Role[], taken: string[])
   const role = roles.find((r) => r.id === "implementer") ?? roles[0];
   return {
     providerId: provider.id,
-    name: suggestName(provider.id, provider.label, taken),
+    name: suggestName(provider, provider.id, model?.id ?? "", taken),
     model: model?.id ?? "",
     effort: pickEffort(model),
-    roleId: role?.id ?? null,
+    roleIds: role ? [role.id] : [],
     roleExtra: "",
     permissionTier: role?.suggestedTier ?? "readonly",
     inheritPersonalSetup: true,
@@ -56,7 +87,7 @@ export function draftFromCard(card: Card, taken: string[]): MemberDraft {
     name,
     model: card.model,
     effort: card.effort,
-    roleId: card.roleId,
+    roleIds: [...card.roleIds],
     roleExtra: card.roleExtra,
     permissionTier: card.permissionTier,
     inheritPersonalSetup: card.inheritPersonalSetup,
@@ -71,7 +102,7 @@ export function draftProblem(d: MemberDraft, taken: string[]): string | null {
   if (/[\s@]/.test(name)) return "名字里不能有空格或 @";
   if (taken.includes(name)) return `名字「${name}」已被占用`;
   if (!d.model) return "请选择模型";
-  if (d.roleId === null && !d.roleExtra.trim()) return "手写角色时请写清楚定位";
+  if (d.roleIds.length === 0 && !d.roleExtra.trim()) return "一个角色都没选时，请手写清楚定位";
   return null;
 }
 
@@ -108,20 +139,26 @@ export function DraftFields({
   const custom = roles.filter((r) => !r.builtin);
   const nameTaken = takenNames.includes(draft.name.trim());
 
+  /** 名字没手改过时，换了接入方式或模型就按新的重新起 */
+  const renamed = (providerId: string, modelId: string): string =>
+    !lockProvider && isAutoName(draft.name, provider, draft.providerId, draft.model)
+      ? suggestName(providers.find((x) => x.id === providerId), providerId, modelId, takenNames)
+      : draft.name;
   const changeProvider = (id: string) => {
     const p = providers.find((x) => x.id === id);
     const m = p?.models[0];
-    onChange({ ...draft, providerId: id, model: m?.id ?? "", effort: pickEffort(m, draft.effort) });
+    onChange({ ...draft, providerId: id, name: renamed(id, m?.id ?? ""), model: m?.id ?? "", effort: pickEffort(m, draft.effort) });
   };
   const changeModel = (id: string) => {
     const m = models.find((x) => x.id === id);
-    set({ model: id, effort: pickEffort(m, draft.effort) });
+    set({ model: id, name: renamed(draft.providerId, id), effort: pickEffort(m, draft.effort) });
   };
-  const changeRole = (v: string) => {
-    if (v === "") return set({ roleId: null });
-    const r = roles.find((x) => x.id === v);
-    set({ roleId: v, permissionTier: r?.suggestedTier ?? draft.permissionTier });
+  const toggleRole = (id: string, on: boolean) => {
+    const roleIds = on ? [...draft.roleIds.filter((x) => x !== id), id] : draft.roleIds.filter((x) => x !== id);
+    // 权限跟着几个角色里建议最高的走；都不选时保持原样
+    set({ roleIds, permissionTier: suggestedTierFor(roles, roleIds) ?? draft.permissionTier });
   };
+  const unknownRoleIds = draft.roleIds.filter((id) => !roles.some((r) => r.id === id));
   const addModel = async () => {
     const id = manualId.trim();
     if (!id || !provider) return;
@@ -139,7 +176,7 @@ export function DraftFields({
   };
   const showPreview = async () => {
     try {
-      setPreview(await hub("previewRoleCard", draft.roleId, draft.roleExtra, draft.name.trim()));
+      setPreview(await hub("previewRoleCard", draft.roleIds, draft.roleExtra, draft.name.trim()));
     } catch {
       /* 已弹 toast */
     }
@@ -230,29 +267,27 @@ export function DraftFields({
           ))}
         </select>
       </label>
-      <label className="field">
-        <span>角色</span>
-        <select value={draft.roleId ?? ""} onChange={(e) => changeRole(e.target.value)}>
-          <optgroup label="内置">
-            {builtin.map((r) => (
-              <option key={r.id} value={r.id}>
+      <div className="field full">
+        <span>角色（可多选；一个都不选就是手写角色）</span>
+        <div className="role-checks" role="group" aria-label="角色">
+          {[...builtin, ...custom].map((r) => {
+            const on = draft.roleIds.includes(r.id);
+            return (
+              <label key={r.id} className={cx("role-check", on && "on")} title={r.prompt}>
+                <input type="checkbox" checked={on} onChange={(e) => toggleRole(r.id, e.target.checked)} />
                 {r.name}
-              </option>
-            ))}
-          </optgroup>
-          {custom.length > 0 && (
-            <optgroup label="自定义">
-              {custom.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </optgroup>
-          )}
-          {draft.roleId !== null && !roles.some((r) => r.id === draft.roleId) && <option value={draft.roleId}>未知角色（{draft.roleId}）</option>}
-          <option value="">手写</option>
-        </select>
-      </label>
+                {!r.builtin && <small>自定义</small>}
+              </label>
+            );
+          })}
+          {unknownRoleIds.map((id) => (
+            <label key={id} className="role-check on unknown" title="这个角色已经从角色库删掉了">
+              <input type="checkbox" checked onChange={() => toggleRole(id, false)} />
+              未知角色（{id}）
+            </label>
+          ))}
+        </div>
+      </div>
       <label className="field">
         <span>权限</span>
         <select value={draft.permissionTier} onChange={(e) => set({ permissionTier: e.target.value as PermissionTier })}>
@@ -264,8 +299,8 @@ export function DraftFields({
         </select>
       </label>
       <label className="field full">
-        <span>{draft.roleId === null ? "角色定位（手写）" : "在角色上补充"}</span>
-        <textarea rows={2} value={draft.roleExtra} placeholder={draft.roleId === null ? "这个成员负责什么、怎么做" : "可选，如：兼做 UI 验收"} onChange={(e) => set({ roleExtra: e.target.value })} />
+        <span>{draft.roleIds.length === 0 ? "角色定位（手写）" : "在角色上补充"}</span>
+        <textarea rows={2} value={draft.roleExtra} placeholder={draft.roleIds.length === 0 ? "这个成员负责什么、怎么做" : "可选，如：只管 src/pages 下的页面"} onChange={(e) => set({ roleExtra: e.target.value })} />
       </label>
       {showScope && (
         <label className="field full">

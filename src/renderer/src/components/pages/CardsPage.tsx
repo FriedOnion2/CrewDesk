@@ -37,11 +37,11 @@ export function CardsPage({ onClose }: { onClose: () => void }) {
                 {c.model} · {c.effort}
               </b>
               <span>角色</span>
-              <b>{roleName(roles, c.roleId, c.roleExtra)}</b>
+              <b>{roleName(roles, c.roleIds, c.roleExtra)}</b>
               <span>权限</span>
               <b>{PERMISSION_LABEL[c.permissionTier]}</b>
             </div>
-            {c.roleId !== null && c.roleExtra && <div className="s small">补充：{c.roleExtra}</div>}
+            {c.roleIds.length > 0 && c.roleExtra && <div className="s small">补充：{c.roleExtra}</div>}
             {c.inheritPersonalSetup === false && <Badge tone="mute">精简模式</Badge>}
           </div>
         ))}

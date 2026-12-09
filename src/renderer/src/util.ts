@@ -1,4 +1,5 @@
-import type { Effort, GroupEvent, Member, MemberRuntime, ProviderView, Role, TaskStatus } from "../../shared/types.js";
+import type { Effort, GroupEvent, Member, MemberRuntime, PermissionTier, ProviderView, Role, TaskStatus } from "../../shared/types.js";
+import { PERMISSION_ORDER } from "../../shared/types.js";
 import { API_KIND_LABEL, isApiProviderId } from "../../shared/api-providers.js";
 
 export const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
@@ -164,12 +165,23 @@ export function errMsg(e: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "");
 }
 
-export function roleName(roles: Role[], roleId: string | null, roleExtra = ""): string {
-  if (roleId === null) {
+/** 几个角色用「、」连起来；一个都没选时显示手写的定位 */
+export function roleName(roles: Role[], roleIds: string[], roleExtra = ""): string {
+  if (roleIds.length === 0) {
     const t = roleExtra.trim();
     return t ? `手写：${t.length > 14 ? `${t.slice(0, 14)}…` : t}` : "手写";
   }
-  return roles.find((r) => r.id === roleId)?.name ?? `未知角色（${roleId}）`;
+  return roleIds.map((id) => roles.find((r) => r.id === id)?.name ?? `未知角色（${id}）`).join("、");
+}
+
+/** 几个角色里建议权限最高的那个 */
+export function suggestedTierFor(roles: Role[], roleIds: string[]): PermissionTier | undefined {
+  let best: PermissionTier | undefined;
+  for (const id of roleIds) {
+    const t = roles.find((r) => r.id === id)?.suggestedTier;
+    if (t && (!best || PERMISSION_ORDER.indexOf(t) > PERMISSION_ORDER.indexOf(best))) best = t;
+  }
+  return best;
 }
 
 export function providerLabel(providers: ProviderView[], providerId: string): string {

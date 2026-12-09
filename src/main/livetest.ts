@@ -111,9 +111,9 @@ export async function runLiveTest(win: BrowserWindow, outDir: string, projectDir
       hostIndex: 0,
       commitExisting: true,
       members: [
-        { providerId: "claude", name: "Sonnet", model: models.claude, effort: "low", roleId: "host", roleExtra: "发言简短。", permissionTier: "readonly" },
-        { providerId: "codex", name: "Astra", model: models.codex, effort: "low", roleId: "implementer", roleExtra: "发言简短。", permissionTier: "workspace", scopeGlobs: ["src/**", "test/**"] },
-        { providerId: "agy", name: "Neon", model: models.agy, effort: "low", roleId: "reviewer", roleExtra: "发言简短。", permissionTier: "readonly" },
+        { providerId: "claude", name: "Sonnet", model: models.claude, effort: "low", roleIds: ["host"], roleExtra: "发言简短。", permissionTier: "readonly" },
+        { providerId: "codex", name: "Astra", model: models.codex, effort: "low", roleIds: ["implementer"], roleExtra: "发言简短。", permissionTier: "workspace", scopeGlobs: ["src/**", "test/**"] },
+        { providerId: "agy", name: "Neon", model: models.agy, effort: "low", roleIds: ["reviewer"], roleExtra: "发言简短。", permissionTier: "readonly" },
       ],
     });
     note("createGroup", { id: group.id });

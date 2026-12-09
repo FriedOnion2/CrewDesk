@@ -50,9 +50,9 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
         goal: "自检：确认界面和 Hub 连通",
         dispatchMode: "confirm",
         members: [
-          { providerId: "claude", name: "Opus", model: "claude-opus-5-5", effort: "high", roleId: "architect", roleExtra: "", permissionTier: "readonly" },
-          { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "medium", roleId: "implementer", roleExtra: "", permissionTier: "exec", scopeGlobs: ["src/**"] },
-          { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "low", roleId: "reviewer", roleExtra: "", permissionTier: "readonly" },
+          { providerId: "claude", name: "Opus", model: "claude-opus-5-5", effort: "high", roleIds: ["architect"], roleExtra: "", permissionTier: "readonly" },
+          { providerId: "codex", name: "Astra", model: "gpt-6.2-astra", effort: "medium", roleIds: ["implementer"], roleExtra: "", permissionTier: "exec", scopeGlobs: ["src/**"] },
+          { providerId: "agy", name: "Neon", model: "gemini-4-neon", effort: "low", roleIds: ["reviewer"], roleExtra: "", permissionTier: "readonly" },
         ],
       })})`,
     );

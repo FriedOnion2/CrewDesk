@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Usage } from "../core/types.js";
 import type { Card, Discussion, EventKind, EventPayload, Group, GroupEvent, Member, Role, Task, Topic } from "../shared/types.js";
+import { withRoleIds } from "../shared/roles.js";
 
 /** 成员的会话状态：CLI 会话 ID、已读到的事件、累计用量 */
 export interface MemberState {
@@ -129,10 +130,11 @@ export class Store {
     return m;
   }
   getMember(id: string): Member | undefined {
-    return this.one<Member>("members", id);
+    const m = this.one<Member>("members", id);
+    return m && withRoleIds(m);
   }
   listMembers(groupId: string): Member[] {
-    return this.all<Member>("members", "WHERE group_id = ?", groupId);
+    return this.all<Member>("members", "WHERE group_id = ?", groupId).map(withRoleIds);
   }
 
   saveTask(t: Task): Task {
@@ -175,7 +177,7 @@ export class Store {
     return c;
   }
   listCards(): Card[] {
-    return this.all<Card>("cards");
+    return this.all<Card>("cards").map(withRoleIds);
   }
   deleteCard(id: string): void {
     this.remove("cards", id);

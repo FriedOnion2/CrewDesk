@@ -209,7 +209,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
               disabled={stepError !== null}
               onClick={() => {
                 if (step === 2 && hostIdx === null) {
-                  const h = drafts.findIndex((d) => d.roleId === "host");
+                  const h = drafts.findIndex((d) => d.roleIds.includes("host"));
                   if (h >= 0) setHostIdx(h);
                 }
                 setStep((s) => s + 1);
@@ -303,7 +303,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
                     <Avatar text={initials(d.name || "?")} color={providerColor(d.providerId, sameBefore)} size={28} providerId={d.providerId} />
                     <b>{d.name || "（未命名）"}</b>
                     <small>
-                      {providerLabel(providers, d.providerId)} · {d.model} · {d.effort} · {roleName(roles, d.roleId, d.roleExtra)} · {PERMISSION_LABEL[d.permissionTier]}
+                      {providerLabel(providers, d.providerId)} · {d.model} · {d.effort} · {roleName(roles, d.roleIds, d.roleExtra)} · {PERMISSION_LABEL[d.permissionTier]}
                     </small>
                     {problems[i] && <span className="badge bad">{problems[i]}</span>}
                     <span className="grow" />
@@ -359,7 +359,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
               <option value="">不设主持人</option>
               {drafts.map((d, i) => (
                 <option key={i} value={i}>
-                  {d.name}（{roleName(roles, d.roleId, d.roleExtra)}）
+                  {d.name}（{roleName(roles, d.roleIds, d.roleExtra)}）
                 </option>
               ))}
             </select>

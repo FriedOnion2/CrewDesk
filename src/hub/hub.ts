@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { groupRules } from "../core/base-session.js";
 import type { ProviderAdapter } from "../core/types.js";
-import { BUILTIN_ROLES, composeRoleCard } from "../shared/roles.js";
+import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf, withRoleIds } from "../shared/roles.js";
 import {
   PERMISSION_LABEL,
   PERMISSION_ORDER,
@@ -224,13 +224,19 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.getTopic(topicId);
   }
 
-  private roleById(id: string | null): Role | undefined {
-    if (!id) return undefined;
-    return BUILTIN_ROLES.find((r) => r.id === id) ?? this.store.listCustomRoles().find((r) => r.id === id);
+  /** 按选的顺序；已经删掉的自定义角色跳过 */
+  private rolesByIds(ids: string[]): Role[] {
+    const custom = this.store.listCustomRoles();
+    return ids.map((id) => BUILTIN_ROLES.find((r) => r.id === id) ?? custom.find((r) => r.id === id)).filter((r): r is Role => !!r);
+  }
+
+  private roleNames(ids: string[], blank = "手写角色"): string {
+    const names = this.rolesByIds(ids).map((r) => r.name);
+    return names.length ? names.join("、") : blank;
   }
 
   roleCard(m: Member): string {
-    return composeRoleCard(this.roleById(m.roleId), m.roleExtra, m.name);
+    return composeRoleCard(this.rolesByIds(m.roleIds), m.roleExtra, m.name);
   }
 
   nameOf(memberId: string | null): string {
@@ -443,7 +449,7 @@ export class Hub implements HubApi, RunnerHost {
       name: d.name.trim(),
       model: d.model.trim(),
       effort: d.effort,
-      roleId: d.roleId,
+      roleIds: [...new Set(withRoleIds(d).roleIds)],
       roleExtra: d.roleExtra,
       permissionTier: d.permissionTier,
       // 默认带上你的插件、MCP 和技能：成员的能力不削；想省 token 再关
@@ -456,7 +462,7 @@ export class Hub implements HubApi, RunnerHost {
 
   private describeMember(m: Member): string {
     const provider = this.adapters.get(m.providerId)?.label ?? m.providerId;
-    const role = this.roleById(m.roleId)?.name ?? "手写角色";
+    const role = this.roleNames(m.roleIds);
     return `${m.name}（${provider} · ${m.model} · ${m.effort}，${role}，${PERMISSION_LABEL[m.permissionTier]}）`;
   }
 
@@ -715,7 +721,7 @@ export class Hub implements HubApi, RunnerHost {
 
   async updateMember(
     memberId: string,
-    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleId" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
     opts: { confirmEscalation?: boolean; applyNow?: boolean } = {},
   ): Promise<{ member: Member; needsConfirm: boolean }> {
     const m = this.member(memberId);
@@ -727,10 +733,11 @@ export class Hub implements HubApi, RunnerHost {
     }
     let needsConfirm = false;
     const rank = (t: Member["permissionTier"]) => PERMISSION_ORDER.indexOf(t);
-    const roleChanged = patch.roleId !== undefined && patch.roleId !== m.roleId;
+    if (patch.roleIds !== undefined) next.roleIds = [...new Set(patch.roleIds)];
+    const roleChanged = patch.roleIds !== undefined && !sameRoleIds(next.roleIds, m.roleIds);
     if (roleChanged && patch.permissionTier === undefined) {
-      // 切换角色不悄悄提权：建议权限更高时等你确认；更低时立即降下来
-      const suggested = this.roleById(patch.roleId ?? null)?.suggestedTier;
+      // 切换角色不悄悄提权：几个角色里建议的最高权限比现在高时等你确认；更低时立即降下来
+      const suggested = suggestedTierOf(this.rolesByIds(next.roleIds));
       if (suggested && rank(suggested) > rank(m.permissionTier)) {
         // 没确认之前什么都不改：界面确认后带 confirmEscalation 再调一次
         if (!opts.confirmEscalation) return { member: m, needsConfirm: true };
@@ -741,16 +748,17 @@ export class Hub implements HubApi, RunnerHost {
     }
 
     const g = this.group(m.groupId);
-    // 切成主持人：原主持人变回切换前的角色
-    if (roleChanged && patch.roleId === "host" && g.hostMemberId !== m.id) {
-      next.previousRoleId = m.roleId;
+    // 勾上主持人：成为群主持人；原主持人去掉主持人这个角色，别的角色留着（只剩它时变回当主持人之前的角色）
+    if (roleChanged && next.roleIds.includes("host") && !m.roleIds.includes("host") && g.hostMemberId !== m.id) {
+      next.previousRoleIds = m.roleIds;
       const prevHost = g.hostMemberId ? this.store.getMember(g.hostMemberId) : undefined;
-      if (prevHost && !prevHost.removed && prevHost.roleId === "host") {
-        const back: Member = { ...prevHost, roleId: prevHost.previousRoleId ?? null, previousRoleId: null };
+      if (prevHost && !prevHost.removed && prevHost.roleIds.includes("host")) {
+        const rest = prevHost.roleIds.filter((id) => id !== "host");
+        const back: Member = { ...prevHost, roleIds: rest.length ? rest : (prevHost.previousRoleIds ?? []).filter((id) => id !== "host"), previousRoleIds: [] };
         this.store.saveMember(back);
         this.runners.get(back.id)?.updateMember(back);
         this.emit({ type: "member", member: back });
-        this.system(g.id, undefined, `${back.name} 不再是主持人，变回「${this.roleById(back.roleId)?.name ?? "手写角色"}」`);
+        this.system(g.id, undefined, `${back.name} 不再是主持人，角色变为「${this.roleNames(back.roleIds)}」`);
       }
       await this.updateGroup(g.id, { hostMemberId: m.id });
     }
@@ -762,7 +770,7 @@ export class Hub implements HubApi, RunnerHost {
 
     const changes: string[] = [];
     if (next.name !== m.name) changes.push(`改名为 ${next.name}`);
-    if (roleChanged) changes.push(`角色：${this.roleById(m.roleId)?.name ?? "手写"} → ${this.roleById(next.roleId)?.name ?? "手写"}`);
+    if (roleChanged) changes.push(`角色：${this.roleNames(m.roleIds, "手写")} → ${this.roleNames(next.roleIds, "手写")}`);
     else if (next.roleExtra !== m.roleExtra) changes.push("角色补充说明更新了");
     if (next.model !== m.model || next.effort !== m.effort) changes.push(`模型：${next.model} · ${next.effort}`);
     if (next.permissionTier !== m.permissionTier) changes.push(`权限：${PERMISSION_LABEL[m.permissionTier]} → ${PERMISSION_LABEL[next.permissionTier]}`);
@@ -820,8 +828,8 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.getEvent(ev.id) ?? ev;
   }
 
-  async previewRoleCard(roleId: string | null, roleExtra: string, memberName: string): Promise<string> {
-    const rolePrompt = composeRoleCard(this.roleById(roleId), roleExtra, memberName || "成员");
+  async previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string> {
+    const rolePrompt = composeRoleCard(this.rolesByIds(roleIds), roleExtra, memberName || "成员");
     return groupRules({
       id: "preview",
       name: memberName || "成员",

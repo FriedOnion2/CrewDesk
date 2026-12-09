@@ -13,7 +13,7 @@ function tmp(prefix: string): string {
 }
 
 function draft(name: string, over: Partial<MemberDraft> = {}): MemberDraft {
-  return { providerId: "fake", name, model: "fake-1", effort: "low", roleId: "advisor", roleExtra: "", permissionTier: "readonly", ...over };
+  return { providerId: "fake", name, model: "fake-1", effort: "low", roleIds: ["advisor"], roleExtra: "", permissionTier: "readonly", ...over };
 }
 
 async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; maxConcurrent?: number; useGit?: boolean } = {}) {
@@ -102,7 +102,7 @@ test("没调用 post_message 时用最后的回答代发；没 @ 人时叫醒主
     c.say("中间过程");
     c.say("我是主持人，收到");
   });
-  const { hub, group, topicId, events, messages } = await setup([draft("Opus", { roleId: "host" }), draft("Sol")], { adapter, hostIndex: 0 });
+  const { hub, group, topicId, events, messages } = await setup([draft("Opus", { roleIds: ["host"] }), draft("Sol")], { adapter, hostIndex: 0 });
   try {
     await hub.sendMessage(group.id, topicId, "大家好");
     await waitFor(() => messages().some((m) => m.fallback), 8000, "代发");
@@ -122,7 +122,7 @@ test("写代码的成员：改动自动提交到自己的分支并发 diff 卡�
     c.say("写好了 hello");
   });
   const root = join(tmp("awg-hub-proj-"), "proj");
-  const { hub, group, topicId, events, idOf } = await setup([draft("Astra", { roleId: "implementer", permissionTier: "workspace", scopeGlobs: ["src/**"] })], {
+  const { hub, group, topicId, events, idOf } = await setup([draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace", scopeGlobs: ["src/**"] })], {
     adapter,
     rootDir: root,
   });
@@ -159,7 +159,7 @@ test("同一分支交了新卡，旧卡标为被取代；合并任意一张，�
     c.say(`第 ${n} 次改动`);
   });
   const root = join(tmp("awg-hub-proj-"), "proj");
-  const { hub, group, topicId, events } = await setup([draft("Astra", { roleId: "implementer", permissionTier: "workspace" })], { adapter, rootDir: root });
+  const { hub, group, topicId, events } = await setup([draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" })], { adapter, rootDir: root });
   const cards = () => events.filter((e) => e.kind === "artifact");
   try {
     await hub.sendMessage(group.id, topicId, "@Astra 改一处");
@@ -238,28 +238,50 @@ test("急停：打断正在跑的成员、清空排队、冻结后不再唤醒",
 });
 
 test("切换角色不悄悄提权；切成主持人时原主持人变回原角色", async () => {
-  const { hub, group, idOf } = await setup([draft("Opus", { roleId: "host" }), draft("Sol", { roleId: "reviewer" })], { hostIndex: 0 });
+  const { hub, group, idOf } = await setup([draft("Opus", { roleIds: ["host"] }), draft("Sol", { roleIds: ["reviewer"] })], { hostIndex: 0 });
   try {
     const sol = idOf("Sol");
-    const r1 = await hub.updateMember(sol, { roleId: "implementer" });
+    const r1 = await hub.updateMember(sol, { roleIds: ["implementer"] });
     assert.equal(r1.needsConfirm, true);
-    assert.equal(r1.member.roleId, "reviewer", "没确认前什么都不改");
+    assert.deepEqual(r1.member.roleIds, ["reviewer"], "没确认前什么都不改");
     assert.equal(r1.member.permissionTier, "readonly");
-    const r2 = await hub.updateMember(sol, { roleId: "implementer" }, { confirmEscalation: true });
-    assert.equal(r2.member.roleId, "implementer");
+    const r2 = await hub.updateMember(sol, { roleIds: ["implementer"] }, { confirmEscalation: true });
+    assert.deepEqual(r2.member.roleIds, ["implementer"]);
     assert.equal(r2.member.permissionTier, "exec");
-    const r3 = await hub.updateMember(sol, { roleId: "tester" });
+    const r3 = await hub.updateMember(sol, { roleIds: ["tester"] });
     assert.equal(r3.member.permissionTier, "workspace", "测试员建议的权限更低，立即降");
-    const r4 = await hub.updateMember(sol, { roleId: "reviewer" });
+    const r4 = await hub.updateMember(sol, { roleIds: ["reviewer"] });
     assert.equal(r4.member.permissionTier, "readonly", "建议权限更低时立即降");
 
-    await hub.updateMember(sol, { roleId: "host" });
+    await hub.updateMember(sol, { roleIds: ["host"] });
     const snap = await hub.getSnapshot(group.id);
     assert.equal(snap.group.hostMemberId, sol);
-    assert.equal(snap.members.find((m) => m.name === "Opus")!.roleId, null, "Opus 原本就是主持人，没有之前的角色");
-    await hub.updateMember(idOf("Opus"), { roleId: "host" });
+    assert.deepEqual(snap.members.find((m) => m.name === "Opus")!.roleIds, [], "Opus 原本只是主持人，没有之前的角色");
+    await hub.updateMember(idOf("Opus"), { roleIds: ["host"] });
     const snap2 = await hub.getSnapshot(group.id);
-    assert.equal(snap2.members.find((m) => m.id === sol)!.roleId, "reviewer", "Sol 变回切换前的评审员");
+    assert.deepEqual(snap2.members.find((m) => m.id === sol)!.roleIds, ["reviewer"], "Sol 变回切换前的评审员");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("角色可以复选：角色卡合并几个角色，建议权限取最高；兼职主持人交出主持人后保留别的角色", async () => {
+  const { hub, group, idOf } = await setup([draft("Opus", { roleIds: ["host", "architect"] }), draft("Sol", { roleIds: ["reviewer"] })], { hostIndex: 0 });
+  try {
+    const sol = idOf("Sol");
+    const r1 = await hub.updateMember(sol, { roleIds: ["reviewer", "tester"] });
+    assert.equal(r1.needsConfirm, true, "测试员建议写工作区，比只读高，要确认");
+    const r2 = await hub.updateMember(sol, { roleIds: ["reviewer", "tester", "tester"] }, { confirmEscalation: true });
+    assert.deepEqual(r2.member.roleIds, ["reviewer", "tester"], "重复的去掉");
+    assert.equal(r2.member.permissionTier, "workspace");
+    const card = hub.roleCard(r2.member);
+    assert.match(card, /同时担任 2 个角色：评审员、测试员/);
+    assert.match(card, /- 你是测试员：/);
+
+    await hub.updateMember(sol, { roleIds: ["reviewer", "tester", "host"] });
+    const snap = await hub.getSnapshot(group.id);
+    assert.equal(snap.group.hostMemberId, sol);
+    assert.deepEqual(snap.members.find((m) => m.name === "Opus")!.roleIds, ["architect"], "Opus 只交出主持人，架构师留着");
   } finally {
     await hub.close();
   }
@@ -272,7 +294,7 @@ test("主持人派活：确认模式先提议，你确认后才唤醒负责人�
     createResult = await c.tool("create_task", { title: "做登录页", owner: "Astra", acceptance: "能登录", scopeGlobs: ["src/login/**"] });
     c.say("已拆好");
   });
-  const { hub, group, topicId, idOf } = await setup([draft("Opus", { roleId: "host" }), draft("Astra", { roleId: "implementer", permissionTier: "workspace" })], {
+  const { hub, group, topicId, idOf } = await setup([draft("Opus", { roleIds: ["host"] }), draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" })], {
     adapter,
     hostIndex: 0,
     dispatchMode: "confirm",
@@ -363,7 +385,7 @@ test("讨论模式：依次发言能看到前面的人；讨论里 @ 不唤醒�
     if (c.prompt.includes("conclude_discussion")) await c.tool("conclude_discussion", { conclusion: "共识：用 SQLite。\n分歧：无。" });
     else c.say("收到");
   });
-  const { hub, group, topicId, idOf } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleId: "host" })], { adapter, hostIndex: 2 });
+  const { hub, group, topicId, idOf } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleIds: ["host"] })], { adapter, hostIndex: 2 });
   const states: string[] = [];
   hub.onUpdate((u) => {
     if (u.type === "discussion") states.push(`${u.discussion.status}:${u.discussion.round}`);
@@ -415,7 +437,7 @@ test("讨论模式：主持人没调用工具时用它的回答当结论；叫�
   });
   adapter.scripts.set("Neon", async (c) => c.say("Neon 的看法"));
   adapter.scripts.set("Sonnet", async (c) => c.say("结论：两边都行，先用简单的。"));
-  const { hub, group, topicId, idOf } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleId: "host" })], { adapter, hostIndex: 2 });
+  const { hub, group, topicId, idOf } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleIds: ["host"] })], { adapter, hostIndex: 2 });
   const latest = new Map<string, string>();
   hub.onUpdate((u) => {
     if (u.type === "discussion") latest.set(u.discussion.id, u.discussion.status);
@@ -501,7 +523,7 @@ test("讨论提前收场：每轮后主持人判断，「继续」不发到群�
     if (checks === 1) c.say("继续");
     else await c.tool("conclude_discussion", { conclusion: "共识：都同意。" });
   });
-  const { hub, group, topicId, idOf, events } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleId: "host" })], { adapter, hostIndex: 2 });
+  const { hub, group, topicId, idOf, events } = await setup([draft("Astra"), draft("Neon"), draft("Sonnet", { roleIds: ["host"] })], { adapter, hostIndex: 2 });
   const latest = new Map<string, { status: string; round: number }>();
   hub.onUpdate((u) => {
     if (u.type === "discussion") latest.set(u.discussion.id, u.discussion);
@@ -534,7 +556,7 @@ test("完成任务叫醒主持人：开关打开才叫，同一条消息链最�
     }
     c.say("好");
   });
-  const { hub, group, topicId, events } = await setup([draft("Sonnet", { roleId: "host" }), draft("Astra")], { adapter, hostIndex: 0, dispatchMode: "auto" });
+  const { hub, group, topicId, events } = await setup([draft("Sonnet", { roleIds: ["host"] }), draft("Astra")], { adapter, hostIndex: 0, dispatchMode: "auto" });
   try {
     await hub.updateGroup(group.id, { wakeHostOnTaskDone: true });
     await hub.sendMessage(group.id, topicId, "做个 hello");
@@ -571,7 +593,7 @@ test("建群：已有文件可以做成初始提交，SPEC 自动提交；采纳
   try {
     const info = await hub0.inspectDirectory(root);
     assert.deepEqual(info, { exists: true, gitAvailable: true, isGit: false, fileCount: 1, uncommitted: 0 });
-    const g = await hub0.createGroup({ name: "老项目", rootDir: root, goal: "", dispatchMode: "manual", members: [draft("Sonnet", { roleId: "host" })], hostIndex: 0, commitExisting: true });
+    const g = await hub0.createGroup({ name: "老项目", rootDir: root, goal: "", dispatchMode: "manual", members: [draft("Sonnet", { roleIds: ["host"] })], hostIndex: 0, commitExisting: true });
     const tracked = execFileSync("git", ["-C", root, "ls-files"], { encoding: "utf8" });
     assert.match(tracked, /src\/a\.txt/);
     assert.match(tracked, /SPEC\.md/);
@@ -619,7 +641,7 @@ test("不建仓库：不 git init，成员直接在项目目录里改，每轮�
   mkdirSync(root, { recursive: true });
   writeFileSync(join(root, "keep.txt"), "原样");
   writeFileSync(join(root, "old.txt"), "要删");
-  const { hub, group, topicId, events } = await setup([draft("Astra", { roleId: "implementer", permissionTier: "workspace" }), draft("Neon")], {
+  const { hub, group, topicId, events } = await setup([draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" }), draft("Neon")], {
     adapter,
     rootDir: root,
     useGit: false,

@@ -40,7 +40,7 @@ interface Command {
 const COMMANDS: Command[] = [
   { name: "讨论", insert: "/讨论 ", usage: "/讨论 问题", desc: "几位成员多轮讨论，主持人写结论", icon: <IDiscuss /> },
   { name: "插话", insert: "/插话 @", usage: "/插话 @名字 内容", desc: "塞进正在干活的成员这一轮", icon: <ITerminal /> },
-  { name: "角色", insert: "/角色 @", usage: "/角色 @名字 角色名", desc: "给成员换角色（「手写」不用预设）", icon: <IRole /> },
+  { name: "角色", insert: "/角色 @", usage: "/角色 @名字 角色名、角色名", desc: "给成员换角色，可以同时担任几个（「手写」不用预设）", icon: <IRole /> },
 ];
 
 type Pop =
@@ -170,7 +170,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
           label: m.name,
           sub: (
             <>
-              {m.model} · {roleName(roles, m.roleId, m.roleExtra)}
+              {m.model} · {roleName(roles, m.roleIds, m.roleExtra)}
               {rt && <StateDot state={rt.state} label />}
             </>
           ),
@@ -242,7 +242,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const runRoleCommand = async (raw: string): Promise<boolean> => {
     const m = ROLE_CMD.exec(raw.trim());
     if (!m) {
-      toast("用法：/角色 @名字 角色名（角色名写「手写」表示不用预设）");
+      toast("用法：/角色 @名字 角色名（几个角色用「、」隔开；写「手写」表示不用预设）");
       return false;
     }
     const [, who, roleText] = m;
@@ -253,22 +253,23 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     }
     const rn = (roleText ?? "").trim();
     const { roles } = getState();
-    let roleId: string | null;
-    if (rn === "手写") roleId = null;
-    else {
-      const role = roles.find((r) => r.name === rn) ?? roles.find((r) => r.id === rn);
-      if (!role) {
-        toast(`没有叫「${rn}」的角色。可用：${roles.map((r) => r.name).join("、")}`);
-        return false;
+    const roleIds: string[] = [];
+    if (rn !== "手写") {
+      for (const part of rn.split(/[、,，+s]+/).filter(Boolean)) {
+        const role = roles.find((r) => r.name === part) ?? roles.find((r) => r.id === part);
+        if (!role) {
+          toast(`没有叫「${part}」的角色。可用：${roles.map((r) => r.name).join("、")}`);
+          return false;
+        }
+        if (!roleIds.includes(role.id)) roleIds.push(role.id);
       }
-      roleId = role.id;
     }
-    if (roleId === member.roleId) {
-      toast(`${member.name} 已经是「${roleName(roles, roleId, member.roleExtra)}」了`, "info");
+    if (roleIds.length === member.roleIds.length && roleIds.every((id) => member.roleIds.includes(id))) {
+      toast(`${member.name} 已经是「${roleName(roles, roleIds, member.roleExtra)}」了`, "info");
       return true;
     }
-    const updated = await updateMemberWithConfirm(member, { roleId });
-    if (updated) toast(`${member.name} 的角色已换成「${roleName(roles, updated.roleId, updated.roleExtra)}」`, "info");
+    const updated = await updateMemberWithConfirm(member, { roleIds });
+    if (updated) toast(`${member.name} 的角色已换成「${roleName(roles, updated.roleIds, updated.roleExtra)}」`, "info");
     return updated !== null;
   };
 
