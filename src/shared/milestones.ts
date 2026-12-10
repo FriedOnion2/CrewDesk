@@ -7,7 +7,7 @@ export function collectMilestones(input: { events: GroupEvent[]; tasks: Task[]; 
   for (const e of input.events) {
     if (e.kind !== "artifact") continue;
     const p = e.payload as ArtifactPayload;
-    if (p.type === "diff" && p.mergedAt && !p.mergedWith) {
+    if (p.type === "diff" && p.mergedAt && !p.mergedWith && !p.revertedAt) {
       out.push({
         kind: "merge",
         key: `m${e.id}`,

@@ -7,7 +7,8 @@ import { cx, fmtBytes, fmtHM, initials, memberColor, roleName } from "../util";
 import { PendingFiles, type PendingFile } from "./Attachments";
 import { INSERT_EVENT } from "./FilesPanel";
 import { Avatar, Kbd, StateDot } from "./common";
-import { IAt, IClip, IDiscuss, IMonitor, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
+import { IAt, IClip, IDiscuss, IGlobe, IMonitor, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
+import { PreviewDialog } from "./PreviewDialog";
 
 interface MentionState {
   /** @ 所在位置 */
@@ -106,6 +107,11 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     } catch {
       /* 已弹 toast */
     }
+  };
+  const [preview, setPreview] = useState(false);
+  const attachShot = (up: AttachmentUpload) => {
+    addFiles([new File([up.data as Uint8Array<ArrayBuffer>], up.name, { type: up.mime ?? "image/png" })]);
+    toast("网页截图放进了待发附件，看过再发", "info");
   };
   const removeFile = (id: number) =>
     setFiles((fs) => {
@@ -488,6 +494,15 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
           >
             <IMonitor />
           </button>
+          <button
+            className="icon-btn sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setPreview(true)}
+            title="打开本机网页预览（项目的 dev server），一键截图附上"
+            aria-label="网页预览与截图"
+          >
+            <IGlobe />
+          </button>
           <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret("@")} title="提及成员" aria-label="提及成员">
             <IAt />
           </button>
@@ -523,6 +538,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
           </button>
         </div>
       </div>
+      {preview && <PreviewDialog snap={snap} onClose={() => setPreview(false)} onShot={attachShot} />}
     </div>
   );
 }

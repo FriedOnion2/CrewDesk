@@ -1,16 +1,16 @@
 // Electron 主进程：起 Hub，开窗口，把 HubApi 经 IPC 暴露给界面，把 Hub 的实时更新推给界面。
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage, shell } from "electron";
 import { AgyAdapter } from "../adapters/agy.js";
 import { ClaudeAdapter } from "../adapters/claude.js";
 import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
 import { Hub } from "../hub/hub.js";
 import { checkForUpdates, isReleasePage } from "../hub/updates.js";
-import { THEME_MODES, type HubApi, type HubMethod, type ThemeMode } from "../shared/types.js";
+import { THEME_MODES, type HubApi, type HubMethod, type HubUpdate, type ThemeMode } from "../shared/types.js";
 import { runLiveTest } from "./livetest.js";
 import { runSelfTest } from "./selftest.js";
 
@@ -25,17 +25,21 @@ const METHODS = [
   "searchEvents",
   "updateGroup",
   "archiveGroup",
+  "cleanupWorktrees",
   "pickDirectory",
   "inspectDirectory",
   "sendMessage",
   "openAttachment",
   "captureWindow",
+  "openPreview",
+  "capturePage",
   "listInbox",
   "listMilestones",
   "listGroupFiles",
   "listProjectDir",
   "previewGroupFile",
   "openGroupFile",
+  "resolveMentionedPaths",
   "createTopic",
   "addMember",
   "updateMember",
@@ -56,7 +60,10 @@ const METHODS = [
   "createTask",
   "updateTask",
   "confirmTask",
+  "cancelTask",
   "mergeArtifact",
+  "undoMerge",
+  "redoMerge",
   "recheckArtifact",
   "fullArtifactDiff",
   "startDiscussion",
@@ -110,6 +117,118 @@ const windowBg = (): string => (nativeTheme.shouldUseDarkColors ? "#161719" : "#
 
 let hub: Hub | undefined;
 let win: BrowserWindow | undefined;
+/** 网页预览窗口（本机 dev server 之类），只开一个 */
+let previewWin: BrowserWindow | undefined;
+
+function checkWebUrl(raw: unknown): string {
+  let u: URL;
+  try {
+    u = new URL(String(raw).trim());
+  } catch {
+    throw new Error("地址不对：要以 http:// 或 https:// 开头");
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("只能打开 http / https 网页");
+  return u.toString();
+}
+
+/** 预览窗口和后台截图窗口共用：不给 Node、不开新窗口（链接交给系统浏览器） */
+function webWindow(opts: { show: boolean; offscreen?: boolean }): BrowserWindow {
+  const w = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    show: opts.show,
+    title: "预览",
+    autoHideMenuBar: true,
+    backgroundColor: "#ffffff",
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, offscreen: opts.offscreen ?? false },
+  });
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  return w;
+}
+
+/** 等页面加载完（最多 20 秒），再多等一会儿让前端框架把画面渲染出来 */
+async function loadForCapture(w: BrowserWindow, url: string): Promise<void> {
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("页面 20 秒还没加载完，dev server 起来了吗？")), 20_000).unref());
+  await Promise.race([w.loadURL(url), timeout]).catch((e: unknown) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(/ERR_CONNECTION_REFUSED/.test(msg) ? `${url} 连不上：dev server 可能没在跑` : msg.replace(/^Error: /, ""));
+  });
+  await new Promise((r) => setTimeout(r, 1200));
+}
+
+async function openPreview(raw: string): Promise<void> {
+  const url = checkWebUrl(raw);
+  if (!previewWin || previewWin.isDestroyed()) {
+    previewWin = webWindow({ show: true });
+    previewWin.on("page-title-updated", (e, title) => {
+      e.preventDefault();
+      previewWin?.setTitle(`预览 · ${title}`);
+    });
+    previewWin.on("closed", () => (previewWin = undefined));
+  }
+  previewWin.show();
+  previewWin.focus();
+  await previewWin.loadURL(url).catch((e: unknown) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(/ERR_CONNECTION_REFUSED/.test(msg) ? `${url} 连不上：dev server 可能没在跑` : msg.replace(/^Error: /, ""));
+  });
+}
+
+/** 同一个页面（不管 # 后面）：预览窗口开着它就直接截，保留你在里面点出来的状态 */
+const samePage = (a: string, b: string) => a.split("#")[0]!.replace(/\/$/, "") === b.split("#")[0]!.replace(/\/$/, "");
+
+async function capturePage(raw: string): Promise<Uint8Array> {
+  const url = checkWebUrl(raw);
+  if (previewWin && !previewWin.isDestroyed() && samePage(previewWin.webContents.getURL(), url)) {
+    return new Uint8Array((await previewWin.webContents.capturePage()).toPNG());
+  }
+  const w = webWindow({ show: false, offscreen: true });
+  try {
+    await loadForCapture(w, url);
+    const img = await w.webContents.capturePage();
+    if (img.isEmpty()) throw new Error("截到的是空白画面");
+    return new Uint8Array(img.toPNG());
+  } finally {
+    w.destroy();
+  }
+}
+
+const APP_ID = "local.ai-workgroup";
+
+/**
+ * Windows 只给开始菜单里有快捷方式（带 AppUserModelID）的程序弹通知。安装版由安装程序建好了；
+ * 免安装版（解压即用、便携版）没有：缺的话在开始菜单里补一个指向当前 exe 的，已经有就不动。
+ */
+function ensureToastShortcut(): void {
+  if (process.platform !== "win32" || !app.isPackaged) return;
+  const appData = process.env.APPDATA;
+  if (!appData) return;
+  const link = join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "群匠.lnk");
+  try {
+    if (existsSync(link)) return;
+    shell.writeShortcutLink(link, "create", { target: process.execPath, appUserModelId: APP_ID, description: "群匠：多 AI 协作群聊" });
+  } catch {
+    /* 建不了就不弹通知，不影响别的 */
+  }
+}
+
+/** Hub 说有值得叫你回来看的事：窗口不在前台时弹系统通知，点了就回到那条消息 */
+function showNotification(u: Extract<HubUpdate, { type: "notify" }>): void {
+  if (!win || win.isDestroyed() || !Notification.isSupported()) return;
+  if (win.isFocused() && !win.isMinimized()) return;
+  const n = new Notification({ title: u.title, body: u.body, silent: false });
+  n.on("click", () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send("aiwg:open", { groupId: u.groupId, topicId: u.topicId, eventId: u.eventId });
+  });
+  n.show();
+}
 
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
@@ -177,6 +296,10 @@ async function main(): Promise<void> {
   });
 
   await app.whenReady();
+  if (process.platform === "win32") {
+    app.setAppUserModelId(APP_ID);
+    if (!process.env.AIWG_SELFTEST_OUT) ensureToastShortcut();
+  }
   hub = new Hub({
     dbPath: join(DATA_DIR, "hub.db"),
     adapters: [new ClaudeAdapter(), new CodexAdapter(), new AgyAdapter({})],
@@ -196,6 +319,8 @@ async function main(): Promise<void> {
       const img = await win.webContents.capturePage();
       return new Uint8Array(img.toPNG());
     },
+    openPreview,
+    capturePage,
     pickDirectory: async () => {
       const r = await dialog.showOpenDialog(win!, { title: "选择项目目录", properties: ["openDirectory", "createDirectory"] });
       return r.canceled ? null : (r.filePaths[0] ?? null);
@@ -210,6 +335,7 @@ async function main(): Promise<void> {
     return fn.apply(hub, Array.isArray(args) ? args : []);
   });
   hub.onUpdate((u) => {
+    if (u.type === "notify") return showNotification(u);
     if (win && !win.isDestroyed()) win.webContents.send("aiwg:update", u);
   });
 

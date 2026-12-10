@@ -124,6 +124,12 @@ export const IRefresh = svg(
     <path d="M3.25 2v3h3M12.75 14v-3h-3" />
   </>,
 );
+export const IUndo = svg(
+  <>
+    <path d="M3.25 2.75v3.5h3.5" />
+    <path d="M3.5 6.25A5.25 5.25 0 1 1 3.25 10" />
+  </>,
+);
 export const IShield = svg(
   <>
     <path d="M8 1.75 13 3.5v4c0 3.2-2.15 5.5-5 6.75C5.15 13 3 10.7 3 7.5v-4z" />

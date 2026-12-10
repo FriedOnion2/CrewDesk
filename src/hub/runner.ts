@@ -2,14 +2,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
-import { changesTitle, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type StreamView, type Task, type Topic } from "../shared/types.js";
+import { changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type StreamView, type Task, type Topic } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import type { MemberState, Store } from "./store.js";
 import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
 import { isReadOnlyToolCall } from "./readonly-tools.js";
-import { diffSnapshots, openReadonlyWorkspace, openWriterWorkspace, snapshotDir, type ReadonlyWorkspace, type WriterWorkspace } from "./workspace.js";
+import { canon, diffSnapshots, openReadonlyWorkspace, openWriterWorkspace, snapshotDir, type ReadonlyWorkspace, type WriterWorkspace } from "./workspace.js";
 
 /** 一次唤醒请求 */
 export interface WakeRequest {
@@ -31,6 +31,8 @@ export interface WakeRequest {
    * 任务、讨论、任务完成通知主持人、被打断后重跑都各跑各的。
    */
   kind?: "message" | "task" | "host_task" | "discussion" | "resume";
+  /** 派活唤醒对应的任务：任务被取消时据此丢掉还没开跑的那次唤醒 */
+  taskId?: string;
   /** 合并后的全部触发消息（含 triggerEventId） */
   triggerIds?: number[];
   /** 排队编号（Runner 分配，取消用） */
@@ -116,6 +118,10 @@ export interface RunnerHost {
   contextWindowOf(providerId: string, model: string): number | undefined;
   /** 这位成员继承模式下会读的本机配置文件 */
   personalConfigFiles(m: Member): string[];
+  /** 写代码成员的端口段起点；只读成员没有 */
+  portBaseOf(m: Member): number | undefined;
+  /** 新建的 worktree：复制 .env 一类文件、跑准备命令，在群里说一声 */
+  prepareWorktree(m: Member, cwd: string): Promise<void>;
 }
 
 const STREAM_THROTTLE_MS = 120;
@@ -149,6 +155,11 @@ function isWriter(m: Member): boolean {
   return m.permissionTier !== "readonly";
 }
 
+/** 给成员 CLI（和它跑的命令）的端口环境变量：PORT 是段里第一个，整段在 AIWG_PORTS */
+export function portEnv(base: number): Record<string, string> {
+  return { PORT: String(base), AIWG_PORT_BASE: String(base), AIWG_PORTS: `${base}-${base + PORT_BLOCK - 1}` };
+}
+
 /** 写代码成员的分支名 */
 export function branchFor(m: Member): string {
   const slug = m.name.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "") || "member";
@@ -163,6 +174,8 @@ export class MemberRunner {
   session: AgentSession | undefined;
   private sessionKey: string | undefined;
   private queue: WakeRequest[] = [];
+  /** 正在清理它的工作区：这时不开新的一轮 */
+  private holds = 0;
   private running = false;
   private disposed = false;
   turn: TurnCtx | undefined;
@@ -252,7 +265,7 @@ export class MemberRunner {
     if (this.running) return this.pumping;
     this.running = true;
     try {
-      while (this.queue.length && !this.paused && !this.disposed && !this.host.group(this.member.groupId).frozen) {
+      while (this.queue.length && !this.paused && !this.holds && !this.disposed && !this.host.group(this.member.groupId).frozen) {
         const req = this.queue.shift()!;
         this.updateRuntime();
         // 触发它的消息都已经在之前正常跑完的一轮里看过了（比如排队时它正好在跑，提示里已经带上）：不再跑一遍
@@ -281,14 +294,15 @@ export class MemberRunner {
     return new Promise((resolve) => this.wake({ ...req, onDone: resolve }));
   }
 
-  /** 丢掉排队中符合条件的请求，并通知在等它们的人 */
-  dropQueue(match: (r: WakeRequest) => boolean): void {
+  /** 丢掉排队中符合条件的请求，并通知在等它们的人；返回丢了几条 */
+  dropQueue(match: (r: WakeRequest) => boolean): number {
     const dropped = this.queue.filter(match);
-    if (!dropped.length) return;
+    if (!dropped.length) return 0;
     this.queue = this.queue.filter((r) => !match(r));
     for (const r of dropped) this.host.markDelivery(triggersOf(r), this.member.id, "cancelled");
     for (const r of dropped) r.onDone?.();
     this.updateRuntime();
+    return dropped.length;
   }
 
   /** 插话：塞进正在跑的这一轮；没在跑或接入方式不支持时返回 false */
@@ -300,6 +314,11 @@ export class MemberRunner {
     } catch {
       return false;
     }
+  }
+
+  /** 正在跑的这一轮是不是这个任务的派活唤醒 */
+  isTurnForTask(taskId: string): boolean {
+    return this.turn?.req.taskId === taskId;
   }
 
   /** 正在跑的这一轮是不是在这个话题里 */
@@ -657,6 +676,23 @@ export class MemberRunner {
 
   // ---------- 工作目录 ----------
 
+  /** 写代码成员的端口段：起 dev server 时用，免得和别的成员撞上 */
+  private portNote(m: Member): string {
+    const base = this.host.portBaseOf(m);
+    this.runtime.portBase = base;
+    if (base === undefined) return "";
+    return `你的端口段是 ${base}–${base + PORT_BLOCK - 1}：起 dev server、测试服务器时显式用这里的端口（如 PORT=${base} 或 --port ${base}），别用默认端口，免得和其他成员同时跑时撞上。`;
+  }
+
+  /** 打开写代码成员的 worktree；是新建的就先准备好（复制 .env、跑准备命令） */
+  private async openRw(group: Group): Promise<WriterWorkspace> {
+    if (this.rw) return this.rw;
+    const rw = await openWriterWorkspace(group.rootDir, this.member.id, branchFor(this.member));
+    this.rw = rw;
+    if (rw.created) await this.host.prepareWorktree(this.member, rw.cwd).catch(() => undefined);
+    return rw;
+  }
+
   private async ensureWorkspace(group: Group): Promise<{ cwd: string; note: string }> {
     const m = this.member;
     if (group.useGit === false) {
@@ -668,7 +704,7 @@ export class MemberRunner {
       return {
         cwd: group.rootDir,
         note: isWriter(m)
-          ? `这个群不用 git 仓库：你直接在项目目录里改文件，改动立刻生效，没有分支、diff 卡和合并这一步，也没法一键撤回，所以动手前想清楚。其他成员可能同时在改同一个目录，改之前先看一眼文件现状。${scope}这一轮结束时 Hub 会列出你改了哪些文件。`
+          ? `这个群不用 git 仓库：你直接在项目目录里改文件，改动立刻生效，没有分支、diff 卡和合并这一步，也没法一键撤回，所以动手前想清楚。其他成员可能同时在改同一个目录，改之前先看一眼文件现状。${scope}这一轮结束时 Hub 会列出你改了哪些文件。${this.portNote(m)}`
           : "你是只读成员：工作目录就是项目目录本身（这个群不用 git 仓库），绝对不要修改、新建或删除任何文件。",
       };
     }
@@ -677,16 +713,17 @@ export class MemberRunner {
         await this.ro.dispose();
         this.ro = undefined;
       }
-      this.rw ??= await openWriterWorkspace(group.rootDir, m.id, branchFor(m));
-      this.runtime.cwd = this.rw.cwd;
-      this.runtime.branch = this.rw.branch;
+      const rw = await this.openRw(group);
+      this.runtime.cwd = rw.cwd;
+      this.runtime.branch = rw.branch;
       const own = this.host.effectiveScope(m);
       const scope = own.length ? `只改负责范围内的文件：${own.join(", ")}。` : "";
       return {
-        cwd: this.rw.cwd,
-        note: `你在自己的 git worktree 里工作（分支 ${this.rw.branch}），改动不会直接进主分支。${scope}这一轮结束时 Hub 会自动提交你的改动并发 diff 卡等用户合并。`,
+        cwd: rw.cwd,
+        note: `你在自己的 git worktree 里工作（分支 ${rw.branch}），改动不会直接进主分支。${scope}这一轮结束时 Hub 会自动提交你的改动并发 diff 卡等用户合并。${this.portNote(m)}`,
       };
     }
+    this.runtime.portBase = undefined;
     if (this.rw) {
       // 从写代码降为只读：worktree 收起来，分支保留
       await this.rw.commitAll(`${m.name}：降为只读前的改动`).catch(() => null);
@@ -711,7 +748,8 @@ export class MemberRunner {
   /** 建好会话；返回是否在续接旧会话 */
   private async ensureSession(cwd: string): Promise<boolean> {
     const m = this.member;
-    const key = [m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd].join("|");
+    const port = this.host.portBaseOf(m);
+    const key = [m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
     if (this.session && this.sessionKey === key) return false;
     await this.disposeSession();
     const adapter = this.host.adapterFor(m.providerId);
@@ -727,6 +765,7 @@ export class MemberRunner {
       cwd,
       groupMcp: { url: this.host.mcpUrl, token: this.token },
       inheritPersonalSetup: m.inheritPersonalSetup,
+      ...(port !== undefined ? { env: portEnv(port) } : {}),
     };
     const mode = m.inheritPersonalSetup ? "inherit" : "clean";
     const resumeId = this.state.sessionMode === mode && this.state.cliSessionId ? this.state.cliSessionId : undefined;
@@ -987,9 +1026,38 @@ export class MemberRunner {
 
   /** 给 Hub 用：确保写代码成员的 worktree 已经打开（发 diff 卡前） */
   async writerWorkspace(): Promise<WriterWorkspace | undefined> {
-    if (!isWriter(this.member) || this.host.group(this.member.groupId).useGit === false) return undefined;
-    this.rw ??= await openWriterWorkspace(this.host.group(this.member.groupId).rootDir, this.member.id, branchFor(this.member));
-    return this.rw;
+    const g = this.host.group(this.member.groupId);
+    if (!isWriter(this.member) || g.useGit === false) return undefined;
+    return this.openRw(g);
+  }
+
+  /**
+   * 清理工作区：成员没在干活、也没排队时收起它的 worktree（下次叫醒再建）。
+   * check 返回原因就不收；收的时候先关掉会话（CLI 进程占着目录，Windows 上删不掉），下次续接。
+   * 返回没收起的原因，收起了返回 null。
+   */
+  async releaseWorktree(path: string, check: () => Promise<string | null>, remove: () => Promise<void>): Promise<string | null> {
+    if (this.running || this.queue.length || this.turn) return "正在干活或排着队";
+    this.holds++;
+    try {
+      const why = await check();
+      if (why) return why;
+      await this.disposeSession();
+      const same = (p: string | undefined) => p !== undefined && canon(p) === canon(path);
+      if (same(this.ro?.cwd)) {
+        await this.ro!.dispose();
+        this.ro = undefined;
+      } else if (same(this.rw?.cwd)) {
+        await this.rw!.dispose();
+        this.rw = undefined;
+      } else await remove();
+      if (same(this.runtime.cwd ?? undefined)) this.runtime.cwd = null;
+      this.updateRuntime();
+      return null;
+    } finally {
+      this.holds--;
+      if (this.queue.length && !this.running) this.pumping = this.pump();
+    }
   }
 }
 

@@ -8,6 +8,7 @@ import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf, withRoleI
 import {
   PERMISSION_LABEL,
   PERMISSION_ORDER,
+  PORT_BLOCK,
   DISPATCH_LABEL,
   ATTACHMENT_LIMITS,
   type Attachment,
@@ -41,15 +42,16 @@ import {
   type Task,
   type Topic,
   type StreamView,
+  type WorktreeCleanup,
 } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { RemoteServer, type RemoteBackend, type RemoteItem } from "./remote.js";
 import { digestLine } from "./context.js";
-import { listDir, previewFile, resolveAllowed } from "./files.js";
+import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.js";
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap } from "./router.js";
-import { branchFor, MemberRunner, readSpec, type RunnerHost } from "./runner.js";
+import { branchFor, MemberRunner, portEnv, readSpec, type RunnerHost } from "./runner.js";
 import { Store } from "./store.js";
 import { personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -73,7 +75,23 @@ import {
   type ApiTestInput,
   type ApiTestResult,
 } from "../shared/api-providers.js";
-import { branchDiff, gitRaw, mergeIntoWorktree, commitFile, hasGit, inspectDirectory, mergeBranch, mergeCheck, prepareProject, workspaceRoot } from "./workspace.js";
+import {
+  branchDiff,
+  gitRaw,
+  mergeIntoWorktree,
+  commitFile,
+  hasGit,
+  inspectDirectory,
+  listProjectWorktrees,
+  mergeBranch,
+  mergeCheck,
+  prepareProject,
+  removeWorktree,
+  revertCommit,
+  setupWorktree,
+  workspaceRoot,
+  worktreeBusyReason,
+} from "./workspace.js";
 
 export interface HubOptions {
   dbPath: string;
@@ -85,6 +103,10 @@ export interface HubOptions {
   openPath?: (path: string, reveal: boolean) => Promise<void>;
   /** 截取应用窗口的画面（PNG）；不给就不能截图 */
   captureWindow?: () => Promise<Uint8Array>;
+  /** 在预览窗口里打开网页；不给就没有预览 */
+  openPreview?: (url: string) => Promise<void>;
+  /** 截一张网页（PNG）：预览窗口开着这个地址就截它，否则在后台打开再截；不给就不能截网页 */
+  capturePage?: (url: string) => Promise<Uint8Array>;
   /** 定时刷新模型列表（默认开；单测关掉） */
   watchModels?: boolean;
   /** 每个接入方式同时跑几个成员（同一账号额度共享），默认 2 */
@@ -141,6 +163,12 @@ const MAX_DIFF_CHARS = 200_000;
 const HANDOFF_RECENT = 5;
 /** 「审查改动」里一次取的完整 diff 上限 */
 const FULL_DIFF_CHARS = 2_000_000;
+/** 审批卡出来多久还没人批才发通知（自动通过的转眼就批了，不用叫你） */
+const APPROVAL_NOTIFY_DELAY_MS = 1500;
+/** 写代码成员的端口段从这里开始，每人 PORT_BLOCK 个 */
+const PORT_START = 20000;
+/** 新 worktree 默认从项目目录复制的文件 */
+const DEFAULT_WORKTREE_COPY = [".env", ".env.*"];
 
 export class Hub implements HubApi, RunnerHost {
   readonly store: Store;
@@ -172,6 +200,8 @@ export class Hub implements HubApi, RunnerHost {
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
       readHistory: (who, since, limit, includeMeta) => this.memberReadHistory(who, since, limit, includeMeta),
       createTask: (who, args) => this.memberCreateTask(who, args),
+      cancelTask: (who, args) => this.memberCancelTask(who, args),
+      capturePage: (who, args) => this.memberCapturePage(who, args),
       concludeDiscussion: (who, conclusion) => this.memberConcludeDiscussion(who, conclusion),
       handOff: (who, args) => this.memberHandOff(who, args),
     };
@@ -281,7 +311,56 @@ export class Hub implements HubApi, RunnerHost {
   appendEvent(e: Omit<GroupEvent, "id" | "createdAt">): GroupEvent {
     const ev = this.store.appendEvent(e);
     this.emit({ type: "event", event: ev });
+    this.maybeNotify(ev);
     return ev;
+  }
+
+  // ---------- 系统通知 ----------
+
+  /** 值得叫你回来看的事：发一条 notify 更新，主进程在窗口不在前台时弹系统通知 */
+  private notify(ev: Pick<GroupEvent, "id" | "groupId" | "topicId">, title: string, body: string): void {
+    const g = this.store.getGroup(ev.groupId);
+    if (!g || g.notify === false || g.status !== "active") return;
+    this.emit({ type: "notify", groupId: g.id, topicId: ev.topicId, eventId: ev.id, title: `${g.name} · ${title}`, body: clip(body, 140) });
+  }
+
+  private maybeNotify(ev: GroupEvent): void {
+    const who = () => this.nameOf(ev.memberId);
+    switch (ev.kind) {
+      case "approval": {
+        const p = ev.payload as ApprovalPayload;
+        if (p.decision) return;
+        // 开了自动通过的话转眼就批了：等一会儿还没人批才叫你
+        setTimeout(() => {
+          try {
+            const cur = this.store.getEvent(ev.id);
+            if (cur && !(cur.payload as ApprovalPayload).decision) this.notify(ev, `${who()} 请求批准`, p.safeSummary ?? `${p.action}：${p.detail}`);
+          } catch {
+            /* Hub 已经关了 */
+          }
+        }, APPROVAL_NOTIFY_DELAY_MS).unref();
+        return;
+      }
+      case "artifact": {
+        const p = ev.payload as ArtifactPayload;
+        if (p.type === "diff" && !p.mergedAt) this.notify(ev, `${who()} 交了改动，等你合并`, p.title);
+        return;
+      }
+      case "task_update": {
+        const p = ev.payload as { taskId: string; status: string; note?: string };
+        if (!ev.memberId || (p.status !== "done" && p.status !== "blocked")) return;
+        const t = this.findTask(ev.groupId, p.taskId);
+        this.notify(ev, `${who()} 把 ${p.taskId} 标为${p.status === "done" ? "完成" : "卡住"}`, p.note ?? t?.title ?? "");
+        return;
+      }
+      case "system": {
+        const p = ev.payload as { text: string; level?: string };
+        if (p.level === "error") this.notify(ev, "出了问题", p.text);
+        return;
+      }
+      default:
+        return;
+    }
   }
 
   patchEvent(id: number, payload: EventPayload): GroupEvent {
@@ -704,11 +783,19 @@ export class Hub implements HubApi, RunnerHost {
 
   async updateGroup(
     groupId: string,
-    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove">>,
+    patch: Partial<
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+    >,
   ): Promise<Group> {
     const g = this.group(groupId);
     const next: Group = { ...g, ...patch };
     if (patch.name !== undefined && !patch.name.trim()) throw new Error("群名不能为空");
+    if (patch.worktreeCopy !== undefined) {
+      next.worktreeCopy = patch.worktreeCopy.map((p) => p.trim().replace(/\\/g, "/")).filter(Boolean);
+      const bad = next.worktreeCopy.find((p) => p.startsWith("/") || /^[A-Za-z]:/.test(p) || p.split("/").includes(".."));
+      if (bad) throw new Error(`「${bad}」不行：只能写项目目录里的相对路径`);
+    }
+    if (patch.worktreeSetup !== undefined) next.worktreeSetup = patch.worktreeSetup.trim();
     if (patch.hopLimit !== undefined) next.hopLimit = Math.max(0, Math.min(10, Math.round(patch.hopLimit)));
     if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
@@ -790,9 +877,115 @@ export class Hub implements HubApi, RunnerHost {
   async captureWindow(): Promise<AttachmentUpload> {
     if (!this.opts.captureWindow) throw new Error("当前环境不能截图");
     const data = await this.opts.captureWindow();
-    const d = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    return { name: `群窗口截图 ${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.png`, mime: "image/png", data };
+    return { name: `群窗口截图 ${stamp()}.png`, mime: "image/png", data };
+  }
+
+  // ======================= 网页预览与截图 =======================
+
+  async openPreview(url: string): Promise<void> {
+    if (!this.opts.openPreview) throw new Error("当前环境不能打开预览窗口");
+    await this.opts.openPreview(checkWebUrl(url));
+  }
+
+  async capturePage(url: string): Promise<AttachmentUpload> {
+    if (!this.opts.capturePage) throw new Error("当前环境不能截网页");
+    const u = new URL(checkWebUrl(url));
+    const data = await this.opts.capturePage(u.toString());
+    return { name: `网页截图 ${u.hostname}${u.port ? `-${u.port}` : ""} ${stamp()}.png`, mime: "image/png", data };
+  }
+
+  /** 成员用 capture_page 截本机网页：图存进群附件，发一张图片卡，告诉它图在哪 */
+  private async memberCapturePage(who: Identity, args: { url: string; title?: string }): Promise<string> {
+    const r = this.runnerOf(who);
+    const url = checkWebUrl(args.url);
+    if (!isLocalUrl(url)) throw new Error("只能截本机的网页（localhost、127.0.0.1）；外网页面请用你自己的工具");
+    const shot = await this.capturePage(url);
+    const [att] = this.saveAttachments(r.member.groupId, [shot]);
+    const req = r.turn?.req;
+    const ev = this.appendEvent({
+      groupId: r.member.groupId,
+      topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
+      memberId: r.member.id,
+      kind: "artifact",
+      payload: { type: "image", title: args.title?.trim() || `网页截图：${url}`, path: att!.path, note: url },
+      rootId: req?.rootId ?? null,
+      hops: req?.hops ?? 1,
+    });
+    return `截图已发到群里（#${ev.id}）。图片文件：${att!.path}（要看画面就用读文件 / 看图的工具打开这个 PNG）`;
+  }
+
+  // ======================= 成员的端口和新工作区 =======================
+
+  /** 写代码成员的端口段：全局分配（跨群不撞），成员离群时收回 */
+  portBaseOf(m: Member): number | undefined {
+    if (m.permissionTier === "readonly" || m.removed) return undefined;
+    const slots = this.store.getSetting<Record<string, number>>("portSlots") ?? {};
+    let slot = slots[m.id];
+    if (slot === undefined) {
+      const used = new Set(Object.values(slots));
+      slot = 0;
+      while (used.has(slot)) slot++;
+      this.store.setSetting("portSlots", { ...slots, [m.id]: slot });
+    }
+    return PORT_START + slot * PORT_BLOCK;
+  }
+
+  private releasePortSlot(memberId: string): void {
+    const slots = this.store.getSetting<Record<string, number>>("portSlots");
+    if (!slots || slots[memberId] === undefined) return;
+    const { [memberId]: _drop, ...rest } = slots;
+    this.store.setSetting("portSlots", rest);
+  }
+
+  async prepareWorktree(m: Member, cwd: string): Promise<void> {
+    const g = this.group(m.groupId);
+    const port = this.portBaseOf(m);
+    const script = g.worktreeSetup?.trim();
+    if (script) this.system(g.id, undefined, `正在给 ${m.name} 准备新工作区：运行「${script}」…`);
+    const r = await setupWorktree(g.rootDir, cwd, { copy: g.worktreeCopy ?? DEFAULT_WORKTREE_COPY, port, script, env: port !== undefined ? portEnv(port) : {} });
+    const parts: string[] = [];
+    if (r.copied.length) parts.push(`从项目目录复制了 ${r.copied.join("、")}${r.portRewritten.length ? `（${r.portRewritten.join("、")} 里的 PORT 改成了它自己的 ${port}）` : ""}`);
+    if (r.script) parts.push(r.script.ok ? `「${script}」跑完了` : `「${script}」没跑成功`);
+    if (!parts.length) return;
+    const failed = r.script && !r.script.ok;
+    const tailOut = failed && r.script!.output ? `\n${r.script!.output.slice(-800)}` : "";
+    this.system(g.id, undefined, `${m.name} 的新工作区准备好了：${parts.join("；")}${tailOut}`, failed ? "warn" : "info");
+  }
+
+  async cleanupWorktrees(groupId: string): Promise<WorktreeCleanup> {
+    const g = this.group(groupId);
+    if (g.useGit === false) throw new Error("这个群不用 git 仓库，没有 worktree 要清理");
+    const out: WorktreeCleanup = { removed: [], kept: [] };
+    for (const wt of await listProjectWorktrees(g.rootDir)) {
+      const m = this.store.getMember(wt.memberId);
+      const who = m ? `${m.name}${wt.kind === "ro" ? "（只读副本）" : ""}` : "已删除的成员";
+      const other = m && m.groupId !== groupId ? this.store.getGroup(m.groupId) : undefined;
+      if (other && other.status === "active" && !m!.removed) {
+        out.kept.push({ path: wt.path, who, reason: `是群「${other.name}」的` });
+        continue;
+      }
+      const r = m && !m.removed && m.groupId === groupId ? this.runners.get(m.id) : undefined;
+      const check = () => worktreeBusyReason(g.rootDir, wt);
+      const remove = () => removeWorktree(g.rootDir, wt.path);
+      let why: string | null;
+      try {
+        if (r) why = await r.releaseWorktree(wt.path, check, remove);
+        else {
+          why = await check();
+          if (!why) await remove();
+        }
+      } catch (e) {
+        why = `删不掉：${e instanceof Error ? e.message : String(e)}`;
+      }
+      if (why) out.kept.push({ path: wt.path, who, reason: why });
+      else out.removed.push({ path: wt.path, who });
+    }
+    const lines = [
+      out.removed.length ? `清掉了 ${out.removed.length} 个用完的工作区：${out.removed.map((x) => x.who).join("、")}（分支都留着，下次叫醒时会重新建）` : "没有可以清的工作区",
+      ...(out.kept.length ? [`留着 ${out.kept.length} 个：${out.kept.map((x) => `${x.who}（${x.reason}）`).join("；")}`] : []),
+    ];
+    this.system(groupId, undefined, lines.join("\n"));
+    return out;
   }
 
   // ======================= 交接 =======================
@@ -1117,6 +1310,18 @@ export class Hub implements HubApi, RunnerHost {
     return previewFile(path, this.fileRoots(groupId));
   }
 
+  /**
+   * 群消息里提到的文件路径：解析成真实路径，不存在的给 null。
+   * 成员说的相对路径先按它自己的工作目录找（改动多半还在它的分支上），再按项目目录找。
+   */
+  async resolveMentionedPaths(groupId: string, memberId: string | null, paths: string[]): Promise<(string | null)[]> {
+    const g = this.group(groupId);
+    const cwd = memberId ? this.runners.get(memberId)?.runtime.cwd : null;
+    const bases = [...(cwd ? [cwd] : []), g.rootDir];
+    const roots = this.fileRoots(groupId);
+    return Promise.all(paths.slice(0, 200).map((p) => (typeof p === "string" ? resolveMentioned(p, bases, roots) : null)));
+  }
+
   async openGroupFile(groupId: string, path: string, reveal = false): Promise<void> {
     const real = await resolveAllowed(path, this.fileRoots(groupId));
     if (!this.opts.openPath) throw new Error("当前环境不能打开文件");
@@ -1253,6 +1458,7 @@ export class Hub implements HubApi, RunnerHost {
     }
     const next: Member = { ...m, removed: true };
     this.store.saveMember(next);
+    this.releasePortSlot(memberId);
     this.emit({ type: "member", member: next });
     const g = this.group(m.groupId);
     if (g.hostMemberId === memberId) await this.updateGroup(g.id, { hostMemberId: null });
@@ -1398,7 +1604,43 @@ export class Hub implements HubApi, RunnerHost {
       rootId,
       hops,
       triggerEventId: null,
+      taskId: task.id,
     });
+  }
+
+  /**
+   * 取消任务（用户在任务栏点，或主持人用 cancel_task）。负责人还没开工：丢掉排队的派活唤醒就行；
+   * 已经在做：正在跑这个任务时插话叫它停，否则叫醒它说一声。
+   * 返回给主持人看的一句话。
+   */
+  private cancelTaskCore(t: Task, by: Member | null, reason: string, chain?: { rootId: number | null; hops: number }): string {
+    if (t.cancelled) throw new Error(`${t.code} 已经取消了`);
+    if (t.status === "done" && !t.proposed) throw new Error(`${t.code} 已经做完了，不用取消`);
+    const next: Task = { ...t, proposed: false, cancelled: true, updatedAt: Date.now() };
+    this.store.saveTask(next);
+    this.emit({ type: "task", task: next });
+    const why = reason.trim();
+    const ev = this.system(t.groupId, t.topicId, `${by ? `${by.name} ` : "你"}取消了任务 ${t.code}「${t.title}」${why ? `：${why}` : ""}`);
+    const owner = t.ownerId && !t.proposed && t.ownerId !== by?.id ? this.store.getMember(t.ownerId) : undefined;
+    const r = owner && !owner.removed ? this.runners.get(owner.id) : undefined;
+    if (!owner || !r) return `${t.code} 已取消`;
+    const dropped = r.dropQueue((q) => q.kind === "task" && q.taskId === t.id);
+    const running = r.isTurnForTask(t.id);
+    // 派活唤醒还没开跑、也没标过进度：它还不知道这个任务，不用再打扰
+    if (dropped > 0 && !running && t.status === "todo") return `${t.code} 已取消，${owner.name} 还没开工`;
+    const notice = `${by ? `主持人 ${by.name} ` : "用户"}取消了任务 ${t.code}「${t.title}」${why ? `，原因：${why}` : ""}。停下这项工作，不用再给它 update_task；已经做的改动先留着别动，需要交代的用 post_message 说一句。`;
+    if (this.group(t.groupId).frozen) return `${t.code} 已取消`;
+    void (async () => {
+      if (running && (await r.steer(notice))) return;
+      r.wake({ kind: "task", topicId: t.topicId, reason: notice, rootId: chain?.rootId ?? ev.id, hops: (chain?.hops ?? 0) + 1, triggerEventId: null });
+    })();
+    return `${t.code} 已取消，已通知 ${owner.name} 停下`;
+  }
+
+  async cancelTask(taskId: string, reason = ""): Promise<void> {
+    const t = this.store.getTask(taskId);
+    if (!t) throw new Error("任务不存在");
+    this.cancelTaskCore(t, null, reason);
   }
 
   async createTask(
@@ -1505,17 +1747,18 @@ export class Hub implements HubApi, RunnerHost {
     const { ev, p } = this.diffEvent(eventId);
     if (p.mergedAt) return ev;
     const g = this.group(ev.groupId);
+    let mergeCommit: string;
     try {
-      await mergeBranch(g.rootDir, p.branch!, `合并 ${this.nameOf(ev.memberId)}：${p.title}`);
+      mergeCommit = await mergeBranch(g.rootDir, p.branch!, `合并 ${this.nameOf(ev.memberId)}：${p.title}`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       const patched = this.patchEvent(eventId, { ...p, mergeError: msg });
       this.system(g.id, ev.topicId, `合并「${p.title}」失败，仓库已退回合并前的状态：${msg}`, "error");
       return patched;
     }
-    const { mergeError: _drop, ...rest } = p;
+    const { mergeError: _drop, revertedAt: _r, revertCommit: _rc, mergeCommitPlain: _mp, ...rest } = p;
     const now = Date.now();
-    const patched = this.patchEvent(eventId, { ...rest, mergedAt: now, mergeCheck: "clean" });
+    const patched = this.patchEvent(eventId, { ...rest, mergedAt: now, mergeCheck: "clean", mergeCommit });
     // 合并的是整条分支：同一分支上已有的其他卡也一并进了主分支
     const also = this.store.listEvents(g.id, { kinds: ["artifact"] }).filter((e) => {
       const q = e.payload as ArtifactPayload;
@@ -1527,6 +1770,41 @@ export class Hub implements HubApi, RunnerHost {
     }
     const extra = also.length ? `，同一分支上另外 ${also.length} 张改动卡也一起合并了` : "";
     this.system(g.id, ev.topicId, `已合并 ${this.nameOf(ev.memberId)} 的「${p.title}」（分支 ${p.branch}${extra}）`);
+    return patched;
+  }
+
+  /** 随这张卡一起合并进来的其他卡（同一分支上的旧卡） */
+  private mergedAlong(eventId: number, groupId: string): GroupEvent[] {
+    return this.store.listEvents(groupId, { kinds: ["artifact"] }).filter((e) => (e.payload as ArtifactPayload).mergedWith === eventId);
+  }
+
+  async undoMerge(eventId: number): Promise<GroupEvent> {
+    const { ev, p } = this.diffEvent(eventId);
+    if (p.revertedAt) return ev;
+    if (!p.mergedAt) throw new Error("这张卡还没合并");
+    if (p.mergedWith) throw new Error("这张卡是随另一张卡一起合并的，到那张卡上撤回");
+    if (!p.mergeCommit) throw new Error("这张卡是升级前合并的，没记下合并提交，没法一键撤回");
+    const g = this.group(ev.groupId);
+    const sha = await revertCommit(g.rootDir, p.mergeCommit, `撤回合并 ${this.nameOf(ev.memberId)}：${p.title}（群匠）`, !p.mergeCommitPlain);
+    const now = Date.now();
+    const patched = this.patchEvent(eventId, { ...p, revertedAt: now, revertCommit: sha });
+    for (const e of this.mergedAlong(eventId, g.id)) this.patchEvent(e.id, { ...(e.payload as ArtifactPayload), revertedAt: now });
+    this.system(g.id, ev.topicId, `已撤回合并「${p.title}」：在你的分支上加了一个反向提交 ${sha.slice(0, 7)}，历史没有改写。要找回这些改动，点卡上的「重新合并」`);
+    return patched;
+  }
+
+  async redoMerge(eventId: number): Promise<GroupEvent> {
+    const { ev, p } = this.diffEvent(eventId);
+    if (!p.revertedAt || !p.revertCommit) throw new Error("这张卡没有撤回过");
+    const g = this.group(ev.groupId);
+    const sha = await revertCommit(g.rootDir, p.revertCommit, `重新合并 ${this.nameOf(ev.memberId)}：${p.title}（群匠）`, false);
+    const { revertedAt: _a, revertCommit: _b, ...rest } = p;
+    const patched = this.patchEvent(eventId, { ...rest, mergeCommit: sha, mergeCommitPlain: true });
+    for (const e of this.mergedAlong(eventId, g.id)) {
+      const { revertedAt: _c, ...q } = e.payload as ArtifactPayload;
+      this.patchEvent(e.id, q);
+    }
+    this.system(g.id, ev.topicId, `已重新合并「${p.title}」（提交 ${sha.slice(0, 7)}）`);
     return patched;
   }
 
@@ -2230,7 +2508,8 @@ export class Hub implements HubApi, RunnerHost {
     this.store.saveTask(task);
     this.emit({ type: "task", task });
     if (task.proposed) {
-      this.system(g.id, task.topicId, `${r.member.name} 提议：${task.code}「${task.title}」派给 ${owner.name}，等你确认`);
+      const ev = this.system(g.id, task.topicId, `${r.member.name} 提议：${task.code}「${task.title}」派给 ${owner.name}，等你确认`);
+      this.notify(ev, `${r.member.name} 提议派活，等你确认`, `${task.code}「${task.title}」→ ${owner.name}`);
       return `${task.code} 已提议，等用户确认后才会派出`;
     }
     const ev = this.system(g.id, task.topicId, `${r.member.name} 派了任务 ${task.code}「${task.title}」给 ${owner.name}`);
@@ -2238,6 +2517,19 @@ export class Hub implements HubApi, RunnerHost {
     // 主持人派活不受 AI 互相 @ 的跳数限制（那是为了防止闲聊循环）
     if (!g.frozen) this.wakeTaskOwner(task, `主持人 ${r.member.name} 派给你一个任务`, req?.rootId ?? ev.id, (req?.hops ?? 0) + 1);
     return `${task.code} 已派给 ${owner.name}`;
+  }
+
+  private async memberCancelTask(who: Identity, args: { taskId: string; reason?: string }): Promise<string> {
+    const r = this.runnerOf(who);
+    const g = this.group(r.member.groupId);
+    if (g.hostMemberId !== r.member.id) throw new Error("只有主持人能取消任务；你可以用 post_message 说明情况");
+    const t = this.findTask(g.id, args.taskId);
+    if (!t || t.cancelled) throw new Error(`找不到任务 ${args.taskId}`);
+    if (t.assignedBy !== r.member.id) {
+      throw new Error(`${t.code} 是${t.assignedBy === null ? "用户" : ` ${this.nameOf(t.assignedBy)} `}派的，你只能取消自己派出的任务；要取消请用 post_message 跟用户说`);
+    }
+    const req = r.turn?.req;
+    return this.cancelTaskCore(t, r.member, args.reason ?? "", { rootId: req?.rootId ?? null, hops: req?.hops ?? 0 });
   }
 
   private async memberConcludeDiscussion(who: Identity, conclusion: string): Promise<string> {
@@ -2253,14 +2545,42 @@ export class Hub implements HubApi, RunnerHost {
     if (!text) throw new Error("结论不能为空");
     r.markPosted(text);
     this.saveDiscussion({ ...d, status: "done", conclusion: text });
-    this.system(
+    const ended = this.system(
       g.id,
       d.parentTopicId,
       early
         ? `讨论「${clip(d.question, 40)}」第 ${d.round} 轮就达成了共识，${r.member.name} 提前收场写好了结论，等你决定是否采纳`
         : `讨论「${clip(d.question, 40)}」结束，${r.member.name} 写好了结论，等你决定是否采纳`,
     );
+    this.notify({ ...ended, id: d.cardEventId }, "讨论有结论了，等你决定是否采纳", d.question);
     return "结论已放到讨论卡上，等用户决定是否采纳进 SPEC";
+  }
+}
+
+/** 文件名里用的时间：MMDD-HHMMSS */
+function stamp(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+export function checkWebUrl(raw: string): string {
+  let u: URL;
+  try {
+    u = new URL(String(raw ?? "").trim());
+  } catch {
+    throw new Error("地址不对：要以 http:// 或 https:// 开头，比如 http://localhost:5173");
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("只能打开 http / https 网页");
+  return u.toString();
+}
+
+/** 本机地址：localhost、127.x、::1、*.localhost */
+export function isLocalUrl(raw: string): boolean {
+  try {
+    const h = new URL(raw).hostname.toLowerCase();
+    return h === "localhost" || h.endsWith(".localhost") || /^127(\.\d{1,3}){3}$/.test(h) || h === "[::1]" || h === "::1";
+  } catch {
+    return false;
   }
 }
 

@@ -35,6 +35,8 @@ export interface MemberSpec {
    * 默认 false，即「干净模式」：只挂群聊 MCP，省 token，行为也更可预期。
    */
   inheritPersonalSetup?: boolean;
+  /** 加给 CLI 进程的环境变量（它跑的命令也继承），比如成员自己的端口 PORT；接入方式做不到按成员设时忽略 */
+  env?: Record<string, string>;
 }
 
 export type AgentState = "starting" | "idle" | "running" | "stopped" | "error";

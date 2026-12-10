@@ -206,6 +206,9 @@ function applyHub(s: AppState, u: HubUpdate): AppState {
       return { ...s, cards: u.cards };
     case "remote":
       return { ...s, remoteOn: u.status.enabled };
+    case "notify":
+      // 系统通知由主进程弹，界面不管
+      return s;
   }
 }
 

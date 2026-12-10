@@ -47,6 +47,9 @@ export function ChatView({ snap, railOpen, onToggleRail }: { snap: GroupSnapshot
   );
 }
 
+/** 和 Hub 的默认一致：新 worktree 从项目目录复制 .env 一类文件 */
+const DEFAULT_COPY = [".env", ".env.*"];
+
 function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: () => void }) {
   const g = snap.group;
   const [open, setOpen] = useState(false);
@@ -54,7 +57,11 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
   const [timeout, setTimeoutMin] = useState(String(g.turnTimeoutMin));
   const [wakeHost, setWakeHost] = useState(g.wakeHostOnTaskDone ?? false);
   const [autoApprove, setAutoApprove] = useState(g.autoApprove ?? false);
+  const [notify, setNotify] = useState(g.notify !== false);
+  const [copy, setCopy] = useState((g.worktreeCopy ?? DEFAULT_COPY).join(", "));
+  const [setup, setSetup] = useState(g.worktreeSetup ?? "");
   const [busy, setBusy] = useState(false);
+  const usesGit = g.useGit !== false;
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -63,6 +70,9 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
     setTimeoutMin(String(g.turnTimeoutMin));
     setWakeHost(g.wakeHostOnTaskDone ?? false);
     setAutoApprove(g.autoApprove ?? false);
+    setNotify(g.notify !== false);
+    setCopy((g.worktreeCopy ?? DEFAULT_COPY).join(", "));
+    setSetup(g.worktreeSetup ?? "");
     const onDown = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
     };
@@ -79,7 +89,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.autoApprove]);
+  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.autoApprove, g.notify, g.worktreeCopy, g.worktreeSetup]);
 
   const hopN = Number(hop);
   const toN = Number(timeout);
@@ -99,7 +109,14 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
     }
     setBusy(true);
     try {
-      await hub("updateGroup", g.id, { hopLimit: hopN, turnTimeoutMin: toN, wakeHostOnTaskDone: wakeHost, autoApprove });
+      await hub("updateGroup", g.id, {
+        hopLimit: hopN,
+        turnTimeoutMin: toN,
+        wakeHostOnTaskDone: wakeHost,
+        autoApprove,
+        notify,
+        ...(usesGit ? { worktreeCopy: copy.split(/[,，\s]+/).filter(Boolean), worktreeSetup: setup } : {}),
+      });
       setOpen(false);
     } catch {
       /* 已弹 toast */
@@ -114,7 +131,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
         <IGear />
       </button>
       {open && (
-        <div className="popover" role="dialog" aria-label="群设置">
+        <div className="popover group-settings" role="dialog" aria-label="群设置">
           <div className="popover-title">群设置</div>
           <label className="field">
             <span className="label">@ 跳数上限</span>
@@ -148,8 +165,41 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
               </em>
             </span>
           </label>
+          <label className="check">
+            <input type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} />
+            <span>
+              桌面通知
+              <em className="hint">群匠不在前台时，有审批要点、diff 等合并、任务完成或卡住、出错时弹系统通知，点通知回到那条消息。</em>
+            </span>
+          </label>
+          {usesGit && (
+            <>
+              <label className="field">
+                <span className="label">新工作区复制这些文件</span>
+                <input value={copy} onChange={(e) => setCopy(e.target.value)} placeholder=".env, .env.*" spellCheck={false} />
+                <em className="hint">写代码成员的 worktree 是从 git 拉出来的，没进 git 的文件（.env 之类）不会跟过去。这里列的会在新建时从项目目录复制一份，.env 里的 PORT 换成成员自己的端口。逗号分隔，最后一段可以用 *。</em>
+              </label>
+              <label className="field">
+                <span className="label">新工作区准备命令</span>
+                <input value={setup} onChange={(e) => setSetup(e.target.value)} placeholder="比如 npm install（留空不跑）" spellCheck={false} />
+                <em className="hint">新建 worktree 后在里面跑一次，最多等 10 分钟，结果会发到群里。</em>
+              </label>
+            </>
+          )}
           {problem && <div className="field-err">{problem}</div>}
           <div className="popover-foot">
+            {usesGit && g.status === "active" && (
+              <button
+                className="btn sm"
+                onClick={() => {
+                  setOpen(false);
+                  fire("cleanupWorktrees", g.id);
+                }}
+                title="删掉没在用、改动都已合并的 worktree（分支保留，下次叫醒时重建），给磁盘腾地方"
+              >
+                清理工作区
+              </button>
+            )}
             {onArchive && (
               <button
                 className="btn sm danger-ghost"

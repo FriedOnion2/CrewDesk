@@ -54,6 +54,29 @@ export async function resolveAllowed(path: string, roots: string[]): Promise<str
   throw new Error("只能查看项目目录、成员工作区和群附件里的文件");
 }
 
+/** 路径后面的行号、列号（`a.ts:42`、`a.ts:42:7`、`a.ts#L42`）：打开文件时用不上，去掉 */
+export function stripLineSuffix(p: string): string {
+  return p.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "");
+}
+
+/**
+ * 群消息里提到的路径：依次按几个基准目录（发言成员的工作目录、项目目录）解析，
+ * 第一个真实存在、而且落在允许的根目录里的就是它。找不到返回 null。
+ */
+export async function resolveMentioned(path: string, bases: string[], roots: string[]): Promise<string | null> {
+  const p = stripLineSuffix(path.trim());
+  if (!p || p.length > 1024 || p.includes("\0")) return null;
+  const candidates = isAbsolute(p) ? [resolve(p)] : bases.map((b) => resolve(b, p));
+  for (const c of candidates) {
+    try {
+      return await resolveAllowed(c, roots);
+    } catch {
+      // 不存在或不在允许的目录里：试下一个
+    }
+  }
+  return null;
+}
+
 /** 列一层目录：文件夹在前，按名字排；路径用 / 分隔、相对项目目录 */
 export async function listDir(rootDir: string, rel: string): Promise<DirEntry[]> {
   const root = await realpath(rootDir);

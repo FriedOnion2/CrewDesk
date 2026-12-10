@@ -4,6 +4,7 @@ import { cx, fmtFull, fmtHM, prettyCommand, prettyPath, TASK_STATUS_LABEL } from
 import { Badge } from "../common";
 import { IAlert, ICheck, IChevronRight, IEdit, IErrorCircle, IFile, IGlobe, IInfo, ISearch, ISpinner, ISubagent, ITerminal, IThought, ITool, IX } from "../icons";
 import { AttachmentList } from "../Attachments";
+import { FileLinkScope } from "../FileLinks";
 import { Markdown } from "../Markdown";
 import { TaskStatusIcon, whoOf, type EvCtx } from "./shared";
 
@@ -12,7 +13,11 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   const p = ev.payload as MessagePayload;
   return (
     <>
-      {p.text && <Markdown text={p.text} names={ctx.names} />}
+      {p.text && (
+        <FileLinkScope groupId={ctx.groupId} memberId={ev.memberId}>
+          <Markdown text={p.text} names={ctx.names} />
+        </FileLinkScope>
+      )}
       {p.attachments && <AttachmentList items={p.attachments} />}
       {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
       {(p.fallback || p.steered) && (

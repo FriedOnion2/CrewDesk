@@ -331,6 +331,66 @@ test("主持人派活：确认模式先提议，你确认后才唤醒负责人�
   }
 });
 
+test("取消任务：主持人取消自己派的，在做的负责人被插话叫停；用户派的主持人取消不了；没开工的直接丢掉排队", async () => {
+  const adapter = new FakeAdapter();
+  let cancelResult = "";
+  let foreignResult = "";
+  let astraSteers: readonly string[] = [];
+  adapter.scripts.set("Opus", async (c) => {
+    if (c.prompt.includes("取消 T-1")) {
+      cancelResult = await c.tool("cancel_task", { taskId: "T-1", reason: "需求变了" });
+      foreignResult = await c.tool("cancel_task", { taskId: "T-2" });
+    } else if (c.prompt.includes("做登录")) await c.tool("create_task", { title: "做登录页", owner: "Astra" });
+    c.say("好");
+  });
+  adapter.scripts.set("Astra", async (c) => {
+    if (!c.prompt.includes("派给你一个任务：T-1")) return c.say("收到");
+    await c.tool("update_task", { taskId: "T-1", status: "doing" });
+    await waitFor(() => c.steered.length > 0, 8000, "Astra 收到取消的插话");
+    astraSteers = c.steered;
+    c.say("停下了");
+  });
+  const { hub, group, topicId, events } = await setup([draft("Opus", { roleIds: ["host"] }), draft("Astra", { roleIds: ["implementer"], permissionTier: "workspace" })], {
+    adapter,
+    hostIndex: 0,
+    dispatchMode: "auto",
+    maxConcurrent: 2,
+  });
+  const taskOf = async (code: string) => (await hub.getSnapshot(group.id)).tasks.find((t) => t.code === code)!;
+  const said = (re: RegExp) => events.some((e) => e.kind === "system" && re.test((e.payload as { text: string }).text));
+  try {
+    await hub.sendMessage(group.id, topicId, "做登录");
+    await waitFor(() => adapter.promptsOf("Astra").length === 1, 8000, "Astra 接到 T-1");
+    const t1 = await taskOf("T-1");
+    await waitFor(() => events.some((e) => e.kind === "task_update"), 8000, "Astra 开工");
+    // 用户派的、没指派的 T-2；派给 Astra 的 T-3 在排队（Astra 正忙），马上取消
+    const t2 = await hub.createTask(group.id, { topicId, title: "写文档", ownerId: null, acceptance: "", scopeGlobs: [] });
+    const t3 = await hub.createTask(group.id, { topicId, title: "改样式", ownerId: t1.ownerId, acceptance: "", scopeGlobs: [] });
+    await hub.cancelTask(t3.id);
+    assert.equal((await taskOf("T-3")).cancelled, true);
+    assert.ok(said(/你取消了任务 T-3「改样式」/));
+
+    await hub.sendMessage(group.id, topicId, "@Opus 取消 T-1");
+    await waitFor(() => foreignResult !== "", 8000, "主持人取消任务");
+    assert.match(cancelResult, /T-1 已取消，已通知 Astra 停下/);
+    assert.match(foreignResult, /T-2 是用户派的，你只能取消自己派出的任务/);
+    assert.equal((await taskOf("T-1")).cancelled, true);
+    assert.equal((await taskOf("T-2")).cancelled, undefined);
+    assert.ok(said(/Opus 取消了任务 T-1「做登录页」：需求变了/));
+    await waitFor(() => astraSteers.length > 0, 8000, "插话送到");
+    assert.match(astraSteers[0]!, /主持人 Opus 取消了任务 T-1「做登录页」，原因：需求变了/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(adapter.promptsOf("Astra").length, 1, "插话已经送到，不用再叫醒；T-3 的排队也丢掉了");
+    assert.ok(!adapter.promptsOf("Astra").some((p) => p.includes("T-3")));
+
+    await hub.cancelTask(t2.id);
+    assert.equal((await taskOf("T-2")).cancelled, true);
+    await assert.rejects(hub.cancelTask(t2.id), /已经取消了/);
+  } finally {
+    await hub.close();
+  }
+});
+
 test("重启后数据还在，成员续接上次的 CLI 会话", async () => {
   const dbPath = join(tmp("awg-hub-db-"), "hub.db");
   const root = join(tmp("awg-hub-proj-"), "proj");

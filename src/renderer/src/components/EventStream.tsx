@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { GroupEvent, GroupSnapshot, MemberRuntime } from "../../../shared/types.js";
+import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime } from "../../../shared/types.js";
 import { loadEarlier } from "../actions";
 import { useApp, type StreamState } from "../store";
 import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
 import { Avatar, Badge, Skeleton, VendorTag } from "./common";
-import { ApprovalCard, ArtifactCard } from "./events/Cards";
+import { ApprovalCard, ApprovedGroup, ArtifactCard } from "./events/Cards";
 import { DiscussionCard } from "./events/DiscussionCard";
 import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TailNotes, TaskUpdateLine, typingLabel } from "./events/EventItems";
 import { whoOf, type EvCtx } from "./events/shared";
@@ -73,6 +73,22 @@ function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
   return rows;
 }
 
+/** 已批准（含自动通过）的权限卡默认收起；同一块里连着的几张并成一行 */
+const isApproved = (u: Unit) => u.t === "ev" && u.ev.kind === "approval" && (u.ev.payload as ApprovalPayload).decision === "allow";
+type Item = { u: Unit; approved?: GroupEvent[]; ids?: string };
+function itemsOf(units: Unit[]): Item[] {
+  const out: Item[] = [];
+  for (const u of units) {
+    const last = out[out.length - 1];
+    const ev = u.t === "ev" ? u.ev : null;
+    if (ev && isApproved(u) && last?.approved) {
+      last.approved.push(ev);
+      last.ids = `${last.ids} ${unitIds(u)}`;
+    } else out.push(ev && isApproved(u) ? { u, approved: [ev], ids: unitIds(u) } : { u, ids: unitIds(u) });
+  }
+  return out;
+}
+
 function UnitBody({ u, ctx, live }: { u: Unit; ctx: EvCtx; live: boolean }) {
   if (u.t === "act") return <ActivityStrip events={u.events} live={live} />;
   if (u.t === "stream") return <StreamingBody view={u.s.view} ctx={ctx} />;
@@ -139,8 +155,8 @@ const Block = memo(function Block({
   const m = w.member;
   return (
     <div className="blk ai">
-      {row.units.map((u, i) => (
-        <div key={unitKey(u)} className={cx("u", i === 0 && "first", isNew(u) && "enter", u.t === "stream" && "is-stream")} data-evs={unitIds(u)}>
+      {itemsOf(row.units).map(({ u, approved, ids }, i) => (
+        <div key={unitKey(u)} className={cx("u", i === 0 && "first", isNew(u) && "enter", u.t === "stream" && "is-stream")} data-evs={ids}>
           <div className="gut">
             {i === 0 ? (
               m ? (
@@ -176,7 +192,7 @@ const Block = memo(function Block({
               </div>
             )}
             {i > 0 && u.t === "stream" && <div className="typing-label solo">{typingLabel(u.s.view)}</div>}
-            <UnitBody u={u} ctx={ctx} live={live} />
+            {approved ? <ApprovedGroup events={approved} ctx={ctx} /> : <UnitBody u={u} ctx={ctx} live={live} />}
           </div>
         </div>
       ))}

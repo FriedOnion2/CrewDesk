@@ -50,6 +50,15 @@ export interface Group {
    * 每次在群里留记录。只读成员的请求仍然等你点。急停时自动关掉，解除冻结后不会恢复。
    */
   autoApprove?: boolean;
+  /** 窗口不在前台时，有审批、待合并、任务完成或卡住等事就弹系统通知。旧数据没有这个字段，按开处理 */
+  notify?: boolean;
+  /**
+   * 新建写代码成员的 worktree 时从项目目录复制过去的文件（没进 git 的 .env 一类），可以用 * 通配最后一段。
+   * 不填按 [".env", ".env.*"]；文件里的 PORT= 会换成这位成员自己的端口
+   */
+  worktreeCopy?: string[];
+  /** 新建 worktree 后在里面跑的准备命令（如 npm install），空就不跑 */
+  worktreeSetup?: string;
   /** 急停后冻结：不再唤醒任何成员，直到你解除 */
   frozen: boolean;
   status: "active" | "archived";
@@ -151,6 +160,8 @@ export interface MemberRuntime {
   /** 当前工作目录：只读成员的一次性 worktree，或写代码成员的 worktree */
   cwd: string | null;
   branch: string | null;
+  /** 写代码成员自己的端口段起点（共 PORT_BLOCK 个），起 dev server 用，避免和别的成员撞端口 */
+  portBase?: number;
   /** 累计用量 */
   usage: Usage;
   turns: number;
@@ -282,7 +293,17 @@ export interface ArtifactPayload {
   attribution?: "workspace-window";
   /** diff 类型：随另一张卡一起合并进来（合并的是整条分支） */
   mergedWith?: number;
+  /** diff 类型：撤回合并时要反做的提交（合并提交，或「重新合并」时的那个提交）；老卡没有，不能撤回 */
+  mergeCommit?: string;
+  /** mergeCommit 是普通提交（重新合并产生的），不是合并提交 */
+  mergeCommitPlain?: boolean;
+  /** diff 类型：你撤回了这次合并（加了一个反向提交，不改写历史） */
+  revertedAt?: number;
+  revertCommit?: string;
 }
+
+/** 每位写代码成员分到的端口个数 */
+export const PORT_BLOCK = 10;
 export interface ApprovalPayload {
   action: string;
   detail: string;
@@ -343,7 +364,7 @@ export interface Task {
   assignedBy: string | null;
   /** confirm 模式下主持人提议、等你确认的任务 */
   proposed: boolean;
-  /** 被你撤回的提议任务：界面上不再显示 */
+  /** 被撤回的提议任务，或被你 / 主持人取消的任务：界面上不再显示 */
   cancelled?: boolean;
   createdAt: number;
   updatedAt: number;
@@ -543,7 +564,16 @@ export type HubUpdate =
   | { type: "roles"; roles: Role[] }
   | { type: "cards"; cards: Card[] }
   /** 手机审批的状态变了（比如到时间自动关了） */
-  | { type: "remote"; status: RemoteStatus };
+  | { type: "remote"; status: RemoteStatus }
+  /** 值得叫你回来看的事：主进程在窗口不在前台时弹系统通知，点通知跳到 eventId（界面不处理） */
+  | { type: "notify"; groupId: string; topicId: string | null; eventId: number | null; title: string; body: string };
+
+/** 点系统通知后让界面跳过去 */
+export interface OpenTarget {
+  groupId: string;
+  topicId: string | null;
+  eventId: number | null;
+}
 
 /**
  * 界面能调用的全部 Hub 方法。主进程用 ipcMain.handle 暴露，渲染进程经 preload 的 window.aiwg.call 调用。
@@ -560,9 +590,13 @@ export interface HubApi {
   searchEvents(groupId: string, query: string, opts?: { memberId?: string | null; limit?: number }): Promise<GroupEvent[]>;
   updateGroup(
     groupId: string,
-    patch: Partial<Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove">>,
+    patch: Partial<
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+    >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
+  /** 清理用完的 worktree：没人用了的、或已经合并干净且成员闲着的（分支都留着）；有没提交改动的一律不动 */
+  cleanupWorktrees(groupId: string): Promise<WorktreeCleanup>;
   /** 选择项目目录（弹系统对话框），取消时返回 null */
   pickDirectory(): Promise<string | null>;
   /** 建群向导选完目录后调用：是不是 git 仓库、有没有文件 */
@@ -574,6 +608,10 @@ export interface HubApi {
   openAttachment(path: string, reveal?: boolean): Promise<void>;
   /** 截取应用窗口（只截这个窗口，不截桌面），返回一张 PNG，由你决定要不要作为附件发出去 */
   captureWindow(): Promise<AttachmentUpload>;
+  /** 在预览窗口里打开一个网页（本机 dev server 之类），已经开着就换地址 */
+  openPreview(url: string): Promise<void>;
+  /** 截一张网页：预览窗口开着这个地址就截它（保留你点过的状态），否则在后台打开再截 */
+  capturePage(url: string): Promise<AttachmentUpload>;
   /** 等你处理的事：审批、派活提议、待合并的 diff 卡、待采纳的讨论结论（新的在前） */
   listInbox(groupId: string): Promise<InboxItem[]>;
   /** 「成果」栏：这个群已经落地的东西，新的在前 */
@@ -583,6 +621,8 @@ export interface HubApi {
   listProjectDir(groupId: string, relPath: string): Promise<DirEntry[]>;
   previewGroupFile(groupId: string, path: string): Promise<FilePreview>;
   openGroupFile(groupId: string, path: string, reveal?: boolean): Promise<void>;
+  /** 群消息里提到的路径解析成真实路径（不存在的是 null）；memberId 是发言的成员，先按它的工作目录找 */
+  resolveMentionedPaths(groupId: string, memberId: string | null, paths: string[]): Promise<(string | null)[]>;
   createTopic(groupId: string, name: string, memberIds: string[] | null): Promise<Topic>;
 
   // 成员
@@ -634,8 +674,14 @@ export interface HubApi {
   updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs">>): Promise<Task>;
   /** confirm 模式下确认或撤回主持人提议的任务 */
   confirmTask(taskId: string, accept: boolean): Promise<void>;
+  /** 取消一个没做完的任务：负责人在做的话会收到通知停下 */
+  cancelTask(taskId: string, reason?: string): Promise<void>;
   /** 合并 diff 卡（只有你点才会合并） */
   mergeArtifact(eventId: number): Promise<GroupEvent>;
+  /** 撤回一次合并：加一个反向提交（git revert），不改写历史 */
+  undoMerge(eventId: number): Promise<GroupEvent>;
+  /** 撤回之后再合并回来（反做那个反向提交） */
+  redoMerge(eventId: number): Promise<GroupEvent>;
   /** 重新试合并 */
   recheckArtifact(eventId: number): Promise<GroupEvent>;
   /** 审查用的完整 diff：卡上的被截断、又还没合并时，从成员分支重新取（最多 2 MB）；否则就是卡上的 */
@@ -711,6 +757,14 @@ export interface AiwgBridge {
   setTheme(mode: ThemeMode): Promise<void>;
   checkUpdates(): Promise<UpdateNotice[]>;
   openReleasePage(url: string): Promise<void>;
+  /** 点了系统通知：跳到对应的群和消息 */
+  onOpen(listener: (t: OpenTarget) => void): () => void;
+}
+
+/** 清理 worktree 的结果 */
+export interface WorktreeCleanup {
+  removed: { path: string; who: string }[];
+  kept: { path: string; who: string; reason: string }[];
 }
 
 export const PERMISSION_ORDER: PermissionTier[] = ["readonly", "workspace", "exec"];

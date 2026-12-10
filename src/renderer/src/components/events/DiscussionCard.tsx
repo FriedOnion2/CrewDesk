@@ -6,6 +6,7 @@ import { cx, fmtFull, fmtHM, initials, memberColor } from "../../util";
 import { Avatar } from "../common";
 import { discussionProgress, DiscussionStatusBadge, endedEarly, isLive, ORDER_LABEL, RoundMeter } from "../Discussion";
 import { ICheck, IDiscuss, IStop } from "../icons";
+import { FileLinkScope } from "../FileLinks";
 import { Markdown } from "../Markdown";
 import type { EvCtx } from "./shared";
 
@@ -68,7 +69,9 @@ export function DiscussionCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         {v.conclusion !== null ? (
           <div className="disc-conclusion">
             <div className="disc-conc-label">主持人结论</div>
-            <Markdown text={v.conclusion} names={ctx.names} />
+            <FileLinkScope groupId={ctx.groupId} memberId={null}>
+              <Markdown text={v.conclusion} names={ctx.names} />
+            </FileLinkScope>
           </div>
         ) : v.status === "concluding" ? (
           <div className="disc-note">主持人正在写结论…</div>

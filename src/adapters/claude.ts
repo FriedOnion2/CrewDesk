@@ -125,7 +125,7 @@ export class ClaudeSession extends BaseSession {
       canUseTool: this.canUseTool,
       // 逐字输出：界面上的打字气泡跟 Codex、agy 一样实时
       includePartialMessages: true,
-      env: childEnv(),
+      env: { ...childEnv(), ...m.env },
       ...(this.opts.resumeSessionId ? { resume: this.opts.resumeSessionId } : {}),
     };
     this.q = query({ prompt: this.input, options });

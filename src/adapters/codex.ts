@@ -240,7 +240,7 @@ class CodexSession extends BaseSession {
       ...(m.inheritPersonalSetup || cleanHome ? [] : cleanModeOverrides(GROUP_MCP_NAME)),
       ...(this.adapterOpts.extraConfig ?? []),
     ]);
-    const child = spawnCodex(args, { cwd: m.cwd, env: { ...cleanHome, [TOKEN_ENV]: m.groupMcp.token } });
+    const child = spawnCodex(args, { cwd: m.cwd, env: { ...m.env, ...cleanHome, [TOKEN_ENV]: m.groupMcp.token } });
     this.child = child;
     this.exited = new Promise((r) => child.once("exit", () => r()));
     const rpc = new CodexRpc(child);

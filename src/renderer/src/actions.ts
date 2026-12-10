@@ -1,5 +1,5 @@
 // 和 Hub 打交道的异步动作：统一捕获错误弹 toast，必要时把返回值落到 store 里。
-import type { GroupEvent, HubApi, HubMethod, HubUpdate, Member } from "../../shared/types.js";
+import type { GroupEvent, HubApi, HubMethod, HubUpdate, Member, OpenTarget } from "../../shared/types.js";
 import { PERMISSION_LABEL } from "../../shared/types.js";
 import { bridge } from "./bridge";
 import { dispatch, EARLIER_PAGE, getState, updateGroupId } from "./store";
@@ -65,6 +65,7 @@ export async function init(): Promise<void> {
   if (started) return;
   started = true;
   bridge.onUpdate(onUpdate);
+  bridge.onOpen((t) => void openTarget(t));
   try {
     const [groups, providers, roles, cards] = await Promise.all([
       bridge.call("listGroups"),
@@ -127,7 +128,14 @@ export async function loadEarlier(topicId: string): Promise<boolean> {
  * 跳到群里的某条记录（搜索结果用）：切到它的话题，没加载到就往前翻页，滚过去闪一下。
  * 返回是否找到了。
  */
-export async function jumpToEvent(ev: GroupEvent): Promise<boolean> {
+/** 点了系统通知：打开那个群，跳到那条消息 */
+export async function openTarget(t: OpenTarget): Promise<void> {
+  await selectGroup(t.groupId);
+  if (t.topicId && t.eventId !== null) await jumpToEvent({ id: t.eventId, topicId: t.topicId, groupId: t.groupId });
+  else if (t.topicId) dispatch({ type: "select_topic", topicId: t.topicId });
+}
+
+export async function jumpToEvent(ev: Pick<GroupEvent, "id" | "topicId" | "groupId">): Promise<boolean> {
   dispatch({ type: "select_topic", topicId: ev.topicId });
   for (let i = 0; i < 80; i++) {
     const s = getState();

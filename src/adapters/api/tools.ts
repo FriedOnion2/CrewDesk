@@ -252,14 +252,14 @@ const FILE_TOOLS: FileToolDef[] = [
     run: async (ctx, a: { command: string; timeout_sec?: number }) => {
       const decision = await ctx.approve("run_command", `在 ${ctx.member.cwd} 执行：\n${a.command}`);
       if (decision !== "allow") throw new Error("用户在群里拒绝了这条命令，请换一种做法");
-      return runShell(a.command, ctx.member.cwd, (a.timeout_sec ?? 120) * 1000, ctx.signal);
+      return runShell(a.command, ctx.member.cwd, (a.timeout_sec ?? 120) * 1000, ctx.signal, ctx.member.env);
     },
   },
 ];
 
-function runShell(command: string, cwd: string, timeoutMs: number, signal: AbortSignal): Promise<string> {
+function runShell(command: string, cwd: string, timeoutMs: number, signal: AbortSignal, env?: Record<string, string>): Promise<string> {
   return new Promise((resolveP) => {
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, env: process.env, detached: process.platform !== "win32" });
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...process.env, ...env }, detached: process.platform !== "win32" });
     let out = "";
     const add = (b: Buffer) => {
       if (out.length < MAX_OUTPUT * 2) out += b.toString("utf8");

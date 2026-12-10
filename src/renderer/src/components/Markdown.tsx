@@ -2,7 +2,9 @@
 // 支持段落（保留单个换行）、标题、列表（可嵌套、任务勾选）、引用、分割线、表格、围栏代码（带复制和简单高亮）、
 // 行内代码、粗体、斜体、删除线、链接（只放行 http/https/mailto）、裸链接和 @ 提及。
 import { memo, useMemo, useState, type ReactNode } from "react";
+import { BARE_PATH_SOURCE, codeLooksLikePath } from "../../../shared/paths.js";
 import { cx } from "../util";
+import { FileRef } from "./FileLinks";
 import { ICheck, ICopy } from "./icons";
 
 function escapeRe(s: string) {
@@ -18,6 +20,7 @@ function safeHref(url: string): string | null {
 const INLINE_PARTS = [
   "(?<code>`+)(?<codeBody>[\\s\\S]*?[^`])\\k<code>(?!`)",
   "\\[(?<linkText>[^\\]\\n]+)\\]\\((?<linkUrl>[^)\\s]+)(?:\\s+\"[^\"]*\")?\\)",
+  BARE_PATH_SOURCE,
   "(?<auto>https?:\\/\\/[^\\s<>()（）\\[\\]，。；：！？、]+[^\\s<>()（）\\[\\]，。；：！？、.,;:!?'\"])",
   "\\*\\*(?<b1>(?!\\s)[\\s\\S]+?)\\*\\*",
   "(?<![\\w\\\\])__(?<b2>(?!\\s)[\\s\\S]+?)__(?!\\w)",
@@ -57,10 +60,23 @@ function inline(text: string, names: string[], keyBase = "i"): ReactNode[] {
     const key = `${keyBase}-${k++}`;
     if (g.code !== undefined) {
       const body = (g.codeBody ?? "").replace(/^ (.*) $/, "$1");
+      const code = <code className="md-code">{body}</code>;
       out.push(
-        <code key={key} className="md-code">
-          {body}
-        </code>,
+        codeLooksLikePath(body) ? (
+          <FileRef key={key} path={body}>
+            {code}
+          </FileRef>
+        ) : (
+          <code key={key} className="md-code">
+            {body}
+          </code>
+        ),
+      );
+    } else if (g.path !== undefined) {
+      out.push(
+        <FileRef key={key} path={g.path}>
+          {g.path}
+        </FileRef>,
       );
     } else if (g.linkText !== undefined) {
       const href = safeHref(g.linkUrl ?? "");

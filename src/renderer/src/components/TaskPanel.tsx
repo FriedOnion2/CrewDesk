@@ -1,11 +1,23 @@
 import { useState } from "react";
 import type { GroupSnapshot, Task, TaskStatus } from "../../../shared/types.js";
-import { fire, hub } from "../actions";
+import { confirmDialog, fire, hub } from "../actions";
 import { dispatch, useApp } from "../store";
 import { cx, initials, memberColor, memberName, splitGlobs, TASK_STATUS_LABEL, TASK_STATUSES } from "../util";
 import { Avatar } from "./common";
 import { TaskStatusIcon } from "./events/shared";
 import { ICheck, IHash, IPlus, IX } from "./icons";
+
+async function cancel(t: Task, ownerName: string | undefined): Promise<void> {
+  const busy = ownerName && t.status !== "todo";
+  const ok = await confirmDialog({
+    title: `取消任务 ${t.code}？`,
+    message: `「${t.title}」会从任务栏里拿掉。${ownerName ? (busy ? `${ownerName} 已经在做，会收到通知停下；它已经做的改动会留着。` : `${ownerName} 还没开工的话就不会再叫它。`) : ""}`,
+    okText: "取消任务",
+    cancelText: "不取消",
+    danger: true,
+  });
+  if (ok) fire("cancelTask", t.id);
+}
 
 function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; activeTopicId: string | null }) {
   const topic = snap.topics.find((x) => x.id === t.topicId);
@@ -51,6 +63,11 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
           </div>
           {t.acceptance && <div className="task-acc">验收：{t.acceptance}</div>}
         </div>
+        {!t.proposed && t.status !== "done" && (
+          <button className="icon-btn xs task-cancel" title="取消这个任务" aria-label={`取消任务 ${t.code}`} onClick={() => void cancel(t, owner?.name)}>
+            <IX size={12} />
+          </button>
+        )}
       </div>
       {t.proposed && (
         <div className="task-propose">

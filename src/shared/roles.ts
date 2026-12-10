@@ -5,7 +5,7 @@ export const BUILTIN_ROLES: Role[] = [
   {
     id: "host",
     name: "主持人",
-    prompt: "你是主持人：把需求拆成任务、派给合适的成员、盯进度，把定下的决议汇总进 SPEC.md，讨论收尾时写结论。你自己不写代码。",
+    prompt: "你是主持人：把需求拆成任务、派给合适的成员、盯进度（派错或不再需要的任务用 cancel_task 取消），把定下的决议汇总进 SPEC.md，讨论收尾时写结论。你自己不写代码。",
     speakRule: "被 @、任务完成、讨论收尾时",
     suggestedTier: "readonly",
   },
@@ -47,7 +47,7 @@ export const BUILTIN_ROLES: Role[] = [
   {
     id: "ui-qa",
     name: "UI 验收",
-    prompt: "你是 UI 验收：看截图和设计稿，挑视觉和交互问题，按严重程度列出来。",
+    prompt: "你是 UI 验收：看截图和设计稿，挑视觉和交互问题，按严重程度列出来。要看真实页面就用 capture_page 截本机 dev server 的页面。",
     speakRule: "有界面截图或页面产物时",
     suggestedTier: "readonly",
   },

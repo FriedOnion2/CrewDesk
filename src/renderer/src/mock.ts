@@ -50,6 +50,7 @@ import type {
   Task,
   ToolCallPayload,
   Topic,
+  WorktreeCleanup,
 } from "../../shared/types.js";
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../shared/types.js";
 import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf } from "../../shared/roles.js";
@@ -513,6 +514,8 @@ class MockHub implements HubApi {
       { type: "diff", title: "拆分 store/index.ts", path: "src/store/index.ts", note: "auth 拆到 src/auth/session.ts\n注意：改动超出了 Astra 声明的负责范围：src/store/index.ts", diff: CONFLICT_DIFF, branch: "aiwg/astra-store", stat: "1 个文件 +2 −3", mergeCheck: "conflict", conflictFiles: ["src/store/index.ts"] } satisfies ArtifactPayload,
       { ...r, hops: 2, createdAt: tick() },
     );
+    this.addEvent(g.id, main.id, astra.id, "approval", { action: "执行命令", detail: "npm test -- store", source: "cli", decision: "allow", auto: true, decidedAt: t + 20_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
+    this.addEvent(g.id, main.id, astra.id, "approval", { action: "写文件", detail: "src/auth/session.ts", source: "cli", decision: "allow", auto: true, decidedAt: t + 21_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "执行命令", detail: "npm install zod\n（需要联网）", source: "cli" } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "删除目录", detail: "rm -rf src/legacy", source: "mcp", decision: "deny", decidedAt: t + 30_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
     tick(2);
@@ -859,6 +862,48 @@ class MockHub implements HubApi {
     return { name: "群窗口截图.png", mime: "image/png", data: new Uint8Array(await blob.arrayBuffer()) };
   }
 
+  async openPreview(url: string): Promise<void> {
+    if (!/^https?:\/\//i.test(url.trim())) throw new Error("地址不对：要以 http:// 或 https:// 开头");
+    window.open(url, "_blank", "noopener");
+  }
+
+  async capturePage(url: string): Promise<AttachmentUpload> {
+    if (!/^https?:\/\//i.test(url.trim())) throw new Error("地址不对：要以 http:// 或 https:// 开头");
+    const c = document.createElement("canvas");
+    c.width = 640;
+    c.height = 400;
+    const g = c.getContext("2d")!;
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, 0, 640, 400);
+    g.fillStyle = "#e9ecf5";
+    g.fillRect(0, 0, 640, 48);
+    g.fillStyle = "#222";
+    g.font = "18px sans-serif";
+    g.fillText(`网页截图（示例）：${url}`, 20, 30);
+    const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/png"));
+    return { name: "网页截图.png", mime: "image/png", data: new Uint8Array(await blob.arrayBuffer()) };
+  }
+
+  async cleanupWorktrees(groupId: string): Promise<WorktreeCleanup> {
+    await sleep(500);
+    const g = this.getGroup(groupId);
+    if (g.useGit === false) throw new Error("这个群不用 git 仓库，没有 worktree 要清理");
+    const ms = this.members.filter((m) => m.groupId === groupId && !m.removed);
+    const out: WorktreeCleanup = {
+      removed: ms.filter((m) => m.permissionTier === "readonly").map((m) => ({ path: `…/ro-${m.id}`, who: `${m.name}（只读副本）` })),
+      kept: ms.filter((m) => m.permissionTier !== "readonly").map((m) => ({ path: `…/rw-${m.id}`, who: m.name, reason: "分支上还有 1 个没合并的提交" })),
+    };
+    this.system(
+      groupId,
+      this.mainTopic(groupId).id,
+      [
+        out.removed.length ? `清掉了 ${out.removed.length} 个用完的工作区：${out.removed.map((x) => x.who).join("、")}（分支都留着，下次叫醒时会重新建）` : "没有可以清的工作区",
+        ...(out.kept.length ? [`留着 ${out.kept.length} 个：${out.kept.map((x) => `${x.who}（${x.reason}）`).join("；")}`] : []),
+      ].join("\n"),
+    );
+    return out;
+  }
+
   async openAttachment(_path: string, _reveal?: boolean): Promise<void> {
     throw new Error("示例数据里的附件只是演示，打不开");
   }
@@ -908,8 +953,18 @@ class MockHub implements HubApi {
     return { path: abs, size: 2860, mtime: Date.now(), kind: "text", text: code };
   }
 
-  async openGroupFile(_groupId: string, _path: string, _reveal?: boolean): Promise<void> {
-    throw new Error("示例数据里的文件只是演示，打不开");
+  async openGroupFile(_groupId: string, path: string, reveal?: boolean): Promise<void> {
+    throw new Error(`示例数据里的文件只是演示，打不开（真的应用里会${reveal ? "在文件夹中显示" : "用默认程序打开"} ${path}）`);
+  }
+
+  async resolveMentionedPaths(_groupId: string, _memberId: string | null, paths: string[]): Promise<(string | null)[]> {
+    const files = new Set(["package.json", "README.md", "SPEC.md", "src", "src/main.tsx", "src/pages", "src/pages/Login.tsx", "src/pages/logo.png", "src/store", "src/store/index.ts", "src/auth/session.ts"]);
+    const root = "D:\\work\\todo-app\\";
+    return paths.map((p) => {
+      const rel = p.replace(/(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/, "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/$/, "");
+      const inRoot = rel.toLowerCase().startsWith("d:/work/todo-app/") ? rel.slice("d:/work/todo-app/".length) : rel;
+      return files.has(inRoot) ? root + inRoot.replace(/\//g, "\\") : null;
+    });
   }
 
   async sendMessage(groupId: string, topicId: string, text: string, uploads: AttachmentUpload[] = []) {
@@ -1112,6 +1167,17 @@ class MockHub implements HubApi {
       this.system(t.groupId, t.topicId, `你撤回了提议的任务 ${t.code}「${t.title}」`);
     }
   }
+  async cancelTask(taskId: string, reason = "") {
+    const t = this.tasks.find((x) => x.id === taskId);
+    if (!t) throw new Error("任务不存在");
+    if (t.cancelled) throw new Error(`${t.code} 已经取消了`);
+    if (t.status === "done" && !t.proposed) throw new Error(`${t.code} 已经做完了，不用取消`);
+    t.cancelled = true;
+    t.proposed = false;
+    t.updatedAt = Date.now();
+    this.emit({ type: "task", task: t });
+    this.system(t.groupId, t.topicId, `你取消了任务 ${t.code}「${t.title}」${reason ? `：${reason}` : ""}`);
+  }
   // ---------- 讨论模式 ----------
   private discPayload(d: Discussion): DiscussionPayload {
     return {
@@ -1283,9 +1349,35 @@ class MockHub implements HubApi {
     } else {
       delete p.mergeError;
       p.mergedAt = Date.now();
+      p.mergeCommit = "9f8e7d6c5b4a";
       this.system(ev.groupId, ev.topicId, `已把 ${p.branch ?? p.title} 合并到主分支`);
     }
     this.patchEvent(ev);
+    return clone(ev);
+  }
+  async undoMerge(eventId: number) {
+    await sleep(400);
+    const ev = this.events.find((e) => e.id === eventId && e.kind === "artifact");
+    if (!ev) throw new Error("产物不存在");
+    const p = ev.payload as ArtifactPayload;
+    if (!p.mergedAt) throw new Error("这张卡还没合并");
+    p.revertedAt = Date.now();
+    p.revertCommit = "a1b2c3d4e5f6";
+    this.patchEvent(ev);
+    this.system(ev.groupId, ev.topicId, `已撤回合并「${p.title}」：在你的分支上加了一个反向提交 a1b2c3d，历史没有改写。要找回这些改动，点卡上的「重新合并」`);
+    return clone(ev);
+  }
+  async redoMerge(eventId: number) {
+    await sleep(400);
+    const ev = this.events.find((e) => e.id === eventId && e.kind === "artifact");
+    if (!ev) throw new Error("产物不存在");
+    const p = ev.payload as ArtifactPayload;
+    if (!p.revertedAt) throw new Error("这张卡没有撤回过");
+    delete p.revertedAt;
+    delete p.revertCommit;
+    p.mergeCommitPlain = true;
+    this.patchEvent(ev);
+    this.system(ev.groupId, ev.topicId, `已重新合并「${p.title}」（提交 f6e5d4c）`);
     return clone(ev);
   }
   async fullArtifactDiff(eventId: number) {
@@ -1506,6 +1598,11 @@ export function createMockBridge(): AiwgBridge {
           ]
         : [],
     openReleasePage: async (url) => void window.open(url, "_blank"),
+    // 浏览器里没有系统通知：在控制台里用 __aiwgOpen({groupId, topicId, eventId}) 模拟点通知
+    onOpen(listener) {
+      (window as unknown as { __aiwgOpen?: typeof listener }).__aiwgOpen = listener;
+      return () => delete (window as unknown as { __aiwgOpen?: typeof listener }).__aiwgOpen;
+    },
   };
 }
 

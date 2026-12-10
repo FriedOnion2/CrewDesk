@@ -10,7 +10,7 @@ export interface GroupPost {
   ts: number;
   memberId: string;
   memberName: string;
-  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "conclusion" | "handoff";
+  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "task_cancel" | "conclusion" | "handoff";
   body: Record<string, unknown>;
 }
 
@@ -45,6 +45,10 @@ export interface GroupBackend {
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
   readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean): Promise<unknown>;
   createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
+  /** 主持人取消自己派出的任务 */
+  cancelTask(who: Identity, args: { taskId: string; reason?: string }): Promise<string>;
+  /** 截本机网页发到群里，返回图片文件路径 */
+  capturePage(who: Identity, args: { url: string; title?: string }): Promise<string>;
   /** 主持人给讨论写结论 */
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
   /** 把手上的工作交接给另一个成员 */
@@ -88,6 +92,12 @@ export class MemoryGroupBackend implements GroupBackend {
   }
   async createTask(who: Identity, args: CreateTaskArgs): Promise<string> {
     return `任务已创建（#${this.record(who, "task_create", { ...args }).seq}）`;
+  }
+  async cancelTask(who: Identity, args: { taskId: string; reason?: string }): Promise<string> {
+    return `任务已取消（#${this.record(who, "task_cancel", { ...args }).seq}）`;
+  }
+  async capturePage(who: Identity, args: { url: string; title?: string }): Promise<string> {
+    return `截图卡片已发到群里（#${this.record(who, "artifact", { type: "image", path: args.url, title: args.title ?? args.url }).seq}）`;
   }
   async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
     return `结论已记下（#${this.record(who, "conclusion", { conclusion }).seq}）`;
@@ -291,6 +301,20 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       scopeGlobs: z.array(z.string()).optional(),
     },
     run: (b, who, args: CreateTaskArgs) => b.createTask(who, args),
+  },
+  {
+    name: "cancel_task",
+    description:
+      "主持人专用：取消一个你派出（或提议）但还没做完的任务，比如派错了人、需求变了、不再需要。taskId 用任务的 id 或编号（如 T-3），reason 写一句为什么。负责的成员会收到通知并停下；用户派的任务你取消不了，请用 post_message 跟用户说。",
+    shape: { taskId: z.string().min(1), reason: z.string().optional() },
+    run: (b, who, args: { taskId: string; reason?: string }) => b.cancelTask(who, args),
+  },
+  {
+    name: "capture_page",
+    description:
+      "截一张本机网页（http://localhost:端口 之类，通常是你或别人起的 dev server），图片卡会发到群里，并告诉你图片文件在哪（用读文件 / 看图的工具打开就能看到画面）。改完界面想确认效果、做 UI 验收时用。只认 localhost / 127.0.0.1。",
+    shape: { url: z.string().min(1), title: z.string().optional() },
+    run: (b, who, args: { url: string; title?: string }) => b.capturePage(who, args),
   },
   {
     name: "conclude_discussion",

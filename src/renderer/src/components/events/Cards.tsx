@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { changesTitle, type ApprovalPayload, type ArtifactPayload, type GroupEvent } from "../../../../shared/types.js";
-import { hub, patchEventLocally } from "../../actions";
+import { confirmDialog, hub, patchEventLocally } from "../../actions";
 import { cx, fmtFull, fmtHM, globMatch } from "../../util";
 import { Badge } from "../common";
-import { IAlert, IBranch, ICheck, IChevronRight, IDiff, IDoc, IErrorCircle, IMerge, IRefresh, IShield, ISpinner, IX } from "../icons";
+import { IAlert, IBranch, ICheck, IChevronRight, IDiff, IDoc, IErrorCircle, IMerge, IRefresh, IShield, ISpinner, IUndo, IX } from "../icons";
 import { CopyButton } from "../Markdown";
 import { DiffStat, DiffTable, parseStat, type EvCtx } from "./shared";
 import { parseDiff } from "../../../../shared/diff.js";
@@ -14,10 +14,11 @@ const OUT_OF_SCOPE = /^注意：改动超出了.*?负责范围[：:]\s*(.+)$/;
 export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   const p = ev.payload as ArtifactPayload;
   const [openFiles, setOpenFiles] = useState<Record<string, boolean>>({});
-  const [busy, setBusy] = useState<null | "merge" | "recheck">(null);
+  const [busy, setBusy] = useState<null | "merge" | "recheck" | "undo" | "redo">(null);
   const [reviewing, setReviewing] = useState(false);
   const isDiff = p.type === "diff";
   const merged = p.mergedAt !== undefined;
+  const reverted = merged && p.revertedAt !== undefined;
   // 同一分支后来交了新卡：新卡已包含这张的改动，这张只留作记录
   const superseded = !merged && p.supersededBy !== undefined;
   const files = useMemo(() => (isDiff && p.diff ? parseDiff(p.diff, p.path) : []), [isDiff, p.diff, p.path]);
@@ -39,10 +40,26 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   const conflict = !merged && !superseded && p.mergeCheck === "conflict";
   const conflictSet = new Set(p.conflictFiles ?? []);
 
-  const run = async (kind: "merge" | "recheck") => {
+  const run = async (kind: "merge" | "recheck" | "undo" | "redo") => {
+    if (kind === "undo" || kind === "redo") {
+      const ok = await confirmDialog(
+        kind === "undo"
+          ? {
+              title: "撤回这次合并？",
+              message: `会在你项目当前的分支上加一个反向提交，把「${p.title}」带进来的改动撤掉；历史不改写，之后还能点「重新合并」找回。项目目录里有没提交的改动、或之后又改过同样的地方时会失败并退回原样。`,
+              okText: "撤回合并",
+              danger: true,
+            }
+          : { title: "重新合并？", message: `把撤回的「${p.title}」的改动重新加回你的分支（再加一个提交）。`, okText: "重新合并" },
+      );
+      if (!ok) return;
+    }
     setBusy(kind);
     try {
-      const updated = await hub(kind === "merge" ? "mergeArtifact" : "recheckArtifact", ev.id);
+      const updated = await hub(
+        kind === "merge" ? "mergeArtifact" : kind === "recheck" ? "recheckArtifact" : kind === "undo" ? "undoMerge" : "redoMerge",
+        ev.id,
+      );
       patchEventLocally(updated);
     } catch {
       /* 已弹 toast */
@@ -74,7 +91,7 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
 
   const allOpen = files.length > 0 && files.every((f) => openFiles[f.path]);
   return (
-    <div className={cx("card diff-card", merged && "merged", superseded && "superseded", conflict && "conflict")} data-ev={ev.id}>
+    <div className={cx("card diff-card", merged && !reverted && "merged", reverted && "reverted", superseded && "superseded", conflict && "conflict")} data-ev={ev.id}>
       <div className="card-head">
         <span className="card-ico">
           <IDiff />
@@ -150,7 +167,13 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
 
       <div className="card-foot">
         <div className="merge-state">
-          {merged ? (
+          {reverted ? (
+            <span className="state-line mute" title={fmtFull(p.revertedAt!)}>
+              <IUndo size={14} />
+              合并已撤回 · {fmtHM(p.revertedAt!)}
+              {p.revertCommit && <span className="mono"> · {p.revertCommit.slice(0, 7)}</span>}
+            </span>
+          ) : merged ? (
             <span className="state-line ok" title={fmtFull(p.mergedAt!)}>
               <IMerge size={14} />
               {p.mergedWith ? "随同一分支的另一张卡合并" : "已合并到主分支"} · {fmtHM(p.mergedAt!)}
@@ -191,6 +214,17 @@ export function ArtifactCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
               onClick={() => document.querySelector(`[data-ev="${p.supersededBy}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" })}
             >
               看新卡
+            </button>
+          )}
+          {merged && !p.mergedWith && (p.mergeCommit || reverted) && (
+            <button
+              className={cx("btn sm", !reverted && "danger-ghost")}
+              disabled={busy !== null}
+              onClick={() => void run(reverted ? "redo" : "undo")}
+              title={reverted ? "把撤回的改动重新加回来" : "加一个反向提交撤掉这次合并（不改写历史）"}
+            >
+              {busy === "undo" || busy === "redo" ? <ISpinner size={14} /> : reverted ? <IMerge size={14} /> : <IUndo size={14} />}
+              {reverted ? "重新合并" : "撤回合并"}
             </button>
           )}
           {!merged && !superseded && (
@@ -266,6 +300,34 @@ function ChangesCard({ p }: { p: ArtifactPayload }) {
           <button className="btn sm ghost" onClick={() => setAll((v) => !v)}>
             {all ? "收起" : `还有 ${files.length - 8} 个文件`}
           </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 已批准（含自动通过）的权限卡：连着的几张收成一行，点开再看 */
+export function ApprovedGroup({ events, ctx }: { events: GroupEvent[]; ctx: EvCtx }) {
+  const [open, setOpen] = useState(false);
+  const ps = events.map((e) => e.payload as ApprovalPayload);
+  const auto = ps.every((p) => p.auto);
+  const verb = auto ? "自动通过" : "已批准";
+  const label = ps.length === 1 ? `${verb}：${ps[0]!.action}` : `${verb} ${ps.length} 个权限请求：${ps.map((p) => p.action).join(" · ")}`;
+  return (
+    <div className={cx("approved-group", open && "open")}>
+      <button className="approved-toggle" aria-expanded={open} title={open ? "收起" : "展开看详情"} onClick={() => setOpen((v) => !v)}>
+        <ICheck size={12} className="approved-ico" />
+        <span className="approved-label">{label}</span>
+        <span className="approved-more">
+          {open ? "收起" : "展开"}
+          <IChevronRight size={12} />
+        </span>
+      </button>
+      {open && (
+        <div className="approved-cards">
+          {events.map((e) => (
+            <ApprovalCard key={e.id} ev={e} ctx={ctx} />
+          ))}
         </div>
       )}
     </div>

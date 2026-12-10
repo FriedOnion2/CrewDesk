@@ -2178,6 +2178,21 @@ input[type="radio"] {
   color: var(--ink);
   overflow-wrap: anywhere;
 }
+/* 消息里提到、确实存在的文件：点一下用默认程序打开 */
+.md-file {
+  color: var(--accent-text);
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.md-file:hover {
+  text-decoration-style: solid;
+}
+.md-file .md-code {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+}
 .mention {
   color: var(--accent-text);
   background: var(--accent-soft);
@@ -3073,6 +3088,50 @@ input[type="radio"] {
   font-weight: 550;
   color: var(--ink-2);
 }
+.approved-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 8px 2px 6px;
+  border-radius: var(--r-sm);
+  color: var(--ink-3);
+  font-size: var(--fs-xs);
+  line-height: 20px;
+}
+.approved-toggle:hover {
+  background: var(--sunken);
+  color: var(--ink-2);
+}
+.approved-ico {
+  flex: none;
+  color: var(--ok);
+}
+.approved-label {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.approved-more {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--accent-text);
+}
+.approved-more svg {
+  transition: transform 0.15s;
+}
+.approved-group.open .approved-more svg {
+  transform: rotate(90deg);
+}
+.approved-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
 .approval-detail {
   margin: 0 12px 10px 50px;
   padding: 8px 10px;
@@ -3577,6 +3636,20 @@ input[type="radio"] {
 .task-main {
   flex: 1;
   min-width: 0;
+}
+.task-cancel {
+  flex: none;
+  align-self: flex-start;
+  opacity: 0;
+}
+.task:hover .task-cancel,
+.task-cancel:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .task-cancel {
+    opacity: 1;
+  }
 }
 .task-title {
   font-weight: 550;
@@ -5910,4 +5983,49 @@ button.queue.on {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* 撤回了合并的 diff 卡：淡一点，像被取代的卡 */
+.diff-card.reverted .card-title,
+.diff-card.reverted .card-sec,
+.diff-card.reverted .files {
+  opacity: 0.6;
+}
+.diff-card.reverted .card-title {
+  text-decoration: line-through;
+  text-decoration-color: var(--ink-3);
+}
+
+/* 网页预览与截图对话框：地址候选 */
+.preview-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -4px 0 10px;
+}
+.preview-suggest .chip {
+  padding: 0 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+.preview-suggest .chip em {
+  font-style: normal;
+  color: var(--ink-3);
+}
+
+/* 群设置项多了：窗口矮时在弹层里滚动，保存按钮不会掉到屏幕外 */
+.popover.group-settings {
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.popover.group-settings .popover-foot {
+  position: sticky;
+  bottom: -16px;
+  margin: 0 -16px -16px;
+  padding: 10px 16px 16px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
 }
