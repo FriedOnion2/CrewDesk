@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareVersions, findClaude, STDIN_MCP_MIN } from "../src/adapters/claude-bin.js";
-import { checkForUpdates, RELEASES_PAGE } from "../src/hub/updates.js";
+import { checkForUpdates, isReleasePage, RELEASES_PAGE } from "../src/hub/updates.js";
 
 test("版本比较只看数字段", () => {
   assert.ok(compareVersions("0.1.10", "0.1.9") > 0);
@@ -28,6 +28,12 @@ test("GitHub 上有更新的版本才提示，链接只放行发布页", async (
 
   const odd = await checkForUpdates({ appVersion: "0.1.9", fetch: fakeFetch({ tag_name: "v0.2.0", html_url: "https://evil.example/x" }) });
   assert.equal(odd[0]!.action?.url, RELEASES_PAGE);
+
+  // 改名前的地址也放行（GitHub 会跳过去），别的站一律不放
+  assert.ok(isReleasePage("https://github.com/FriedOnion2/ai-workgroup/releases/tag/v0.1.10"));
+  assert.ok(isReleasePage(`${RELEASES_PAGE}/tag/v0.1.11`));
+  assert.ok(!isReleasePage("https://github.com/FriedOnion2/CrewDesk/releases.evil.example"));
+  assert.ok(!isReleasePage("https://evil.example/FriedOnion2/CrewDesk/releases"));
 
   assert.deepEqual(await checkForUpdates({ appVersion: "0.1.9", fetch: fakeFetch({ tag_name: "v0.1.9" }) }), []);
   assert.deepEqual(await checkForUpdates({ appVersion: "0.1.9", fetch: fakeFetch({ tag_name: "v0.3.0", prerelease: true }) }), []);

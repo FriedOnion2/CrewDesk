@@ -240,7 +240,7 @@ export interface GroupToolDef {
 export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "post_message",
-    description: "在 AI 工作群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。",
+    description: "在群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。",
     shape: { text: z.string().min(1), mentions: z.array(z.string()).optional() },
     run: (b, who, { text, mentions }: { text: string; mentions?: string[] }) => b.postMessage(who, text, mentions ?? []),
   },

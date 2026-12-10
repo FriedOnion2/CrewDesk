@@ -9,7 +9,7 @@ import { ClaudeAdapter } from "../adapters/claude.js";
 import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
 import { Hub } from "../hub/hub.js";
-import { checkForUpdates, RELEASES_PAGE } from "../hub/updates.js";
+import { checkForUpdates, isReleasePage } from "../hub/updates.js";
 import { THEME_MODES, type HubApi, type HubMethod, type ThemeMode } from "../shared/types.js";
 import { runLiveTest } from "./livetest.js";
 import { runSelfTest } from "./selftest.js";
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
   const updates = process.env.AIWG_SELFTEST_OUT ? Promise.resolve([]) : checkForUpdates({ appVersion: app.getVersion(), claude: () => findClaude() });
   ipcMain.handle("aiwg:checkUpdates", () => updates);
   ipcMain.handle("aiwg:openReleasePage", async (_e, url: unknown) => {
-    if (typeof url !== "string" || !(url === RELEASES_PAGE || url.startsWith(RELEASES_PAGE + "/"))) throw new Error("只能打开群匠的发布页");
+    if (!isReleasePage(url)) throw new Error("只能打开群匠的发布页");
     await shell.openExternal(url);
   });
 

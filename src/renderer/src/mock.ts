@@ -854,7 +854,7 @@ class MockHub implements HubApi {
     g.fillRect(0, 0, 120, 300);
     g.fillStyle = "#222";
     g.font = "20px sans-serif";
-    g.fillText("AI 工作群（示例截图）", 140, 50);
+    g.fillText("群匠（示例截图）", 140, 50);
     const blob = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), "image/png"));
     return { name: "群窗口截图.png", mime: "image/png", data: new Uint8Array(await blob.arrayBuffer()) };
   }
@@ -1501,7 +1501,7 @@ export function createMockBridge(): AiwgBridge {
     checkUpdates: async () =>
       new URLSearchParams(location.search).has("updates")
         ? [
-            { id: "app-0.2.0", text: "群匠有新版本 v0.2.0（你现在用的是 v0.1.10）", action: { label: "去下载", url: "https://github.com/FriedOnion2/ai-workgroup/releases" } },
+            { id: "app-0.2.0", text: "群匠有新版本 v0.2.0（你现在用的是 v0.1.10）", action: { label: "去下载", url: "https://github.com/FriedOnion2/CrewDesk/releases" } },
             { id: "claude-old", text: "你的 Claude Code 是 2.1.311，比较旧（群匠要 2.1.326 起），先用兼容方式连它。建议在终端运行下面的命令更新：", command: "claude update" },
           ]
         : [],

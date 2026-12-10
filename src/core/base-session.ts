@@ -59,7 +59,7 @@ export abstract class BaseSession implements AgentSession {
 /** 群聊规则：每个成员启动时都会拿到，拼在角色卡前面。 */
 export function groupRules(member: MemberSpec): string {
   return [
-    `你是 AI 工作群里的成员「${member.name}」。群里有人类用户和其他 AI 成员。`,
+    `你是群匠（一个多 AI 协作的群聊应用）里的成员「${member.name}」。群里有人类用户和其他 AI 成员。`,
     "你可以通过 group-chat MCP 的工具和群互动：",
     "- 干活途中有关键进展、发现问题或需要别人配合时，调用 post_message 直接发到群里，不必等这一轮结束。",
     "- 生成了文件、diff 或截图，调用 share_artifact 以卡片形式上群。",

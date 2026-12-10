@@ -2,8 +2,15 @@ import type { ClaudeInstall } from "../adapters/claude-bin.js";
 import { compareVersions, STDIN_MCP_MIN } from "../adapters/claude-bin.js";
 import type { UpdateNotice } from "../shared/types.js";
 
-export const RELEASES_PAGE = "https://github.com/FriedOnion2/ai-workgroup/releases";
-const LATEST_API = "https://api.github.com/repos/FriedOnion2/ai-workgroup/releases/latest";
+export const RELEASES_PAGE = "https://github.com/FriedOnion2/CrewDesk/releases";
+/** 仓库改名前的地址：GitHub 会跳到新仓库，老版本弹的卡片里还是它 */
+const LEGACY_RELEASES_PAGE = "https://github.com/FriedOnion2/ai-workgroup/releases";
+const LATEST_API = "https://api.github.com/repos/FriedOnion2/CrewDesk/releases/latest";
+
+/** 「去下载」只放行群匠自己的发布页 */
+export function isReleasePage(url: unknown): url is string {
+  return typeof url === "string" && [RELEASES_PAGE, LEGACY_RELEASES_PAGE].some((p) => url === p || url.startsWith(p + "/"));
+}
 
 export interface UpdateCheckDeps {
   appVersion: string;
@@ -28,7 +35,7 @@ async function appNotice(deps: UpdateCheckDeps): Promise<UpdateNotice | null> {
   const rel = (await res.json()) as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
   const latest = rel.tag_name?.replace(/^v/i, "");
   if (!latest || rel.draft || rel.prerelease || compareVersions(latest, deps.appVersion) <= 0) return null;
-  const url = rel.html_url?.startsWith(RELEASES_PAGE) ? rel.html_url : RELEASES_PAGE;
+  const url = isReleasePage(rel.html_url) ? rel.html_url : RELEASES_PAGE;
   return { id: `app-${latest}`, text: `群匠有新版本 v${latest}（你现在用的是 v${deps.appVersion}）`, action: { label: "去下载", url } };
 }
 
