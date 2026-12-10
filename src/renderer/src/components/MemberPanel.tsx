@@ -39,6 +39,7 @@ function todayOf(rt: MemberRuntime | undefined): { input: number; output: number
 }
 
 import { MemberEditor } from "./MemberEditor";
+import { MilestonePanel, useMilestones } from "./MilestonePanel";
 import { TaskPanel } from "./TaskPanel";
 import { FilesPanel } from "./FilesPanel";
 
@@ -260,13 +261,14 @@ function GroupUsage({ snap, members }: { snap: GroupSnapshot; members: Member[] 
 
 export function MemberPanel({ snap }: { snap: GroupSnapshot }) {
   const [editing, setEditing] = useState<Member | "new" | null>(null);
-  const [tab, setTab] = useState<"members" | "tasks" | "files">("members");
+  const [tab, setTab] = useState<"members" | "tasks" | "milestones" | "files">("members");
+  const milestones = useMilestones(snap);
   const members = snap.members.filter((m) => !m.removed).sort((a, b) => a.createdAt - b.createdAt);
   const editingMember = editing && editing !== "new" ? (snap.members.find((m) => m.id === editing.id) ?? editing) : null;
   const openTasks = snap.tasks.filter((t) => !t.cancelled && (t.status !== "done" || t.proposed)).length;
   const proposed = snap.tasks.filter((t) => !t.cancelled && t.proposed).length;
   return (
-    <aside className="rail" aria-label="成员、任务与文件">
+    <aside className="rail" aria-label="成员、任务、成果与文件">
       <div className="rail-tabs" role="tablist">
         <button role="tab" aria-selected={tab === "members"} className={cx(tab === "members" && "on")} onClick={() => setTab("members")}>
           成员 <span className="count">{members.length}</span>
@@ -274,6 +276,9 @@ export function MemberPanel({ snap }: { snap: GroupSnapshot }) {
         <button role="tab" aria-selected={tab === "tasks"} className={cx(tab === "tasks" && "on")} onClick={() => setTab("tasks")}>
           任务 <span className="count">{openTasks}</span>
           {proposed > 0 && <i className="rail-dot" title={`${proposed} 个提议等你确认`} />}
+        </button>
+        <button role="tab" aria-selected={tab === "milestones"} className={cx(tab === "milestones" && "on")} onClick={() => setTab("milestones")} title="阶段性成果：做完的任务、合并的改动、采纳的结论">
+          成果 {milestones?.length ? <span className="count">{milestones.length}</span> : null}
         </button>
         <button role="tab" aria-selected={tab === "files"} className={cx(tab === "files" && "on")} onClick={() => setTab("files")} title="成员分享的产物、你上传的附件、项目目录">
           文件
@@ -305,6 +310,8 @@ export function MemberPanel({ snap }: { snap: GroupSnapshot }) {
         </div>
       ) : tab === "tasks" ? (
         <TaskPanel snap={snap} />
+      ) : tab === "milestones" ? (
+        <MilestonePanel snap={snap} items={milestones} />
       ) : (
         <FilesPanel key={snap.group.id} snap={snap} />
       )}

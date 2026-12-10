@@ -433,6 +433,23 @@ export interface InboxItem {
   conflict?: boolean;
 }
 
+/** 「成果」栏里的一项：做完的任务、合并的改动、直接改好的文件（不建仓库的群）、采纳的讨论结论 */
+export interface Milestone {
+  kind: "task" | "merge" | "changes" | "conclusion";
+  /** 列表里的唯一键 */
+  key: string;
+  topicId: string;
+  /** 谁做的：任务的负责人、交改动的成员；讨论结论是 null */
+  memberId: string | null;
+  /** 落地的时间：任务完成、合并、改好、采纳 */
+  at: number;
+  title: string;
+  detail?: string;
+  eventId?: number;
+  taskId?: string;
+  discussionId?: string;
+}
+
 /** 文件区里的一项：成员分享的产物、改动清单、diff 卡，或你上传的附件 */
 export interface GroupFileItem {
   eventId: number;
@@ -559,6 +576,8 @@ export interface HubApi {
   captureWindow(): Promise<AttachmentUpload>;
   /** 等你处理的事：审批、派活提议、待合并的 diff 卡、待采纳的讨论结论（新的在前） */
   listInbox(groupId: string): Promise<InboxItem[]>;
+  /** 「成果」栏：这个群已经落地的东西，新的在前 */
+  listMilestones(groupId: string): Promise<Milestone[]>;
   // 文件区（只读：项目目录、成员工作区、群附件）
   listGroupFiles(groupId: string): Promise<GroupFileItem[]>;
   listProjectDir(groupId: string, relPath: string): Promise<DirEntry[]>;

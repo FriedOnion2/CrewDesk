@@ -24,6 +24,7 @@ import {
   type HandOffInput,
   type RemoteStatus,
   type InboxItem,
+  type Milestone,
   type Discussion,
   type DiscussionPayload,
   type EventPayload,
@@ -52,6 +53,7 @@ import { branchFor, MemberRunner, readSpec, type RunnerHost } from "./runner.js"
 import { Store } from "./store.js";
 import { personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
+import { collectMilestones } from "../shared/milestones.js";
 import { ApiProviderStore, type SecretBox } from "./api-providers.js";
 import { ApiAdapter, detectFormats, sdkBaseUrl, testConnection } from "../adapters/api/index.js";
 import { AcpAdapter, probeAcpAgent } from "../adapters/acp.js";
@@ -1058,6 +1060,15 @@ export class Hub implements HubApi, RunnerHost {
       });
     }
     return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async listMilestones(groupId: string): Promise<Milestone[]> {
+    this.group(groupId);
+    return collectMilestones({
+      events: this.store.listEvents(groupId, { kinds: ["artifact"] }),
+      tasks: this.store.listTasks(groupId),
+      discussions: this.store.listDiscussions(groupId),
+    });
   }
 
   // ======================= HubApi：文件区 =======================

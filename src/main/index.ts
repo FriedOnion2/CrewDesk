@@ -31,6 +31,7 @@ const METHODS = [
   "openAttachment",
   "captureWindow",
   "listInbox",
+  "listMilestones",
   "listGroupFiles",
   "listProjectDir",
   "previewGroupFile",

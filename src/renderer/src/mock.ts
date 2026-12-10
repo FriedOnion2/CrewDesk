@@ -19,6 +19,7 @@ import type {
   RemoteStatus,
   HandOffInput,
   InboxItem,
+  Milestone,
   DirEntry,
   FilePreview,
   GroupFileItem,
@@ -54,6 +55,7 @@ import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../shared/types.js";
 import { BUILTIN_ROLES, composeRoleCard, sameRoleIds, suggestedTierOf } from "../../shared/roles.js";
 import { EARLIER_PAGE, SNAPSHOT_LIMIT } from "./store";
 import { matchesTerms, searchIdOf, searchTerms } from "../../shared/search.js";
+import { collectMilestones } from "../../shared/milestones.js";
 /** 本机今天的日期 */
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
@@ -480,6 +482,9 @@ class MockHub implements HubApi {
       { ...r, hops: 1, createdAt: tick() },
     );
     this.addEvent(g.id, main.id, neon.id, "artifact", { type: "file", title: "SPEC.md", path: "SPEC.md", note: "§2 模块地图 · §5 拆分建议" } satisfies ArtifactPayload, { ...r, hops: 1, createdAt: tick() });
+    // 「成果」栏的示例：一张早先已经合并的 diff 卡
+    const setupAt = tick();
+    this.addEvent(g.id, main.id, astra.id, "artifact", { type: "diff", title: "接入 Vitest，补上 store 的单测", path: "vitest.config.ts", diff: SAMPLE_DIFF, branch: "aiwg/astra-test", stat: "3 个文件 +58 −2", mergeCheck: "clean", mergedAt: setupAt + 60_000 } satisfies ArtifactPayload, { ...r, hops: 1, createdAt: setupAt });
 
     const t1: Task = { id: "task-1", groupId: g.id, topicId: main.id, code: "T-1", title: "画模块地图", ownerId: neon.id, status: "done", acceptance: "SPEC.md 里有模块地图", scopeGlobs: [], assignedBy: null, proposed: false, createdAt: t0, updatedAt: t };
     const t3: Task = { id: "task-3", groupId: g.id, topicId: main.id, code: "T-3", title: "实现登录表单", ownerId: astra.id, status: "doing", acceptance: "失败时清 token；测试全过", scopeGlobs: ["src/pages/Login.tsx", "src/auth/**"], assignedBy: opus.id, proposed: false, createdAt: t, updatedAt: t };
@@ -828,6 +833,14 @@ class MockHub implements HubApi {
       if (d.groupId === groupId && d.status === "done" && d.conclusion && !d.adoptedAt) items.push({ kind: "conclusion", key: "c" + d.id, discussionId: d.id, topicId: d.topicId, memberId: null, createdAt: d.createdAt, title: "讨论「" + d.question.slice(0, 60) + "」有结论了", detail: d.conclusion.slice(0, 300) });
     }
     return items.sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async listMilestones(groupId: string): Promise<Milestone[]> {
+    return collectMilestones({
+      events: this.events.filter((e) => e.groupId === groupId),
+      tasks: this.tasks.filter((t) => t.groupId === groupId),
+      discussions: this.discussions.filter((d) => d.groupId === groupId),
+    });
   }
 
   async captureWindow(): Promise<AttachmentUpload> {

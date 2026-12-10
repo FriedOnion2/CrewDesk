@@ -1084,3 +1084,21 @@ test("交接：任务改派、交接说明、分支改动跟过去；成员自�
     await hub.close();
   }
 });
+
+test("成果栏：任务做完才出现，改回未完成就消失", async () => {
+  const { hub, group, topicId } = await setup([draft("Astra")], { dispatchMode: "manual" });
+  try {
+    const t = await hub.createTask(group.id, { topicId, title: "写 README", ownerId: null, acceptance: "", scopeGlobs: [] });
+    assert.deepEqual(await hub.listMilestones(group.id), []);
+    await hub.updateTask(t.id, { status: "done" });
+    const ms = await hub.listMilestones(group.id);
+    assert.equal(ms.length, 1);
+    assert.equal(ms[0]!.kind, "task");
+    assert.equal(ms[0]!.taskId, t.id);
+    assert.match(ms[0]!.title, /T-1「写 README」/);
+    await hub.updateTask(t.id, { status: "doing" });
+    assert.deepEqual(await hub.listMilestones(group.id), []);
+  } finally {
+    await hub.close();
+  }
+});
