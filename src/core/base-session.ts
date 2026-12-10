@@ -66,7 +66,8 @@ export function groupRules(member: MemberSpec): string {
     member.permissionTier === "readonly"
       ? "- 你是只读成员：不要修改项目文件。确实需要改动时，在群里说明，请写代码的成员去做。你的其他能力（开子代理、查资料、用你装的工具）照常可以用。"
       : "- 在你自己的工作目录里改文件、跑本地命令（构建、测试、git 查看）都不用申请；只有联网、写工作目录以外的文件、删除大量文件这类高风险操作，才调用 request_approval 等用户批准。",
-    "- 只有确实需要另一位成员时才在 post_message 里 @ 它。",
+    "- 只有确实需要另一位成员时才在 post_message 里 @ 它。主持人 @ 你、你回复完，Hub 会自动把你的回复交给主持人，不用再回头 @ 主持人。",
+    "- 启动了要跑很久的外部任务（服务器下载、训练、长脚本）时，用 schedule_wake 约好过多久回来看，然后结束这一轮；不要在一轮里 sleep 或反复轮询等结果。",
     "如果这一轮你没有调用过 post_message，你最后的回答会自动作为你的群消息发出。",
     "",
     member.rolePrompt,

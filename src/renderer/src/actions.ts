@@ -158,6 +158,26 @@ export async function jumpToEvent(ev: Pick<GroupEvent, "id" | "topicId" | "group
   return false;
 }
 
+/** 点了消息里的「#1443」：在当前群里找到那一条跳过去（没加载的话问 Hub 它在哪个话题） */
+export async function jumpToRef(id: number): Promise<void> {
+  const s = getState();
+  if (!s.snap) return;
+  const groupId = s.snap.group.id;
+  const local = s.snap.events.find((e) => e.id === id);
+  if (local) {
+    await jumpToEvent(local);
+    return;
+  }
+  let hit: GroupEvent | undefined;
+  try {
+    hit = (await hub("searchEvents", groupId, `#${id}`, { limit: 1 })).find((e) => e.id === id);
+  } catch {
+    return;
+  }
+  if (hit) await jumpToEvent(hit);
+  else toast(`这个群里没有 #${id}`, "info");
+}
+
 /** 把 Hub 返回的新版事件直接落地（不等推送） */
 export function patchEventLocally(ev: GroupEvent): void {
   dispatch({ type: "hub", u: { type: "event_patch", event: ev } });

@@ -5740,6 +5740,35 @@ button.queue.on {
 .mem-stale .btn {
   flex: none;
 }
+.mem-wake {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 4px 4px 8px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--ink-2);
+  font-size: var(--fs-xs);
+  line-height: 17px;
+}
+.mem-wake > span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mem-wake svg {
+  flex: none;
+  color: var(--accent);
+}
+.mem-wake .btn {
+  flex: none;
+}
 .rail-usage {
   color: var(--ink-3);
   cursor: help;
@@ -6028,4 +6057,52 @@ button.queue.on {
   padding: 10px 16px 16px;
   background: var(--surface);
   border-top: 1px solid var(--line);
+}
+
+/* 消息编号：成员说的「#1443」就是这个；点了插进输入框 */
+.ev-no {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  margin: 0;
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  color: var(--ink-4);
+  cursor: pointer;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.ev-no:hover {
+  color: var(--ink-2);
+  background: var(--hover, rgba(127, 127, 127, 0.12));
+}
+.gut-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0;
+}
+.gut-meta .ev-no {
+  padding: 0;
+  line-height: 14px;
+  font-size: 10.5px;
+}
+.u.me-u .ev-no {
+  align-self: flex-end;
+}
+/* 正文里引用的「#1443」：点了跳过去 */
+.ev-ref {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: var(--accent, #4c5fff);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.ev-ref:hover {
+  text-decoration: underline;
 }

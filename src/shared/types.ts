@@ -41,6 +41,11 @@ export interface Group {
    */
   wakeHostOnTaskDone?: boolean;
   /**
+   * 主持人 @ 了几位成员后，等它们都回复完（或最多等一阵），把回复一次交给主持人接着推进，
+   * 成员不用再回头 @ 主持人。每条消息链最多自动叫回 MAX_HOST_COLLECT_WAKES 次。旧数据没有这个字段，按开处理。
+   */
+  hostCollect?: boolean;
+  /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
    * false 时不建仓库：成员直接在项目目录里改，每轮结束列出改了哪些文件。旧数据没有这个字段，按 true 处理。
    */
@@ -162,6 +167,9 @@ export interface MemberRuntime {
   branch: string | null;
   /** 写代码成员自己的端口段起点（共 PORT_BLOCK 个），起 dev server 用，避免和别的成员撞端口 */
   portBase?: number;
+  /** 成员用 schedule_wake 约好的回来时间（毫秒时间戳）和要回来做什么 */
+  wakeAt?: number;
+  wakeNote?: string;
   /** 累计用量 */
   usage: Usage;
   turns: number;
@@ -199,7 +207,7 @@ export interface QueuedWake {
   topicId: string;
   /** 为什么叫醒它（第一行） */
   reason: string;
-  kind: "message" | "task" | "host_task" | "discussion" | "resume" | "other";
+  kind: "message" | "task" | "host_task" | "host_collect" | "scheduled" | "discussion" | "resume" | "other";
   /** 合并进来的触发消息数 */
   triggers: number;
 }
@@ -304,6 +312,12 @@ export interface ArtifactPayload {
 
 /** 每位写代码成员分到的端口个数 */
 export const PORT_BLOCK = 10;
+/** 主持人 @ 成员后自动把回复交回给主持人，每条消息链最多几次（防止没人发话时一直转下去） */
+export const MAX_HOST_COLLECT_WAKES = 6;
+/** schedule_wake 最远能约多久以后（分钟） */
+export const MAX_SCHEDULE_WAKE_MIN = 720;
+/** 你没发话的情况下，一位成员最多连续自己约几次回来 */
+export const MAX_SELF_WAKES = 24;
 export interface ApprovalPayload {
   action: string;
   detail: string;
@@ -591,7 +605,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
@@ -676,6 +690,8 @@ export interface HubApi {
   confirmTask(taskId: string, accept: boolean): Promise<void>;
   /** 取消一个没做完的任务：负责人在做的话会收到通知停下 */
   cancelTask(taskId: string, reason?: string): Promise<void>;
+  /** 取消成员用 schedule_wake 约好的回来时间 */
+  cancelScheduledWake(memberId: string): Promise<void>;
   /** 合并 diff 卡（只有你点才会合并） */
   mergeArtifact(eventId: number): Promise<GroupEvent>;
   /** 撤回一次合并：加一个反向提交（git revert），不改写历史 */

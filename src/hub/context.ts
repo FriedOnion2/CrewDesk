@@ -157,7 +157,7 @@ export function buildWakePrompt(c: WakeContext): string {
   parts.push(`[工作目录] ${c.workspaceNote}`);
   parts.push(`[这次叫你] ${c.reason}`);
   parts.push(
-    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
+    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
   );
   return parts.join("\n\n");
 }

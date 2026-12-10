@@ -5,7 +5,7 @@ import { confirmDialog, fire, hub, toast } from "../actions";
 import { useApp } from "../store";
 import { cx, fmtTokens, initials, memberColor, providerLabel, roleName } from "../util";
 import { Avatar, Menu, StateDot, VendorTag } from "./common";
-import { IBranch, ICard, IEdit, IHandoff, IInterrupt, ILock, IPause, IPlay, IPlus, IRefresh, IStar, IX } from "./icons";
+import { IBranch, ICard, IClock, IEdit, IHandoff, IInterrupt, ILock, IPause, IPlay, IPlus, IRefresh, IStar, IX } from "./icons";
 import { HandoffDialog } from "./HandoffDialog";
 
 /** 上下文占用条：不知道窗口时只显示用了多少 */
@@ -227,6 +227,17 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
           </>
         )}
       </dl>
+      {rt?.wakeAt ? (
+        <div className="mem-wake" role="status">
+          <span title={rt.wakeNote}>
+            <IClock size={12} />
+            {wakeTime(rt.wakeAt)} 回来{rt.wakeNote ? `：${rt.wakeNote}` : ""}
+          </span>
+          <button className="btn xs ghost" title="取消这次约好的回来" onClick={() => fire("cancelScheduledWake", m.id)}>
+            <IX size={12} />
+          </button>
+        </div>
+      ) : null}
       {rt?.configStale?.length ? (
         <div className="mem-stale" role="status">
           <span title={rt.configStale.join("\n")}>本机配置改过（{rt.configStale.join("、")}），开新会话才生效</span>
@@ -318,4 +329,11 @@ export function MemberPanel({ snap }: { snap: GroupSnapshot }) {
       {editing && <MemberEditor key={editing === "new" ? "new" : editing.id} snap={snap} member={editingMember} onClose={() => setEditing(null)} />}
     </aside>
   );
+}
+
+/** 约好回来的钟点：今天的只写 HH:MM */
+function wakeTime(ms: number): string {
+  const d = new Date(ms);
+  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
 }

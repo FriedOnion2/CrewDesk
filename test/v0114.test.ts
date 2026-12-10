@@ -1,0 +1,210 @@
+// v0.1.14：主持人 @ 的成员回复完后自动交回主持人；成员用 schedule_wake 约时间回来
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Hub } from "../src/hub/hub.js";
+import type { GroupEvent, MemberDraft, MemberRuntime, MessagePayload } from "../src/shared/types.js";
+import { FakeAdapter, waitFor } from "./fake-adapter.js";
+
+function tmp(prefix: string): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function draft(name: string, over: Partial<MemberDraft> = {}): MemberDraft {
+  return { providerId: "fake", name, model: "fake-1", effort: "low", roleIds: ["implementer"], roleExtra: "", permissionTier: "readonly", ...over };
+}
+
+async function setup(members: MemberDraft[], adapter: FakeAdapter, dbPath = join(tmp("awg-0114-db-"), "hub.db"), hostIndex?: number) {
+  process.env.AIWG_WORKSPACES ??= tmp("awg-0114-ws-");
+  const hub = new Hub({ dbPath, adapters: [adapter], modelsFile: join(tmp("awg-0114-m-"), "m.json"), watchModels: false, maxConcurrentPerProvider: 3 });
+  await hub.start();
+  const events: GroupEvent[] = [];
+  const runtimes = new Map<string, MemberRuntime>();
+  hub.onUpdate((u) => {
+    if (u.type === "event") events.push(u.event);
+    if (u.type === "event_patch") {
+      const i = events.findIndex((e) => e.id === u.event.id);
+      if (i >= 0) events[i] = u.event;
+    }
+    if (u.type === "runtime") runtimes.set(u.runtime.memberId, u.runtime);
+  });
+  const root = join(tmp("awg-0114-proj-"), "proj");
+  const group = await hub.createGroup({ name: "收回复群", rootDir: root, goal: "", dispatchMode: "auto", members, useGit: false, ...(hostIndex !== undefined ? { hostIndex } : {}) });
+  const snap = await hub.getSnapshot(group.id);
+  const topicId = snap.topics[0]!.id;
+  const idOf = (name: string) => snap.members.find((m) => m.name === name)!.id;
+  const sysTexts = () => events.filter((e) => e.kind === "system").map((e) => (e.payload as { text: string }).text);
+  const msgsOf = (name: string | null) => events.filter((e) => e.kind === "message" && e.memberId === (name === null ? null : idOf(name)));
+  return { hub, group, topicId, events, runtimes, idOf, sysTexts, msgsOf };
+}
+
+test("主持人 @ 了两位成员：两人都回完后主持人被叫回一次，带上两条回复", async () => {
+  const adapter = new FakeAdapter();
+  let hostTurns = 0;
+  adapter.scripts.set("Lead", async (c) => {
+    hostTurns++;
+    if (hostTurns === 1) await c.tool("post_message", { text: "请两位评审方案", mentions: ["Sol", "Astra"] });
+    else c.say("[不发言]");
+  });
+  adapter.scripts.set("Sol", async (c) => c.say("Sol：方案可以"));
+  adapter.scripts.set("Astra", async (c) => {
+    await new Promise((r) => setTimeout(r, 300));
+    c.say("Astra：第 3 步要改");
+  });
+  const { hub, group, topicId, msgsOf } = await setup([draft("Lead", { roleIds: ["host"] }), draft("Sol"), draft("Astra")], adapter, undefined, 0);
+  try {
+    await hub.sendMessage(group.id, topicId, "开始吧");
+    await waitFor(() => hostTurns >= 2, 10000, "主持人被叫回");
+    const replies = [...msgsOf("Sol"), ...msgsOf("Astra")].map((e) => e.id);
+    assert.equal(replies.length, 2);
+    const prompts = adapter.promptsOf("Lead");
+    const back = prompts[1]!;
+    assert.match(back, /回复了/);
+    for (const id of replies) assert.ok(back.includes(`#${id}`), `叫回主持人的原因里有 #${id}`);
+    // 主持人这轮 [不发言]：不会再转下去
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(hostTurns, 2, "只叫回一次");
+    const ask = msgsOf("Lead")[0]!;
+    const d = (ask.payload as MessagePayload).delivery ?? {};
+    assert.ok(Object.values(d).every((s) => s === "replied"), JSON.stringify(d));
+  } finally {
+    await hub.close();
+  }
+});
+
+test("成员回复时自己 @ 了主持人：主持人只醒一次，不重复叫", async () => {
+  const adapter = new FakeAdapter();
+  let hostTurns = 0;
+  adapter.scripts.set("Lead", async (c) => {
+    hostTurns++;
+    if (hostTurns === 1) await c.tool("post_message", { text: "Sol 看一下", mentions: ["Sol"] });
+    else c.say("[不发言]");
+  });
+  adapter.scripts.set("Sol", async (c) => {
+    await c.tool("post_message", { text: "看完了，有问题", mentions: ["Lead"] });
+  });
+  const { hub, group, topicId } = await setup([draft("Lead", { roleIds: ["host"] }), draft("Sol")], adapter, undefined, 0);
+  try {
+    await hub.sendMessage(group.id, topicId, "开始吧");
+    await waitFor(() => hostTurns >= 2, 10000, "主持人被 @ 叫醒");
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(hostTurns, 2, "@ 已经叫醒过，收回复不再叫");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("关掉「把回复交回主持人」后，成员回复不叫醒主持人", async () => {
+  const adapter = new FakeAdapter();
+  let hostTurns = 0;
+  adapter.scripts.set("Lead", async (c) => {
+    hostTurns++;
+    await c.tool("post_message", { text: "Sol 看一下", mentions: ["Sol"] });
+  });
+  let solDone = false;
+  adapter.scripts.set("Sol", async (c) => {
+    c.say("看完了");
+    solDone = true;
+  });
+  const { hub, group, topicId, sysTexts } = await setup([draft("Lead", { roleIds: ["host"] }), draft("Sol")], adapter, undefined, 0);
+  try {
+    await hub.updateGroup(group.id, { hostCollect: false });
+    assert.ok(sysTexts().some((t) => /不再自动叫回主持人/.test(t)));
+    await hub.sendMessage(group.id, topicId, "开始吧");
+    await waitFor(() => solDone, 10000, "Sol 回复");
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(hostTurns, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("schedule_wake：约好时间、群里有记录、到点叫醒、可以取消，急停清掉", async () => {
+  const adapter = new FakeAdapter();
+  const results: string[] = [];
+  let turns = 0;
+  adapter.scripts.set("Sol", async (c) => {
+    turns++;
+    if (turns === 1) results.push(await c.tool("schedule_wake", { minutes: 40, note: "看服务器下载跑完没有" }));
+    c.say(turns === 1 ? "下载开始了，40 分钟后回来看" : "回来看了：下载完成");
+  });
+  const { hub, group, topicId, runtimes, idOf, sysTexts } = await setup([draft("Sol")], adapter);
+  try {
+    await hub.sendMessage(group.id, topicId, "@Sol 开始下载");
+    await waitFor(() => turns === 1 && results.length === 1, 10000, "约好时间");
+    assert.match(results[0]!, /叫醒你/);
+    assert.ok(sysTexts().some((t) => /Sol 约了 40 分钟后.*看服务器下载跑完没有/.test(t)));
+    const sol = idOf("Sol");
+    const rt = runtimes.get(sol)!;
+    assert.ok(rt.wakeAt && rt.wakeAt > Date.now() + 39 * 60_000, "成员卡上显示回来时间");
+    assert.equal(rt.wakeNote, "看服务器下载跑完没有");
+    assert.ok(hub.store.getSetting<Record<string, unknown>>("scheduledWakes")?.[sol], "存下来了，重启接着算");
+
+    // 到点（直接触发定时器的回调）
+    (hub as unknown as { fireScheduledWake(id: string): void }).fireScheduledWake(sol);
+    await waitFor(() => turns === 2, 10000, "到点叫醒");
+    assert.match(adapter.promptsOf("Sol")[1]!, /到了你 .* 约的回来时间：看服务器下载跑完没有/);
+    assert.equal(runtimes.get(sol)!.wakeAt, undefined, "叫醒后清掉");
+
+    // 再约一次，你手动取消
+    await new Promise((r) => setTimeout(r, 200));
+    (hub as unknown as { memberScheduleWake(who: { memberId: string }, a: { minutes: number; note?: string }): string }).memberScheduleWake({ memberId: sol }, { minutes: 5 });
+    assert.ok(runtimes.get(sol)!.wakeAt);
+    await hub.cancelScheduledWake(sol);
+    assert.equal(runtimes.get(sol)!.wakeAt, undefined);
+    assert.ok(sysTexts().some((t) => /你取消了 Sol 约好的/.test(t)));
+
+    // 急停清掉约定
+    (hub as unknown as { memberScheduleWake(who: { memberId: string }, a: { minutes: number }): string }).memberScheduleWake({ memberId: sol }, { minutes: 5 });
+    await hub.emergencyStop(group.id);
+    assert.equal(runtimes.get(sol)!.wakeAt, undefined);
+    assert.ok(sysTexts().some((t) => /取消了 1 个约好的回来时间/.test(t)));
+    assert.equal(hub.store.getSetting<Record<string, unknown>>("scheduledWakes")?.[sol], undefined);
+    assert.throws(() => (hub as unknown as { memberScheduleWake(who: { memberId: string }, a: { minutes: number }): string }).memberScheduleWake({ memberId: sol }, { minutes: 5 }), /冻结/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("schedule_wake：参数检查，你没发话时自己约的次数有上限", async () => {
+  const adapter = new FakeAdapter();
+  const { hub, idOf } = await setup([draft("Sol")], adapter);
+  const sched = (minutes: number) =>
+    (hub as unknown as { memberScheduleWake(who: { memberId: string }, a: { minutes: number }): string }).memberScheduleWake({ memberId: idOf("Sol") }, { minutes });
+  try {
+    assert.throws(() => sched(721), /720/);
+    assert.throws(() => sched(-1), /0–720/);
+    assert.match(sched(0), /没有约好/);
+    for (let i = 0; i < 24; i++) sched(10);
+    assert.throws(() => sched(10), /先停下来等用户/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("schedule_wake：软件关着时到点的，重启后几秒内叫醒", async () => {
+  const adapter = new FakeAdapter();
+  let turns = 0;
+  adapter.scripts.set("Sol", async (c) => {
+    turns++;
+    c.say("回来了");
+  });
+  const dbPath = join(tmp("awg-0114-db-"), "hub.db");
+  const first = await setup([draft("Sol")], adapter, dbPath);
+  const sol = first.idOf("Sol");
+  (first.hub as unknown as { memberScheduleWake(who: { memberId: string }, a: { minutes: number; note?: string }): string }).memberScheduleWake({ memberId: sol }, { minutes: 30, note: "看结果" });
+  const saved = first.hub.store.getSetting<Record<string, { at: number }>>("scheduledWakes")!;
+  first.hub.store.setSetting("scheduledWakes", { [sol]: { ...saved[sol]!, at: Date.now() - 60_000 } });
+  await first.hub.close();
+
+  const hub = new Hub({ dbPath, adapters: [adapter], modelsFile: join(tmp("awg-0114-m-"), "m.json"), watchModels: false });
+  await hub.start();
+  try {
+    await waitFor(() => turns === 1, 10000, "重启后叫醒");
+    assert.match(adapter.promptsOf("Sol")[0]!, /看结果/);
+  } finally {
+    await hub.close();
+  }
+});

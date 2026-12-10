@@ -10,7 +10,7 @@ export interface GroupPost {
   ts: number;
   memberId: string;
   memberName: string;
-  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "task_cancel" | "conclusion" | "handoff";
+  kind: "message" | "artifact" | "task_update" | "approval_request" | "task_create" | "task_cancel" | "schedule_wake" | "conclusion" | "handoff";
   body: Record<string, unknown>;
 }
 
@@ -49,6 +49,8 @@ export interface GroupBackend {
   cancelTask(who: Identity, args: { taskId: string; reason?: string }): Promise<string>;
   /** 截本机网页发到群里，返回图片文件路径 */
   capturePage(who: Identity, args: { url: string; title?: string }): Promise<string>;
+  /** 约个时间让 Hub 再叫醒自己（minutes 为 0 时取消） */
+  scheduleWake(who: Identity, args: { minutes: number; note?: string }): Promise<string>;
   /** 主持人给讨论写结论 */
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
   /** 把手上的工作交接给另一个成员 */
@@ -98,6 +100,9 @@ export class MemoryGroupBackend implements GroupBackend {
   }
   async capturePage(who: Identity, args: { url: string; title?: string }): Promise<string> {
     return `截图卡片已发到群里（#${this.record(who, "artifact", { type: "image", path: args.url, title: args.title ?? args.url }).seq}）`;
+  }
+  async scheduleWake(who: Identity, args: { minutes: number; note?: string }): Promise<string> {
+    return `已约好 ${args.minutes} 分钟后回来（#${this.record(who, "schedule_wake", { ...args }).seq}）`;
   }
   async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
     return `结论已记下（#${this.record(who, "conclusion", { conclusion }).seq}）`;
@@ -315,6 +320,13 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       "截一张本机网页（http://localhost:端口 之类，通常是你或别人起的 dev server），图片卡会发到群里，并告诉你图片文件在哪（用读文件 / 看图的工具打开就能看到画面）。改完界面想确认效果、做 UI 验收时用。只认 localhost / 127.0.0.1。",
     shape: { url: z.string().min(1), title: z.string().optional() },
     run: (b, who, args: { url: string; title?: string }) => b.capturePage(who, args),
+  },
+  {
+    name: "schedule_wake",
+    description:
+      "约个时间让 Hub 再叫醒你：服务器上的下载、训练、长脚本这类要等很久的外部任务，启动后用它约好过多久回来看结果，然后直接结束这一轮——不要在这一轮里 sleep 或反复轮询。minutes 是 1–720 分钟，note 写回来要看什么（比如「看 GSE241405 下载和 QC 跑完没有」）。每人同时只有一个约定，再约会替换旧的；minutes 填 0 取消。",
+    shape: { minutes: z.number().min(0).max(720), note: z.string().optional() },
+    run: (b, who, args: { minutes: number; note?: string }) => b.scheduleWake(who, args),
   },
   {
     name: "conclude_discussion",

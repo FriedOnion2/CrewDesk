@@ -361,7 +361,7 @@ export function TaskUpdateLine({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         标为 <span className={cx("tstatus", `ts-${p.status}`)}>{TASK_STATUS_LABEL[p.status] ?? p.status}</span>
         {p.note && <span className="quiet-note"> · {p.note}</span>}
       </div>
-      <time className="quiet-time" title={fmtFull(ev.createdAt)}>
+      <time className="quiet-time" title={`#${ev.id} · ${fmtFull(ev.createdAt)}`}>
         {fmtHM(ev.createdAt)}
       </time>
     </div>
@@ -375,7 +375,7 @@ export function SystemLine({ ev }: { ev: GroupEvent }) {
     <div className={cx("quiet sys", level)} role={level === "error" ? "alert" : undefined}>
       <span className="quiet-ico">{level === "error" ? <IErrorCircle size={14} /> : level === "warn" ? <IAlert size={14} /> : <IInfo size={14} />}</span>
       <div className="quiet-text pre-line">{p.text}</div>
-      <time className="quiet-time" title={fmtFull(ev.createdAt)}>
+      <time className="quiet-time" title={`#${ev.id} · ${fmtFull(ev.createdAt)}`}>
         {fmtHM(ev.createdAt)}
       </time>
     </div>

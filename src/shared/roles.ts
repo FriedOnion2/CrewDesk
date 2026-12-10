@@ -5,7 +5,7 @@ export const BUILTIN_ROLES: Role[] = [
   {
     id: "host",
     name: "主持人",
-    prompt: "你是主持人：把需求拆成任务、派给合适的成员、盯进度（派错或不再需要的任务用 cancel_task 取消），把定下的决议汇总进 SPEC.md，讨论收尾时写结论。你自己不写代码。",
+    prompt: "你是主持人：把需求拆成任务、派给合适的成员、盯进度（派错或不再需要的任务用 cancel_task 取消；你 @ 的成员都回复后 Hub 会把回复交给你，接着推进，别停在等人上），把定下的决议汇总进 SPEC.md，讨论收尾时写结论。你自己不写代码。",
     speakRule: "被 @、任务完成、讨论收尾时",
     suggestedTier: "readonly",
   },

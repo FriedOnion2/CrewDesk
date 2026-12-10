@@ -56,6 +56,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
   const [hop, setHop] = useState(String(g.hopLimit));
   const [timeout, setTimeoutMin] = useState(String(g.turnTimeoutMin));
   const [wakeHost, setWakeHost] = useState(g.wakeHostOnTaskDone ?? false);
+  const [collect, setCollect] = useState(g.hostCollect !== false);
   const [autoApprove, setAutoApprove] = useState(g.autoApprove ?? false);
   const [notify, setNotify] = useState(g.notify !== false);
   const [copy, setCopy] = useState((g.worktreeCopy ?? DEFAULT_COPY).join(", "));
@@ -69,6 +70,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
     setHop(String(g.hopLimit));
     setTimeoutMin(String(g.turnTimeoutMin));
     setWakeHost(g.wakeHostOnTaskDone ?? false);
+    setCollect(g.hostCollect !== false);
     setAutoApprove(g.autoApprove ?? false);
     setNotify(g.notify !== false);
     setCopy((g.worktreeCopy ?? DEFAULT_COPY).join(", "));
@@ -89,7 +91,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.autoApprove, g.notify, g.worktreeCopy, g.worktreeSetup]);
+  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.hostCollect, g.autoApprove, g.notify, g.worktreeCopy, g.worktreeSetup]);
 
   const hopN = Number(hop);
   const toN = Number(timeout);
@@ -113,6 +115,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
         hopLimit: hopN,
         turnTimeoutMin: toN,
         wakeHostOnTaskDone: wakeHost,
+        hostCollect: collect,
         autoApprove,
         notify,
         ...(usesGit ? { worktreeCopy: copy.split(/[,，\s]+/).filter(Boolean), worktreeSetup: setup } : {}),
@@ -154,6 +157,13 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
             <span>
               成员完成或卡住任务时叫醒主持人
               <em className="hint">每条消息链最多叫醒 3 次，防止来回循环{g.hostMemberId ? "" : "；现在没有主持人，设了主持人才起作用"}。</em>
+            </span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={collect} onChange={(e) => setCollect(e.target.checked)} />
+            <span>
+              主持人 @ 的成员都回复后，把回复交回主持人
+              <em className="hint">成员不用再 @ 主持人，主持人自己接着推进；有人 30 分钟没回就先交已有的。每条消息链最多 6 次，你一说话就重新算。</em>
             </span>
           </label>
           <label className={cx("check", autoApprove && "danger")}>

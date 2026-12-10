@@ -9,6 +9,9 @@ import {
   PERMISSION_LABEL,
   PERMISSION_ORDER,
   PORT_BLOCK,
+  MAX_HOST_COLLECT_WAKES,
+  MAX_SCHEDULE_WAKE_MIN,
+  MAX_SELF_WAKES,
   DISPATCH_LABEL,
   ATTACHMENT_LIMITS,
   type Attachment,
@@ -157,6 +160,33 @@ const MAX_CONCURRENT = 3;
 /** 每条消息链里，成员完成或卡住任务最多叫醒主持人几次 */
 const MAX_HOST_TASK_WAKES = 3;
 
+/** 主持人 @ 了成员后最多等多久就把已有的回复交给它（有人一直没回时） */
+const COLLECT_MAX_WAIT_MS = 30 * 60_000;
+
+interface ReplyCollect {
+  hostId: string;
+  groupId: string;
+  topicId: string;
+  /** 主持人那条 @ 人的消息 */
+  askId: number;
+  rootId: number;
+  hops: number;
+  /** 被叫醒、要等它回的成员 */
+  waiting: string[];
+  /** 这些成员之后在群里发的消息 */
+  replies: number[];
+  timer: NodeJS.Timeout;
+}
+
+/** 存在设置里的定时回来（重启后接着算） */
+interface ScheduledWake {
+  memberId: string;
+  topicId: string;
+  at: number;
+  note: string;
+  setAt: number;
+}
+
 const SNAPSHOT_EVENTS_PER_TOPIC = 200;
 const MAX_DIFF_CHARS = 200_000;
 /** 交接时带上上一位最近几条发言 */
@@ -184,6 +214,16 @@ export class Hub implements HubApi, RunnerHost {
   private readonly mcpApprovals = new Map<number, (d: "allow" | "deny") => void>();
   /** 每条消息链（rootId）因为任务完成或卡住叫醒过主持人几次 */
   private readonly hostTaskWakes = new Map<number, number>();
+  /** 主持人 @ 了成员、正等它们回复的那几条（键是主持人那条消息的 id） */
+  private readonly collects = new Map<number, ReplyCollect>();
+  /** 每条消息链已经自动把回复交回主持人几次 */
+  private readonly hostCollectWakes = new Map<number, number>();
+  /** 每位成员最近一次被消息叫醒时，触发它的那条消息 id（判断回复它看过没有） */
+  private readonly lastWakeTrigger = new Map<string, number>();
+  /** schedule_wake 约好的定时器（每位成员最多一个） */
+  private readonly wakeTimers = new Map<string, NodeJS.Timeout>();
+  /** 你没发话以来，每位成员自己约了几次回来 */
+  private readonly selfWakes = new Map<string, number>();
   /** 正在请主持人判断「有没有共识」的讨论 */
   private readonly consensusChecks = new Set<string>();
   /** 模型观察者看的接入方式：导入、删除 API 接入时就地增删 */
@@ -202,6 +242,7 @@ export class Hub implements HubApi, RunnerHost {
       createTask: (who, args) => this.memberCreateTask(who, args),
       cancelTask: (who, args) => this.memberCancelTask(who, args),
       capturePage: (who, args) => this.memberCapturePage(who, args),
+      scheduleWake: async (who, args) => this.memberScheduleWake(who, args),
       concludeDiscussion: (who, conclusion) => this.memberConcludeDiscussion(who, conclusion),
       handOff: (who, args) => this.memberHandOff(who, args),
     };
@@ -240,11 +281,21 @@ export class Hub implements HubApi, RunnerHost {
         this.system(g.id, d.parentTopicId, `讨论「${clip(d.question, 40)}」在软件关闭时还没结束，已标为叫停；需要的话可以重新发起`, "warn");
       }
     }
+    // 上次约好的回来时间接着算（过了点的几秒后叫）
+    for (const w of Object.values(this.loadScheduledWakes())) {
+      const r = this.runners.get(w.memberId);
+      if (r && this.store.getGroup(r.member.groupId)?.status === "active") this.armScheduledWake(w);
+      else this.saveScheduledWake(w.memberId, null);
+    }
     if (this.opts.watchModels !== false) void this.watcher.start().catch(() => undefined);
   }
 
   async close(): Promise<void> {
     this.watcher.stop();
+    for (const t of this.wakeTimers.values()) clearTimeout(t);
+    this.wakeTimers.clear();
+    for (const c of this.collects.values()) clearTimeout(c.timer);
+    this.collects.clear();
     await this.remote.stop();
     for (const r of this.runners.values()) await r.dispose({ keepWriterWorktree: true });
     this.runners.clear();
@@ -379,7 +430,177 @@ export class Hub implements HubApi, RunnerHost {
       if (!cur || cur === "suppressed" || cur === state) continue;
       if ((state === "working" || state === "cancelled") && (cur === "replied" || cur === "done")) continue;
       this.patchEvent(id, { ...p, delivery: { ...p.delivery, [memberId]: state } });
+      if (this.collects.has(id)) this.checkCollect(id);
     }
+  }
+
+  // ======================= 主持人收回复 =======================
+
+  /** 主持人 @ 了成员：记下来，等它们都回完把回复交回主持人（成员不用再 @ 主持人） */
+  private startCollect(group: Group, event: GroupEvent, woken: string[], rootId: number): void {
+    if (group.hostCollect === false) return;
+    const waiting = woken.filter((id) => id !== group.hostMemberId);
+    if (!waiting.length) return;
+    const timer = setTimeout(() => this.finishCollect(event.id, true), COLLECT_MAX_WAIT_MS);
+    timer.unref?.();
+    this.collects.set(event.id, {
+      hostId: group.hostMemberId!,
+      groupId: group.id,
+      topicId: event.topicId,
+      askId: event.id,
+      rootId,
+      hops: event.hops,
+      waiting,
+      replies: [],
+      timer,
+    });
+  }
+
+  /** 被等的成员在同一话题发了消息：记进回复 */
+  private noteReply(event: GroupEvent): void {
+    for (const c of this.collects.values()) {
+      if (c.groupId === event.groupId && c.topicId === event.topicId && event.id > c.askId && c.waiting.includes(event.memberId!)) c.replies.push(event.id);
+    }
+  }
+
+  /** 被等的成员都处理完了（回了话、做完没说话、出错或被取消）就交回主持人 */
+  private checkCollect(askId: number): void {
+    const c = this.collects.get(askId);
+    if (!c) return;
+    const p = this.store.getEvent(askId)?.payload as MessagePayload | undefined;
+    const settled = (s: DeliveryState | undefined) => s === "replied" || s === "done" || s === "failed" || s === "cancelled";
+    if (c.waiting.every((id) => settled(p?.delivery?.[id]))) this.finishCollect(askId, false);
+  }
+
+  private finishCollect(askId: number, timedOut: boolean): void {
+    const c = this.collects.get(askId);
+    if (!c) return;
+    this.collects.delete(askId);
+    clearTimeout(c.timer);
+    const g = this.store.getGroup(c.groupId);
+    if (!g || g.status !== "active" || g.frozen || g.hostCollect === false || g.hostMemberId !== c.hostId) return;
+    const host = this.runners.get(c.hostId);
+    if (!host) return;
+    // 主持人后来已经被叫醒过（比如有人 @ 了它）：那之前的回复它看过了，只交还没看过的
+    const seen = this.lastWakeTrigger.get(c.hostId) ?? 0;
+    const unseen = c.replies.filter((id) => id > seen);
+    if (c.replies.length ? unseen.length === 0 : seen > askId) return;
+    const used = this.hostCollectWakes.get(c.rootId) ?? 0;
+    if (used >= MAX_HOST_COLLECT_WAKES) {
+      this.system(g.id, c.topicId, `成员回复了主持人 #${askId}，但这条消息链已经自动叫回主持人 ${MAX_HOST_COLLECT_WAKES} 次，先停在这里；你说句话它就接着推进`);
+      return;
+    }
+    this.hostCollectWakes.set(c.rootId, used + 1);
+    const p = this.store.getEvent(askId)?.payload as MessagePayload | undefined;
+    const state = (id: string) => p?.delivery?.[id];
+    const names = (ids: string[]) => ids.map((id) => this.nameOf(id)).join("、");
+    const pending = c.waiting.filter((id) => !["replied", "done", "failed", "cancelled"].includes(state(id) ?? ""));
+    const failed = c.waiting.filter((id) => state(id) === "failed" || state(id) === "cancelled");
+    const parts = [
+      unseen.length ? `你在 #${askId} @ 的 ${names(c.waiting)} 回复了：${unseen.map((id) => `#${id}`).join("、")}` : `你在 #${askId} @ 的 ${names(c.waiting)} 都处理完了，没有发言`,
+      ...(failed.length ? [`${names(failed)} 那一轮出错或被取消了`] : []),
+      ...(timedOut && pending.length ? [`${names(pending)} 过了 ${COLLECT_MAX_WAIT_MS / 60_000} 分钟还没回，先把已有的交给你`] : []),
+    ];
+    host.wake({
+      kind: "host_collect",
+      topicId: c.topicId,
+      reason: `${parts.join("；")}。你是主持人：看完接着推进（采纳哪些意见、下一步派给谁、要不要向用户汇报）；要等服务器之类的外部任务就用 schedule_wake 约个时间回来看。确实没什么要做的就回「[不发言]」。`,
+      rootId: c.rootId,
+      hops: c.hops,
+      triggerEventId: unseen[unseen.length - 1] ?? askId,
+    });
+    this.lastWakeTrigger.set(c.hostId, Math.max(seen, ...c.replies, askId));
+  }
+
+  // ======================= 定时回来看 =======================
+
+  private loadScheduledWakes(): Record<string, ScheduledWake> {
+    return this.store.getSetting<Record<string, ScheduledWake>>("scheduledWakes") ?? {};
+  }
+
+  private saveScheduledWake(memberId: string, w: ScheduledWake | null): void {
+    const all = this.loadScheduledWakes();
+    if (w) all[memberId] = w;
+    else delete all[memberId];
+    this.store.setSetting("scheduledWakes", all);
+  }
+
+  /** 定好时间叫醒成员；已经过了点的（比如软件关着时到点了）几秒后就叫 */
+  private armScheduledWake(w: ScheduledWake): void {
+    clearTimeout(this.wakeTimers.get(w.memberId));
+    const t = setTimeout(() => this.fireScheduledWake(w.memberId), Math.max(3_000, w.at - Date.now()));
+    t.unref?.();
+    this.wakeTimers.set(w.memberId, t);
+    const r = this.runners.get(w.memberId);
+    if (r) {
+      r.runtime.wakeAt = w.at;
+      r.runtime.wakeNote = w.note;
+      this.emitRuntime(r);
+    }
+  }
+
+  private clearScheduledWake(memberId: string): ScheduledWake | undefined {
+    clearTimeout(this.wakeTimers.get(memberId));
+    this.wakeTimers.delete(memberId);
+    const had = this.loadScheduledWakes()[memberId];
+    if (had) this.saveScheduledWake(memberId, null);
+    const r = this.runners.get(memberId);
+    if (r && r.runtime.wakeAt !== undefined) {
+      r.runtime.wakeAt = undefined;
+      r.runtime.wakeNote = undefined;
+      this.emitRuntime(r);
+    }
+    return had;
+  }
+
+  private fireScheduledWake(memberId: string): void {
+    const w = this.clearScheduledWake(memberId);
+    const r = this.runners.get(memberId);
+    if (!w || !r) return;
+    const g = this.store.getGroup(r.member.groupId);
+    if (!g || g.status !== "active" || g.frozen) return;
+    const topicId = this.store.getTopic(w.topicId) ? w.topicId : this.mainTopic(g.id).id;
+    r.wake({
+      kind: "scheduled",
+      topicId,
+      reason: `到了你 ${hm(w.setAt)} 约的回来时间：${w.note}。看看情况（比如服务器上的任务跑完没有、结果对不对），接着推进或向大家汇报；还没好就再用 schedule_wake 约下一次，别在这一轮里反复轮询等待。`,
+      rootId: null,
+      hops: 0,
+      triggerEventId: null,
+    });
+  }
+
+  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string }): string {
+    const r = this.runnerOf(who);
+    const m = r.member;
+    const minutes = Number(args.minutes);
+    if (!Number.isFinite(minutes) || minutes < 0) throw new Error("minutes 要是 0–720 的数字");
+    if (minutes === 0) {
+      const had = this.clearScheduledWake(m.id);
+      if (had) this.system(m.groupId, r.turn?.req.topicId, `${m.name} 取消了约好的 ${hm(had.at)} 回来`);
+      return had ? "已取消约好的回来时间" : "你没有约好的回来时间";
+    }
+    if (minutes > MAX_SCHEDULE_WAKE_MIN) throw new Error(`最多约 ${MAX_SCHEDULE_WAKE_MIN} 分钟以后`);
+    const g = this.group(m.groupId);
+    if (g.frozen) throw new Error("群已急停冻结，不能约回来时间");
+    const streak = this.selfWakes.get(m.id) ?? 0;
+    if (streak >= MAX_SELF_WAKES) throw new Error(`用户没发话以来你已经自己约了 ${MAX_SELF_WAKES} 次，先停下来等用户；把现状和要用户决定的事发到群里`);
+    const note = (args.note ?? "").trim().slice(0, 200) || "回来看看进展";
+    const now = Date.now();
+    const at = now + Math.max(1, Math.round(minutes)) * 60_000;
+    const replaced = this.loadScheduledWakes()[m.id];
+    const w: ScheduledWake = { memberId: m.id, topicId: r.turn?.req.topicId ?? this.mainTopic(g.id).id, at, note, setAt: now };
+    this.selfWakes.set(m.id, streak + 1);
+    this.saveScheduledWake(m.id, w);
+    this.armScheduledWake(w);
+    this.system(g.id, w.topicId, `⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at)} 的约定）` : ""}`);
+    return `好的，Hub 会在 ${hm(at)}（${Math.round(minutes)} 分钟后）叫醒你。现在可以结束这一轮了，不用在这一轮里等着。`;
+  }
+
+  async cancelScheduledWake(memberId: string): Promise<void> {
+    const m = this.member(memberId);
+    const had = this.clearScheduledWake(memberId);
+    if (had) this.system(m.groupId, undefined, `你取消了 ${m.name} 约好的 ${hm(had.at)} 回来`);
   }
 
   registerCliApproval(eventId: number, runner: MemberRunner, requestId: string): void {
@@ -445,6 +666,9 @@ export class Hub implements HubApi, RunnerHost {
     const mentioned = parseMentions(p.text, targets, explicitMentions, body);
     const names = mentioned.map((t) => t.name);
     if (names.join("|") !== p.mentions.join("|")) this.patchEvent(event.id, { ...p, mentions: names });
+    // 你发话了：成员自己约回来的次数重新算
+    if (event.memberId === null) for (const m of members) this.selfWakes.delete(m.id);
+    else this.noteReply(event);
     if (group.frozen) return;
     // 讨论话题里由 Hub 按轮次叫人，@ 不唤醒；你在里面插的话下一轮大家都会看到
     if (topic.discussionId) return;
@@ -477,7 +701,9 @@ export class Hub implements HubApi, RunnerHost {
             : `用户在 #${event.id} 发了消息但没有 @ 具体的人；你是主持人，请决定怎么处理`
           : `${author} 在 #${event.id} 里 @ 了你，请回应（这是 AI 之间的第 ${decision.hops} 跳，最多 ${group.hopLimit} 跳）`;
       this.runners.get(id)?.wake({ kind: "message", topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id });
+      this.lastWakeTrigger.set(id, event.id);
     }
+    if (event.memberId && event.memberId === group.hostMemberId && decision.wake.length) this.startCollect(group, event, decision.wake, rootId);
     if (decision.suppressed.length) {
       const who = decision.suppressed.map((id) => this.nameOf(id)).join("、");
       this.system(group.id, event.topicId, `${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，没有唤醒；它们下次醒来时会看到`);
@@ -562,6 +788,11 @@ export class Hub implements HubApi, RunnerHost {
     const r = new MemberRunner(m, token, this);
     this.runners.set(m.id, r);
     r.init();
+    const w = this.loadScheduledWakes()[m.id];
+    if (w) {
+      r.runtime.wakeAt = w.at;
+      r.runtime.wakeNote = w.note;
+    }
     return r;
   }
 
@@ -784,7 +1015,7 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
@@ -823,6 +1054,15 @@ export class Hub implements HubApi, RunnerHost {
         patch.wakeHostOnTaskDone
           ? `成员完成或卡住任务时会叫醒主持人（每条消息链最多 ${MAX_HOST_TASK_WAKES} 次）`
           : "成员完成或卡住任务时不再叫醒主持人",
+      );
+    }
+    if (patch.hostCollect !== undefined && (patch.hostCollect !== false) !== (g.hostCollect !== false)) {
+      this.system(
+        groupId,
+        undefined,
+        patch.hostCollect !== false
+          ? `主持人 @ 的成员都回复后，Hub 会把回复交回主持人接着推进（每条消息链最多 ${MAX_HOST_COLLECT_WAKES} 次）`
+          : "主持人 @ 的成员回复后不再自动叫回主持人；成员要 @ 主持人它才会醒",
       );
     }
     this.emit({ type: "group", group: next });
@@ -1459,6 +1699,7 @@ export class Hub implements HubApi, RunnerHost {
     const next: Member = { ...m, removed: true };
     this.store.saveMember(next);
     this.releasePortSlot(memberId);
+    this.clearScheduledWake(memberId);
     this.emit({ type: "member", member: next });
     const g = this.group(m.groupId);
     if (g.hostMemberId === memberId) await this.updateGroup(g.id, { hostMemberId: null });
@@ -1549,6 +1790,12 @@ export class Hub implements HubApi, RunnerHost {
     this.emit({ type: "group", group: frozen });
     const runners = [...this.runners.values()].filter((r) => r.member.groupId === groupId);
     const busy = runners.filter((r) => r.busy).length;
+    // 约好的回来时间、等着交回主持人的回复都作废
+    const scheduled = runners.filter((r) => this.clearScheduledWake(r.member.id)).length;
+    for (const [id, col] of this.collects) if (col.groupId === groupId) {
+      clearTimeout(col.timer);
+      this.collects.delete(id);
+    }
     await Promise.all(runners.map((r) => r.stop()));
     // 等你批的请求一律拒绝
     for (const e of this.store.listEvents(groupId, { kinds: ["approval"] })) {
@@ -1558,7 +1805,7 @@ export class Hub implements HubApi, RunnerHost {
     this.system(
       groupId,
       undefined,
-      `急停：已打断 ${busy} 个正在干活的成员，清空了所有排队，待批的请求一律拒绝。群已冻结，解除前不会唤醒任何成员。${g.autoApprove ? "「全部审批自动通过」已关闭，解除冻结后不会自动恢复。" : ""}`,
+      `急停：已打断 ${busy} 个正在干活的成员，清空了所有排队${scheduled ? `，取消了 ${scheduled} 个约好的回来时间` : ""}，待批的请求一律拒绝。群已冻结，解除前不会唤醒任何成员。${g.autoApprove ? "「全部审批自动通过」已关闭，解除冻结后不会自动恢复。" : ""}`,
       "warn",
     );
   }
@@ -2555,6 +2802,14 @@ export class Hub implements HubApi, RunnerHost {
     this.notify({ ...ended, id: d.cardEventId }, "讨论有结论了，等你决定是否采纳", d.question);
     return "结论已放到讨论卡上，等用户决定是否采纳进 SPEC";
   }
+}
+
+/** 群里显示的钟点：今天的只写 HH:MM，别的天带上 M/D */
+function hm(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
 }
 
 /** 文件名里用的时间：MMDD-HHMMSS */

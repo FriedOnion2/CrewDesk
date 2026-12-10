@@ -4,6 +4,7 @@ import { loadEarlier } from "../actions";
 import { useApp, type StreamState } from "../store";
 import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
 import { Avatar, Badge, Skeleton, VendorTag } from "./common";
+import { EvNo } from "./EvRef";
 import { ApprovalCard, ApprovedGroup, ArtifactCard } from "./events/Cards";
 import { DiscussionCard } from "./events/DiscussionCard";
 import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TailNotes, TaskUpdateLine, typingLabel } from "./events/EventItems";
@@ -142,6 +143,7 @@ const Block = memo(function Block({
                 {fmtHM(unitTime(u))}
               </time>
             )}
+            {u.t === "ev" && <EvNo id={u.ev.id} />}
             <div className="bubble">
               <UnitBody u={u} ctx={ctx} live={false} />
             </div>
@@ -166,9 +168,12 @@ const Block = memo(function Block({
               )
             ) : (
               u.t !== "stream" && (
-                <time className="hover-time" title={fmtFull(unitTime(u))}>
-                  {fmtHM(unitTime(u))}
-                </time>
+                <div className="gut-meta">
+                  <time className="hover-time" title={fmtFull(unitTime(u))}>
+                    {fmtHM(unitTime(u))}
+                  </time>
+                  {u.t === "ev" && !approved && <EvNo id={u.ev.id} />}
+                </div>
               )
             )}
           </div>
@@ -187,7 +192,10 @@ const Block = memo(function Block({
                 {u.t === "stream" ? (
                   <span className="typing-label">{typingLabel(u.s.view)}</span>
                 ) : (
-                  <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
+                  <>
+                    <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
+                    {u.t === "ev" && !approved && <EvNo id={u.ev.id} />}
+                  </>
                 )}
               </div>
             )}

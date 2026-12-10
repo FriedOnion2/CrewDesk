@@ -600,7 +600,7 @@ class MockHub implements HubApi {
     d1.cardEventId = this.addEvent(g.id, main.id, null, "discussion", this.discPayload(d1), { createdAt: t, silent: true }).id;
 
     this.specs.set(g.id, SPEC);
-    Object.assign(this.runtimes.get(opus.id)!, { usage: { inputTokens: 182_400, outputTokens: 12_900 }, turns: 6, today: { day: today(), usage: { inputTokens: 64_200, outputTokens: 4_100 }, turns: 2 }, context: { used: 412_000, window: 1_000_000 } });
+    Object.assign(this.runtimes.get(opus.id)!, { wakeAt: Date.now() + 38 * 60_000, wakeNote: "看服务器上 GSE241405 下载和 QC 跑完没有", usage: { inputTokens: 182_400, outputTokens: 12_900 }, turns: 6, today: { day: today(), usage: { inputTokens: 64_200, outputTokens: 4_100 }, turns: 2 }, context: { used: 412_000, window: 1_000_000 } });
     Object.assign(this.runtimes.get(astra.id)!, { state: "running", queued: 1, queue: [{ seq: 1, topicId: ui.id, reason: "Neon 在 #24 里 @ 了你，请回应（这是 AI 之间的第 2 跳，最多 3 跳）", kind: "message", triggers: 2 }], usage: { inputTokens: 341_000, outputTokens: 48_200 }, turns: 9, today: { day: today(), usage: { inputTokens: 128_000, outputTokens: 15_600, cachedInputTokens: 92_000 }, turns: 4 }, configStale: ["~/.codex/AGENTS.md"], context: { used: 236_000, window: 272_000 } });
     Object.assign(this.runtimes.get(neon.id)!, { state: "error", lastError: "agy acp 进程意外退出（code 1），下次唤醒时会重启", usage: { inputTokens: 96_000, outputTokens: 7_400 }, turns: 3, context: { used: 38_500 } });
 
@@ -1177,6 +1177,15 @@ class MockHub implements HubApi {
     t.updatedAt = Date.now();
     this.emit({ type: "task", task: t });
     this.system(t.groupId, t.topicId, `你取消了任务 ${t.code}「${t.title}」${reason ? `：${reason}` : ""}`);
+  }
+  async cancelScheduledWake(memberId: string) {
+    const rt = this.runtimes.get(memberId);
+    const m = this.members.find((x) => x.id === memberId);
+    if (!rt || !m || !rt.wakeAt) return;
+    rt.wakeAt = undefined;
+    rt.wakeNote = undefined;
+    this.emit({ type: "runtime", groupId: m.groupId, runtime: { ...rt } });
+    this.system(m.groupId, this.topics.find((t) => t.groupId === m.groupId)?.id ?? "", `你取消了 ${m.name} 约好的回来`);
   }
   // ---------- 讨论模式 ----------
   private discPayload(d: Discussion): DiscussionPayload {

@@ -4,6 +4,7 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { BARE_PATH_SOURCE, codeLooksLikePath } from "../../../shared/paths.js";
 import { cx } from "../util";
+import { EvRefLink } from "./EvRef";
 import { FileRef } from "./FileLinks";
 import { ICheck, ICopy } from "./icons";
 
@@ -22,6 +23,8 @@ const INLINE_PARTS = [
   "\\[(?<linkText>[^\\]\\n]+)\\]\\((?<linkUrl>[^)\\s]+)(?:\\s+\"[^\"]*\")?\\)",
   BARE_PATH_SOURCE,
   "(?<auto>https?:\\/\\/[^\\s<>()（）\\[\\]，。；：！？、]+[^\\s<>()（）\\[\\]，。；：！？、.,;:!?'\"])",
+  // 「#1443」引用群里的某一条（前面不能紧贴字母数字、#、&、/，免得误伤网址锚点和 &#123;）
+  "(?<![\\w#&/])#(?<evRef>\\d{1,7})(?![\\w])",
   "\\*\\*(?<b1>(?!\\s)[\\s\\S]+?)\\*\\*",
   "(?<![\\w\\\\])__(?<b2>(?!\\s)[\\s\\S]+?)__(?!\\w)",
   "~~(?<del>(?!\\s)[\\s\\S]+?)~~",
@@ -95,6 +98,8 @@ function inline(text: string, names: string[], keyBase = "i"): ReactNode[] {
           {g.auto}
         </a>,
       );
+    } else if (g.evRef !== undefined) {
+      out.push(<EvRefLink key={key} id={Number(g.evRef)} />);
     } else if (g.b1 !== undefined || g.b2 !== undefined) {
       out.push(<strong key={key}>{inline(g.b1 ?? g.b2 ?? "", names, key)}</strong>);
     } else if (g.del !== undefined) {

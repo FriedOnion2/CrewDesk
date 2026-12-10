@@ -30,7 +30,7 @@ export interface WakeRequest {
    * 为什么叫醒：只有 message（群里有人 @ 它）会被合并和去重；
    * 任务、讨论、任务完成通知主持人、被打断后重跑都各跑各的。
    */
-  kind?: "message" | "task" | "host_task" | "discussion" | "resume";
+  kind?: "message" | "task" | "host_task" | "host_collect" | "scheduled" | "discussion" | "resume";
   /** 派活唤醒对应的任务：任务被取消时据此丢掉还没开跑的那次唤醒 */
   taskId?: string;
   /** 合并后的全部触发消息（含 triggerEventId） */
