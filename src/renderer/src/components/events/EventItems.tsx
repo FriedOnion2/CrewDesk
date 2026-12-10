@@ -6,6 +6,7 @@ import { IAlert, ICheck, IChevronRight, IEdit, IErrorCircle, IFile, IGlobe, IInf
 import { AttachmentList } from "../Attachments";
 import { FileLinkScope } from "../FileLinks";
 import { Markdown } from "../Markdown";
+import { EvRefLink } from "../EvRef";
 import { TaskStatusIcon, whoOf, type EvCtx } from "./shared";
 
 // ---------- 消息 ----------
@@ -20,8 +21,13 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
       )}
       {p.attachments && <AttachmentList items={p.attachments} />}
       {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
-      {(p.fallback || p.steered) && (
+      {(p.fallback || p.steered || p.appendTo) && (
         <div className="msg-tags">
+          {p.appendTo && (
+            <Badge tone="mute" title={`给你之前发的 #${p.appendTo} 追加的补充`}>
+              追加 <EvRefLink id={p.appendTo} />
+            </Badge>
+          )}
           {p.fallback && (
             <Badge tone="mute" title="这一轮成员没有调用 post_message，Hub 用它的最终回答代发">
               代发

@@ -16,6 +16,8 @@ import type { Effort, MemberSpec, ModelInfo, ProviderAdapter, SessionOptions } f
 const GROUP_SERVER = "group_chat";
 const GROUP_TOOL_PREFIX = `mcp__${GROUP_SERVER}__`;
 /** 只读成员可以直接用的内置工具 */
+/** Claude Code 里会在一轮结束后自己再跑起来的工具 */
+const SELF_WAKE_TOOLS = ["Monitor", "CronCreate", "ScheduleWakeup", "RemoteTrigger"];
 const READ_TOOLS = new Set(["Read", "Glob", "Grep", "LS", "NotebookRead", "BashOutput", "TaskOutput"]);
 const EDIT_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
 /**
@@ -81,6 +83,9 @@ function childEnv(): Record<string, string> {
     env[k] = v;
   }
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "ai-workgroup/0.0.1";
+  // 不用 Claude Code 自己的后台任务：它在一轮结束后自己接着跑的那段，群里看不见，像是停了。
+  // 要等长任务就用群工具 schedule_wake 约时间回来
+  env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS = "1";
   return env;
 }
 
@@ -118,7 +123,8 @@ export class ClaudeSession extends BaseSession {
       // 干净模式不读你的 ~/.claude 设置、CLAUDE.md 和其他 MCP 服务器；继承时全部加载
       strictMcpConfig: !m.inheritPersonalSetup,
       // 只读成员：就算你的个人设置放行了改文件，也挡住（deny 规则优先于放行规则）
-      ...(m.permissionTier === "readonly" ? { disallowedTools: [...EDIT_TOOLS] } : {}),
+      // 自己定时叫醒自己的工具也关掉（同上，到点那一轮群里看不见），统一用 schedule_wake
+      disallowedTools: [...SELF_WAKE_TOOLS, ...(m.permissionTier === "readonly" ? EDIT_TOOLS : [])],
       settingSources: m.inheritPersonalSetup ? ["user", "project", "local"] : [],
       permissionMode: m.permissionTier === "readonly" ? "default" : "acceptEdits",
       // 不用 allowedTools 放行群聊工具：那样会绕过 canUseTool。统一由 canUseTool 判断。

@@ -6,8 +6,9 @@ import { dispatch, getState, useApp } from "../store";
 import { cx, fmtBytes, fmtHM, initials, memberColor, roleName } from "../util";
 import { PendingFiles, type PendingFile } from "./Attachments";
 import { INSERT_EVENT } from "./FilesPanel";
+import { APPEND_EVENT } from "./EvRef";
 import { Avatar, Kbd, StateDot } from "./common";
-import { IAt, IClip, IDiscuss, IGlobe, IMonitor, IRole, ISend, ISlash, ISpinner, ITerminal } from "./icons";
+import { IAt, IClip, IDiscuss, IGlobe, IMonitor, IRole, ISend, ISlash, ISpinner, ITerminal, IX } from "./icons";
 import { PreviewDialog } from "./PreviewDialog";
 
 interface MentionState {
@@ -57,6 +58,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const [pop, setPop] = useState<Pop>(null);
   const [sel, setSel] = useState(0);
   const [sending, setSending] = useState(false);
+  /** 追加模式：这次发的话补给你之前发的哪条消息 */
+  const [appendTo, setAppendTo] = useState<number | null>(null);
   const [focused, setFocused] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -228,13 +231,35 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       const start = el ? el.selectionStart : text.length;
       const end = el ? el.selectionEnd : text.length;
       const before = text.slice(0, start);
-      const glue = before && !/s$/.test(before) ? " " : "";
+      const glue = before && !/\s$/.test(before) ? " " : "";
       setText(before + glue + piece + text.slice(end));
       setCaret(start + glue.length + piece.length);
     };
     window.addEventListener(INSERT_EVENT, onInsert);
     return () => window.removeEventListener(INSERT_EVENT, onInsert);
   });
+
+  // 消息旁点「追加」，或输入框为空时按 ↑：进入追加模式
+  useEffect(() => {
+    const onAppend = (e: Event) => {
+      const id = Number((e as CustomEvent<number>).detail);
+      if (!snap.events.some((x) => x.id === id && x.kind === "message" && x.memberId === null)) return;
+      setAppendTo(id);
+      ta.current?.focus();
+    };
+    window.addEventListener(APPEND_EVENT, onAppend);
+    return () => window.removeEventListener(APPEND_EVENT, onAppend);
+  });
+  // 换话题就退出追加
+  useEffect(() => setAppendTo(null), [topic.id]);
+  const appendEv = appendTo !== null ? snap.events.find((x) => x.id === appendTo) : undefined;
+  const lastMine = () => {
+    for (let i = snap.events.length - 1; i >= 0; i--) {
+      const e = snap.events[i]!;
+      if (e.kind === "message" && e.memberId === null && e.topicId === topic.id) return e.id;
+    }
+    return null;
+  };
 
   const refreshPop = (value: string, caret: number) => {
     setSel(0);
@@ -345,7 +370,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       const uploads: AttachmentUpload[] = await Promise.all(
         files.map(async (f) => ({ name: f.file.name, mime: f.file.type || undefined, data: new Uint8Array(await f.file.arrayBuffer()) })),
       );
-      const ev = await hub("sendMessage", snap.group.id, topic.id, value, uploads);
+      const ev = appendTo !== null ? await hub("appendToMessage", appendTo, value, uploads) : await hub("sendMessage", snap.group.id, topic.id, value, uploads);
+      setAppendTo(null);
       dispatch({ type: "hub", u: { type: "event", event: ev } });
       setText("");
       clearFiles();
@@ -382,6 +408,21 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       setPop(null);
       return;
     }
+    if (appendTo !== null && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setAppendTo(null);
+      return;
+    }
+    // 输入框是空的：↑ 追加到你在这个话题最近发的一条
+    if (e.key === "ArrowUp" && !text && !files.length && appendTo === null && !topic.discussionId) {
+      const id = lastMine();
+      if (id !== null) {
+        e.preventDefault();
+        setAppendTo(id);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       void send();
@@ -402,7 +443,9 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   };
 
   const isCmd = text.trimStart().startsWith("/");
-  const placeholder = topic.discussionId
+  const placeholder = appendTo !== null
+    ? "补充给这条消息叫醒的成员：还在干的直接塞进它这一轮，Esc 取消"
+    : topic.discussionId
     ? "在讨论里补充：你说的话不会唤醒成员，参与者下一轮会看到"
     : `发到 # ${topic.name}　@ 成员派活，/ 打开命令`;
   const popTitle = pop?.kind === "cmd" ? "命令" : pop?.kind === "role" ? "角色" : "成员";
@@ -417,6 +460,15 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       >
         {dragging && <div className="drop-hint">松开即可添加附件</div>}
         <PendingFiles files={files} onRemove={removeFile} />
+        {appendEv && (
+          <div className="append-chip" role="status">
+            <span className="append-label">追加到 #{appendEv.id}</span>
+            <span className="append-quote">{String((appendEv.payload as { text?: string }).text ?? "").replace(/\s+/g, " ").slice(0, 60)}</span>
+            <button type="button" className="icon-btn xs" title="不追加了（Esc）" aria-label="不追加了" onMouseDown={(e) => e.preventDefault()} onClick={() => setAppendTo(null)}>
+              <IX size={12} />
+            </button>
+          </div>
+        )}
         {pop && items.length > 0 && (
           <div className="pop-list" role="listbox" aria-label={popTitle}>
             <div className="pop-title">{popTitle}</div>

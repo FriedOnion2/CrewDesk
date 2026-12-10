@@ -222,6 +222,8 @@ export interface MessagePayload {
   fallback?: boolean;
   /** 你在成员干活时插的话（已塞进它正在跑的这一轮） */
   steered?: boolean;
+  /** 你给自己之前发的哪条消息追加的补充 */
+  appendTo?: number;
   /** 你随消息上传的附件：已复制到数据目录，成员按路径自己读 */
   attachments?: Attachment[];
   /**
@@ -675,6 +677,8 @@ export interface HubApi {
    * 没在干活、在别的话题干活、或接入方式不支持时，按普通 @ 排队。消息都会发到群里。
    */
   steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
+  /** 给你发过的一条消息追加补充：还在干的成员直接塞进它这一轮，处理完或还在排队的重新叫醒（排队的会和原来那次合并） */
+  appendToMessage(eventId: number, text: string, attachments?: AttachmentUpload[]): Promise<GroupEvent>;
   /** 预览拼好的角色卡 */
   previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string>;
 

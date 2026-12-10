@@ -208,3 +208,43 @@ test("schedule_wake：软件关着时到点的，重启后几秒内叫醒", asyn
     await hub.close();
   }
 });
+
+test("追加：成员还在干这条时直接塞进它这一轮；干完的重新叫醒，带上补充", async () => {
+  const adapter = new FakeAdapter();
+  let seen: string[] = [];
+  let solTurns = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  adapter.scripts.set("Sol", async (c) => {
+    solTurns++;
+    if (solTurns === 1) {
+      await waitFor(() => c.steered.length > 0, 8000, "收到追加");
+      seen = [...c.steered];
+      await gate;
+    }
+    c.say(`Sol 第 ${solTurns} 轮`);
+  });
+  adapter.scripts.set("Astra", async (c) => c.say("Astra 看完了"));
+  const { hub, group, topicId, events, idOf } = await setup([draft("Sol"), draft("Astra")], adapter);
+  try {
+    const orig = await hub.sendMessage(group.id, topicId, "@Sol @Astra 看一下下载脚本");
+    // Astra 很快干完；Sol 还在干
+    await waitFor(() => ((events.find((e) => e.id === orig.id)?.payload as MessagePayload).delivery ?? {})[idOf("Astra")] === "replied", 8000, "Astra 回完");
+    const add = await hub.appendToMessage(orig.id, "服务器是公司的，别装东西");
+    const p = add.payload as MessagePayload;
+    assert.equal(p.appendTo, orig.id);
+    assert.equal(p.delivery?.[idOf("Sol")], "working", "Sol 在干：塞进这一轮");
+    assert.equal(p.delivery?.[idOf("Astra")], "queued", "Astra 干完了：重新叫醒");
+    await waitFor(() => seen.length > 0, 8000, "Sol 收到");
+    assert.match(seen[0]!, new RegExp(`给 #${orig.id} 追加了补充.*别装东西`));
+    await waitFor(() => adapter.promptsOf("Astra").length === 2, 8000, "Astra 被叫醒");
+    assert.match(adapter.promptsOf("Astra")[1]!, new RegExp(`追加了补充（#${add.id}）`));
+    release();
+    // Sol 这一轮结束：追加的那条也记成处理完
+    await waitFor(() => ((events.find((e) => e.id === add.id)?.payload as MessagePayload).delivery ?? {})[idOf("Sol")] === "replied", 8000, "追加送达状态");
+    assert.equal(solTurns, 1, "塞进去的不会再单独叫醒 Sol");
+    await assert.rejects(hub.appendToMessage(events.find((e) => e.memberId === idOf("Astra") && e.kind === "message")!.id, "x"), /只能给你自己发的/);
+  } finally {
+    await hub.close();
+  }
+});

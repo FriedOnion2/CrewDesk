@@ -4,7 +4,7 @@ import { loadEarlier } from "../actions";
 import { useApp, type StreamState } from "../store";
 import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
 import { Avatar, Badge, Skeleton, VendorTag } from "./common";
-import { EvNo } from "./EvRef";
+import { AppendBtn, EvNo } from "./EvRef";
 import { ApprovalCard, ApprovedGroup, ArtifactCard } from "./events/Cards";
 import { DiscussionCard } from "./events/DiscussionCard";
 import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TailNotes, TaskUpdateLine, typingLabel } from "./events/EventItems";
@@ -143,7 +143,12 @@ const Block = memo(function Block({
                 {fmtHM(unitTime(u))}
               </time>
             )}
-            {u.t === "ev" && <EvNo id={u.ev.id} />}
+            {u.t === "ev" && (
+              <div className="me-meta">
+                {u.ev.kind === "message" && <AppendBtn id={u.ev.id} />}
+                <EvNo id={u.ev.id} />
+              </div>
+            )}
             <div className="bubble">
               <UnitBody u={u} ctx={ctx} live={false} />
             </div>

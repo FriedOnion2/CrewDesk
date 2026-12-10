@@ -17,6 +17,27 @@ export function EvNo({ id }: { id: number }) {
   );
 }
 
+/** 输入框监听这个事件，进入「追加到某条消息」模式 */
+export const APPEND_EVENT = "aiwg:append-to";
+export function appendToMessage(id: number): void {
+  window.dispatchEvent(new CustomEvent(APPEND_EVENT, { detail: id }));
+}
+
+/** 你发过的消息旁的「追加」：补一句给当初这条消息叫醒的成员，还在干的直接塞进它这一轮 */
+export function AppendBtn({ id }: { id: number }) {
+  return (
+    <button
+      type="button"
+      className="ev-append"
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => appendToMessage(id)}
+      title={`给 #${id} 追加补充：还在干的成员直接塞进它这一轮，干完的重新叫醒（输入框为空时按 ↑ 也行）`}
+    >
+      追加
+    </button>
+  );
+}
+
 /** 正文里的「#1443」：点了跳到那一条 */
 export function EvRefLink({ id }: { id: number }) {
   return (

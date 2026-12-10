@@ -322,6 +322,16 @@ export class MemberRunner {
   }
 
   /** 正在跑的这一轮是不是在这个话题里 */
+  /** 正在跑的这一轮是在处理这条消息吗（它在这一轮的提示里） */
+  isHandling(eventId: number): boolean {
+    return !!this.turn && (this.turn.shown.has(eventId) || triggersOf(this.turn.req).includes(eventId));
+  }
+
+  /** 插进这一轮的消息：这一轮结束时跟它看过的消息一起记送达状态 */
+  noteShown(eventId: number): void {
+    this.turn?.shown.add(eventId);
+  }
+
   isTurnIn(topicId: string): boolean {
     return this.turn?.req.topicId === topicId;
   }

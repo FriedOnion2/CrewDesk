@@ -6089,8 +6089,61 @@ button.queue.on {
   line-height: 14px;
   font-size: 10.5px;
 }
-.u.me-u .ev-no {
+.me-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
   align-self: flex-end;
+  gap: 2px;
+}
+/* 你发过的消息旁的「追加」：鼠标移上去才出现 */
+.ev-append {
+  border: 1px solid var(--line);
+  background: var(--surface, transparent);
+  padding: 0 6px;
+  margin: 0;
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--ink-3);
+  border-radius: 9px;
+  cursor: pointer;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.u.me-u:hover .ev-append,
+.ev-append:focus-visible {
+  opacity: 1;
+}
+.ev-append:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+/* 输入框上方的「追加到 #N」 */
+.append-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 8px 0;
+  padding: 3px 4px 3px 10px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+}
+.append-label {
+  flex: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+.append-quote {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* 正文里引用的「#1443」：点了跳过去 */
 .ev-ref {

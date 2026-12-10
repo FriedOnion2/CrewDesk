@@ -1765,6 +1765,57 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.getEvent(ev.id) ?? ev;
   }
 
+  async appendToMessage(eventId: number, text: string, attachments: AttachmentUpload[] = []): Promise<GroupEvent> {
+    const orig = this.store.getEvent(eventId);
+    if (!orig || orig.kind !== "message" || orig.memberId !== null) throw new Error("只能给你自己发的消息追加");
+    const body = text.trim();
+    if (!body && !attachments.length) throw new Error("追加的内容不能为空");
+    const g = this.group(orig.groupId);
+    const op = orig.payload as MessagePayload;
+    // 追加给当初这条消息叫醒的人；当初谁都没叫醒的，按普通消息发
+    const targets = Object.entries(op.delivery ?? {})
+      .filter(([id, s]) => s !== "suppressed" && this.runners.has(id))
+      .map(([id]) => id);
+    const saved = this.saveAttachments(g.id, attachments);
+    const names = targets.map((id) => this.nameOf(id));
+    const payload: MessagePayload = {
+      text: body,
+      mentions: names,
+      appendTo: orig.id,
+      ...(saved.length ? { attachments: saved } : {}),
+    };
+    const rootId = orig.rootId ?? orig.id;
+    const ev = this.appendEvent({ groupId: g.id, topicId: orig.topicId, memberId: null, kind: "message", payload, rootId, hops: 0 });
+    if (!targets.length) {
+      this.routeMessage(ev, []);
+      return this.store.getEvent(ev.id) ?? ev;
+    }
+    if (g.frozen) return ev;
+    const files = saved.length ? `（附件：${saved.map((a) => a.path).join("、")}）` : "";
+    const delivery: Record<string, DeliveryState> = {};
+    let steeredAll = true;
+    for (const id of targets) {
+      const r = this.runners.get(id)!;
+      if (r.isHandling(orig.id) && (await r.steer(`用户给 #${orig.id} 追加了补充（群消息 #${ev.id}）：${body}${files}`))) {
+        r.noteShown(ev.id);
+        delivery[id] = "working";
+        continue;
+      }
+      steeredAll = false;
+      delivery[id] = "queued";
+      r.wake({
+        kind: "message",
+        topicId: orig.topicId,
+        reason: `用户给 #${orig.id} 追加了补充（#${ev.id}），请连同原来的要求一起处理`,
+        rootId,
+        hops: 1,
+        triggerEventId: ev.id,
+      });
+      this.lastWakeTrigger.set(id, ev.id);
+    }
+    return this.patchEvent(ev.id, { ...payload, delivery, ...(steeredAll ? { steered: true } : {}) });
+  }
+
   async previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string> {
     const rolePrompt = composeRoleCard(this.rolesByIds(roleIds), roleExtra, memberName || "成员");
     return groupRules({

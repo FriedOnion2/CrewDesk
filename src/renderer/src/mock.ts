@@ -45,6 +45,7 @@ import type {
   MemberDraft,
   MemberRuntime,
   MessagePayload,
+  DeliveryState,
   ProviderView,
   Role,
   Task,
@@ -1177,6 +1178,22 @@ class MockHub implements HubApi {
     t.updatedAt = Date.now();
     this.emit({ type: "task", task: t });
     this.system(t.groupId, t.topicId, `你取消了任务 ${t.code}「${t.title}」${reason ? `：${reason}` : ""}`);
+  }
+  async appendToMessage(eventId: number, text: string) {
+    const orig = this.events.find((e) => e.id === eventId);
+    if (!orig || orig.kind !== "message" || orig.memberId !== null) throw new Error("只能给你自己发的消息追加");
+    const op = orig.payload as MessagePayload;
+    const targets = Object.keys(op.delivery ?? {});
+    const delivery: Record<string, DeliveryState> = {};
+    for (const id of targets) delivery[id] = this.runtimes.get(id)?.state === "running" ? "working" : "queued";
+    const ev = this.addEvent(orig.groupId, orig.topicId, null, "message", {
+      text: text.trim(),
+      mentions: targets.map((id) => this.members.find((m) => m.id === id)?.name ?? id),
+      appendTo: eventId,
+      delivery,
+      ...(targets.length && Object.values(delivery).every((s) => s === "working") ? { steered: true } : {}),
+    } satisfies MessagePayload);
+    return ev;
   }
   async cancelScheduledWake(memberId: string) {
     const rt = this.runtimes.get(memberId);
