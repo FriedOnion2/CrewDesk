@@ -267,3 +267,30 @@ test("追加可以只发给选中的人；正文里 @ 的人也叫上；一个�
     await hub.close();
   }
 });
+
+test("先发一句「我去查」、又干了活，最后的回答是结果：代发到群里；发完就收尾的仍并成收尾日志", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Sol", async (c) => {
+    await c.tool("post_message", { text: "在连服务器看显卡" });
+    c.cli("PowerShell", { command: "nvidia-smi" });
+    c.say("两块显卡基本空着：0 号 3%，1 号 0%");
+  });
+  adapter.scripts.set("Astra", async (c) => {
+    c.cli("Read", { file_path: "a.txt" });
+    await c.tool("post_message", { text: "看完了，没问题" });
+    c.say("收工。");
+  });
+  const { hub, group, topicId, events, msgsOf, idOf } = await setup([draft("Sol"), draft("Astra")], adapter);
+  try {
+    const ask = await hub.sendMessage(group.id, topicId, "@Sol @Astra 看一下");
+    const st = (who: string) => ((events.find((e) => e.id === ask.id)?.payload as MessagePayload).delivery ?? {})[idOf(who)];
+    await waitFor(() => st("Sol") === "replied" && st("Astra") === "replied", 8000, "两人跑完");
+    const sol = msgsOf("Sol").map((e) => (e.payload as MessagePayload).text);
+    assert.deepEqual(sol, ["在连服务器看显卡", "两块显卡基本空着：0 号 3%，1 号 0%"], "结果代发了");
+    const astra = msgsOf("Astra").map((e) => (e.payload as MessagePayload).text);
+    assert.deepEqual(astra, ["看完了，没问题"], "发完就收尾：不重复发");
+    assert.ok(events.some((e) => e.kind === "worklog" && e.memberId === idOf("Astra") && (e.payload as { tail?: boolean }).tail));
+  } finally {
+    await hub.close();
+  }
+});

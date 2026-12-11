@@ -65,6 +65,8 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 interface TurnCtx {
   req: WakeRequest;
   posted: boolean;
+  /** 最后一次 post_message 之后又干了活（调了自己的工具）：那最后的回答多半是新结果，要发到群里 */
+  workAfterPost?: boolean;
   /** 这一轮用 post_message 发过的正文：收尾时最后的回答跟它们重复就不再记（SPEC #4） */
   postedTexts: string[];
   /** 提示里实际写进去的事件 id（正常跑完才算它看过） */
@@ -577,7 +579,8 @@ export class MemberRunner {
     if (last) {
       if (isSkipReply(last)) {
         // 成员表示这一轮没什么要说的：什么都不发（SPEC 接口约定 · 醒了但不说话）
-      } else if (!t.posted && !t.req.quiet) {
+      } else if ((!t.posted || (t.workAfterPost && !t.postedTexts.some((p) => sameReply(p, last)))) && !t.req.quiet) {
+        // 没发过言；或者发过一句「我去查」之后又干了半天活：最后的回答是结果，代发到群里
         replied = true;
         const ev = this.appendOwn("message", { text: last.trim(), mentions: [], fallback: true }, t.req);
         // 有群工具的成员要叫人应该用 post_message；代发的回答里的 @ 多半是在叙述（SPEC #8）。
@@ -678,6 +681,7 @@ export class MemberRunner {
   markPosted(text?: string): void {
     if (!this.turn) return;
     this.turn.posted = true;
+    this.turn.workAfterPost = false;
     if (text?.trim()) this.turn.postedTexts.push(text);
     // 正在写的那条已经成了真消息：气泡里不再显示它
     this.turn.draft = undefined;
@@ -864,6 +868,7 @@ export class MemberRunner {
           this.scheduleStream();
         }
         if (ev.viaGroupMcp || !req || !t) break;
+        if (t.posted) t.workAfterPost = true;
         const e = this.host.appendEvent({
           groupId: this.member.groupId,
           topicId: req.topicId,

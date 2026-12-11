@@ -162,9 +162,9 @@ for (const kind of ["openai", "anthropic"] as const) {
 
       const msg = events.find((e) => e.kind === "message" && e.memberId === memberId)!;
       assert.equal((msg.payload as MessagePayload).text, "文件里的暗号是 hello-42");
-      // 发过言：最后的回答进工作日志，不再代发
-      assert.equal(events.filter((e) => e.kind === "message" && e.memberId === memberId).length, 1);
-      assert.ok(events.some((e) => e.kind === "worklog" && /写不了/.test(JSON.stringify(e.payload))));
+      // 发过言之后又调了工具：最后的回答是新结果，代发到群里
+      const said = events.filter((e) => e.kind === "message" && e.memberId === memberId).map((e) => (e.payload as MessagePayload).text);
+      assert.deepEqual(said, ["文件里的暗号是 hello-42", "写不了，已经在群里说明。"]);
       // 文件工具显示成工具卡，写文件那张是失败的
       const calls = events.filter((e) => e.kind === "tool_call").map((e) => e.payload as { name: string; ok?: boolean });
       assert.deepEqual(calls.map((c) => [c.name, c.ok]), [["read_file", true], ["write_file", false]]);
