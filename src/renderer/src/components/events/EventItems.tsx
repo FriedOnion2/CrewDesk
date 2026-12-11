@@ -7,11 +7,24 @@ import { AttachmentList } from "../Attachments";
 import { FileLinkScope } from "../FileLinks";
 import { Markdown } from "../Markdown";
 import { EvRefLink } from "../EvRef";
+import { insertIntoComposer } from "../FilesPanel";
 import { TaskStatusIcon, whoOf, type EvCtx } from "./shared";
 
 // ---------- 消息 ----------
 export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   const p = ev.payload as MessagePayload;
+  if (p.recalledAt) {
+    return (
+      <div className="recalled">
+        你撤回了一条消息
+        {p.text && (
+          <button type="button" className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => insertIntoComposer(p.text)} title="把原文放回输入框">
+            重新编辑
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <>
       {p.text && (

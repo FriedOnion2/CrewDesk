@@ -33,6 +33,7 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
   switch (e.kind) {
     case "message": {
       const p = e.payload as MessagePayload;
+      if (p.recalledAt) return `#${e.id} ${who}：（这条已撤回，别按它做）`;
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
       return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }

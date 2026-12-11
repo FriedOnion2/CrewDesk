@@ -329,6 +329,14 @@ export class MemberRunner {
     return !!this.turn && (this.turn.shown.has(eventId) || triggersOf(this.turn.req).includes(eventId));
   }
 
+  /** 撤回消息：排队里只为这些消息叫它的那几次丢掉（合并了别的消息的留着），返回丢了几次 */
+  dropWakesFor(gone: (eventId: number) => boolean): number {
+    return this.dropQueue((q) => {
+      const t = triggersOf(q);
+      return q.kind === "message" && t.length > 0 && t.every(gone);
+    });
+  }
+
   /** 插进这一轮的消息：这一轮结束时跟它看过的消息一起记送达状态 */
   noteShown(eventId: number): void {
     this.turn?.shown.add(eventId);

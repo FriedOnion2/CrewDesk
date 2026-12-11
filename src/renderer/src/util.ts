@@ -207,6 +207,7 @@ export function eventPreview(ev: GroupEvent, members: Member[] | null): string {
   const who = ev.memberId === null ? "你" : members ? memberName(members, ev.memberId) : "";
   const p = ev.payload as unknown as Record<string, unknown>;
   let text = "";
+  if (ev.kind === "message" && p.recalledAt) return "你撤回了一条消息";
   if (ev.kind === "message" || ev.kind === "system") {
     text = String(p.text ?? "");
     const files = (p.attachments as { name: string }[] | undefined) ?? [];

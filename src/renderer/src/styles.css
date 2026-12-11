@@ -6120,6 +6120,29 @@ button.queue.on {
   color: var(--accent);
   border-color: var(--accent);
 }
+.me-acts {
+  display: flex;
+  gap: 4px;
+}
+/* 撤回的消息：一行灰字 */
+.recalled {
+  color: var(--ink-3);
+  font-size: var(--fs-sm, 12.5px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.recalled .link-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+}
+.recalled .link-btn:hover {
+  text-decoration: underline;
+}
 /* 输入框上方的「追加到 #N」 */
 .append-chip {
   display: flex;

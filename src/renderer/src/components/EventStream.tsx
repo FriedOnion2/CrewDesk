@@ -1,10 +1,10 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime } from "../../../shared/types.js";
+import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime, MessagePayload } from "../../../shared/types.js";
 import { loadEarlier } from "../actions";
 import { useApp, type StreamState } from "../store";
 import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
 import { Avatar, Badge, Skeleton, VendorTag } from "./common";
-import { AppendBtn, EvNo } from "./EvRef";
+import { AppendBtn, EvNo, RecallBtn } from "./EvRef";
 import { ApprovalCard, ApprovedGroup, ArtifactCard } from "./events/Cards";
 import { DiscussionCard } from "./events/DiscussionCard";
 import { ActivityStrip, MessageBody, StreamingBody, SystemLine, TailNotes, TaskUpdateLine, typingLabel } from "./events/EventItems";
@@ -145,7 +145,12 @@ const Block = memo(function Block({
             )}
             {u.t === "ev" && (
               <div className="me-meta">
-                {u.ev.kind === "message" && <AppendBtn id={u.ev.id} />}
+                {u.ev.kind === "message" && !(u.ev.payload as MessagePayload).recalledAt && (
+                  <span className="me-acts">
+                    <RecallBtn id={u.ev.id} />
+                    <AppendBtn id={u.ev.id} />
+                  </span>
+                )}
                 <EvNo id={u.ev.id} />
               </div>
             )}

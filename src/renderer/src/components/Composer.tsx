@@ -245,7 +245,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   useEffect(() => {
     const onAppend = (e: Event) => {
       const id = Number((e as CustomEvent<number>).detail);
-      if (!snap.events.some((x) => x.id === id && x.kind === "message" && x.memberId === null)) return;
+      if (!snap.events.some((x) => x.id === id && x.kind === "message" && x.memberId === null && !(x.payload as { recalledAt?: number }).recalledAt)) return;
       setAppendTo(id);
       ta.current?.focus();
     };
@@ -265,7 +265,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const lastMine = () => {
     for (let i = snap.events.length - 1; i >= 0; i--) {
       const e = snap.events[i]!;
-      if (e.kind === "message" && e.memberId === null && e.topicId === topic.id) return e.id;
+      if (e.kind === "message" && e.memberId === null && e.topicId === topic.id && !(e.payload as { recalledAt?: number }).recalledAt) return e.id;
     }
     return null;
   };

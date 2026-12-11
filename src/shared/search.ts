@@ -6,6 +6,8 @@ const FIELDS = ["text", "title", "note", "path", "action", "detail", "safeSummar
 /** 一条事件里能被搜到的文字 */
 export function eventSearchText(ev: GroupEvent): string {
   const p = (ev.payload ?? {}) as unknown as Record<string, unknown>;
+  // 撤回的消息搜不到原文
+  if (ev.kind === "message" && p.recalledAt) return "";
   const parts: string[] = [];
   for (const k of FIELDS) {
     const v = p[k];

@@ -1195,6 +1195,16 @@ class MockHub implements HubApi {
     } satisfies MessagePayload);
     return ev;
   }
+  async recallMessage(eventId: number) {
+    const ev = this.events.find((e) => e.id === eventId);
+    if (!ev || ev.kind !== "message" || ev.memberId !== null) throw new Error("只能撤回你自己发的消息");
+    const p = ev.payload as MessagePayload;
+    if (p.recalledAt) throw new Error("这条已经撤回了");
+    const delivery = Object.fromEntries(Object.entries(p.delivery ?? {}).map(([k, v]) => [k, v === "queued" ? "cancelled" : v])) as Record<string, DeliveryState>;
+    ev.payload = { ...p, recalledAt: Date.now(), delivery } satisfies MessagePayload;
+    this.emit({ type: "event_patch", event: ev });
+    return ev;
+  }
   async cancelScheduledWake(memberId: string) {
     const rt = this.runtimes.get(memberId);
     const m = this.members.find((x) => x.id === memberId);

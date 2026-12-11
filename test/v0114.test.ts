@@ -294,3 +294,69 @@ test("先发一句「我去查」、又干了活，最后的回答是结果：�
     await hub.close();
   }
 });
+
+test("撤回：排队的不再跑，正在干的收到「别再按它做」，成员提示里只剩「已撤回」，搜不到原文", async () => {
+  const adapter = new FakeAdapter();
+  let steered: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let solTurns = 0;
+  adapter.scripts.set("Sol", async (c) => {
+    solTurns++;
+    if (solTurns === 1) {
+      await waitFor(() => c.steered.length > 0, 8000, "收到撤回");
+      steered = [...c.steered];
+      await gate;
+    }
+    c.say("好的");
+  });
+  let neonTurns = 0;
+  adapter.scripts.set("Neon", async (c) => {
+    neonTurns++;
+    c.say("Neon 收到");
+  });
+  const { hub, group, topicId, events, idOf, sysTexts } = await setup([draft("Sol"), draft("Neon")], adapter);
+  try {
+    // 先让 Neon 忙着，第二条消息就会在它那里排队
+    const busy = await hub.sendMessage(group.id, topicId, "@Sol 删掉服务器上的旧数据");
+    await waitFor(() => adapter.promptsOf("Sol").length === 1, 8000, "Sol 开干");
+    const rec = await hub.recallMessage(busy.id);
+    assert.ok((rec.payload as MessagePayload).recalledAt);
+    await waitFor(() => steered.length > 0, 8000, "Sol 收到撤回");
+    assert.match(steered[0]!, new RegExp(`撤回了 #${busy.id}.*别再按它做`));
+    assert.ok(sysTexts().some((t) => new RegExp(`你撤回了 #${busy.id}：已通知 Sol`).test(t)));
+    await assert.rejects(hub.recallMessage(busy.id), /已经撤回/);
+    await assert.rejects(hub.appendToMessage(busy.id, "补充"), /已经撤回/);
+    release();
+    await waitFor(() => solTurns === 1 && ((events.find((e) => e.id === busy.id)?.payload as MessagePayload).delivery ?? {})[idOf("Sol")] === "replied", 8000, "Sol 跑完");
+
+    // Neon 先被叫去干活；第二条 @Neon 在它那儿排队，撤回后就不跑了
+    let hold!: () => void;
+    const neonGate = new Promise<void>((r) => (hold = r));
+    adapter.scripts.set("Neon", async (c) => {
+      neonTurns++;
+      if (neonTurns === 1) await neonGate;
+      c.say("Neon 收到");
+    });
+    await hub.sendMessage(group.id, topicId, "@Neon 先看 A");
+    await waitFor(() => neonTurns === 1, 8000, "Neon 开干");
+    const queued = await hub.sendMessage(group.id, topicId, "@Neon 再看 B（这句要撤回）");
+    await hub.recallMessage(queued.id);
+    assert.equal(((events.find((e) => e.id === queued.id)?.payload as MessagePayload).delivery ?? {})[idOf("Neon")], "cancelled");
+    assert.ok(sysTexts().some((t) => /1 个排队的唤醒不再跑/.test(t)));
+    hold();
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(neonTurns, 1, "撤回的那次没跑");
+
+    // 之后谁拿提示，都只看到「已撤回」，搜也搜不到原文
+    await hub.sendMessage(group.id, topicId, "@Sol 现在看一下进度");
+    await waitFor(() => solTurns === 2, 8000, "Sol 第二轮");
+    const p2 = adapter.promptsOf("Sol")[1]!;
+    assert.ok(!p2.includes("再看 B"), "原文不再给成员看");
+    assert.match(p2, new RegExp(`#${queued.id} 用户：（这条已撤回，别按它做）`));
+    const found = await hub.searchEvents(group.id, "旧数据");
+    assert.equal(found.length, 0);
+  } finally {
+    await hub.close();
+  }
+});

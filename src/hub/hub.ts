@@ -1768,6 +1768,7 @@ export class Hub implements HubApi, RunnerHost {
   async appendToMessage(eventId: number, text: string, attachments: AttachmentUpload[] = [], to?: string[]): Promise<GroupEvent> {
     const orig = this.store.getEvent(eventId);
     if (!orig || orig.kind !== "message" || orig.memberId !== null) throw new Error("只能给你自己发的消息追加");
+    if ((orig.payload as MessagePayload).recalledAt) throw new Error("这条已经撤回了，不能再追加");
     const body = text.trim();
     if (!body && !attachments.length) throw new Error("追加的内容不能为空");
     const g = this.group(orig.groupId);
@@ -1823,6 +1824,36 @@ export class Hub implements HubApi, RunnerHost {
       this.lastWakeTrigger.set(id, ev.id);
     }
     return this.patchEvent(ev.id, { ...payload, delivery, ...(steeredAll ? { steered: true } : {}) });
+  }
+
+  async recallMessage(eventId: number): Promise<GroupEvent> {
+    const ev = this.store.getEvent(eventId);
+    if (!ev || ev.kind !== "message" || ev.memberId !== null) throw new Error("只能撤回你自己发的消息");
+    const p = ev.payload as MessagePayload;
+    if (p.recalledAt) throw new Error("这条已经撤回了");
+    const g = this.group(ev.groupId);
+    // 先记成已撤回：之后谁再拿提示，看到的都是「已撤回」
+    const recalled = this.patchEvent(ev.id, { ...p, recalledAt: Date.now() });
+    // 撤回的消息算进去：排队里如果只剩撤回过的消息在叫它，就整个丢掉
+    const gone = (id: number) => id === ev.id || Boolean((this.store.getEvent(id)?.payload as MessagePayload | undefined)?.recalledAt);
+    const stopped: string[] = [];
+    const cantSteer: string[] = [];
+    let dropped = 0;
+    for (const id of Object.keys(p.delivery ?? {})) {
+      const r = this.runners.get(id);
+      if (!r) continue;
+      dropped += r.dropWakesFor(gone);
+      if (!r.isHandling(ev.id)) continue;
+      const ok = await r.steer(`用户撤回了 #${ev.id}（原来那条不算了）。别再按它做；已经做了一半的先停下，改动先留着别动，需要交代的用 post_message 说一句。`);
+      (ok ? stopped : cantSteer).push(r.member.name);
+    }
+    const parts = [
+      dropped ? `${dropped} 个排队的唤醒不再跑` : "",
+      stopped.length ? `已通知 ${stopped.join("、")} 别再按它做` : "",
+      cantSteer.length ? `${cantSteer.join("、")} 正在按它干活，但它的接入方式不能插话，要停的话点它的「打断」` : "",
+    ].filter(Boolean);
+    if (parts.length) this.system(g.id, ev.topicId, `你撤回了 #${ev.id}：${parts.join("；")}`, cantSteer.length ? "warn" : "info");
+    return this.store.getEvent(ev.id) ?? recalled;
   }
 
   async previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string> {

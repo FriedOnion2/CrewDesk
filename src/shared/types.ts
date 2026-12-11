@@ -224,6 +224,8 @@ export interface MessagePayload {
   steered?: boolean;
   /** 你给自己之前发的哪条消息追加的补充 */
   appendTo?: number;
+  /** 你撤回了这条消息（毫秒时间戳）：成员那边只看到「已撤回」，原文只留给你重新编辑 */
+  recalledAt?: number;
   /** 你随消息上传的附件：已复制到数据目录，成员按路径自己读 */
   attachments?: Attachment[];
   /**
@@ -679,6 +681,8 @@ export interface HubApi {
   steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
   /** 给你发过的一条消息追加补充：还在干的成员直接塞进它这一轮，处理完或还在排队的重新叫醒（排队的会和原来那次合并） */
   appendToMessage(eventId: number, text: string, attachments?: AttachmentUpload[], to?: string[]): Promise<GroupEvent>;
+  /** 撤回你发的一条消息：排队等它的成员不再跑，正在按它干活的成员收到「别再按它做」 */
+  recallMessage(eventId: number): Promise<GroupEvent>;
   /** 预览拼好的角色卡 */
   previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string>;
 

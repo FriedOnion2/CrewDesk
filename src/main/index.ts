@@ -89,6 +89,7 @@ const METHODS = [
   "deleteCard",
   "cancelScheduledWake",
   "appendToMessage",
+  "recallMessage",
 ] as const satisfies readonly HubMethod[];
 type Missing = Exclude<HubMethod, (typeof METHODS)[number]>;
 const _allListed: [Missing] extends [never] ? true : Missing = true;
