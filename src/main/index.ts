@@ -42,6 +42,7 @@ const METHODS = [
   "resolveMentionedPaths",
   "createTopic",
   "privateTopic",
+  "addTopicMembers",
   "addMember",
   "updateMember",
   "removeMember",

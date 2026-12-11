@@ -993,6 +993,19 @@ class MockHub implements HubApi {
     this.emit({ type: "topic", topic: t });
     return clone(t);
   }
+  async addTopicMembers(topicId: string, memberIds: string[]) {
+    const t = this.topics.find((x) => x.id === topicId);
+    if (!t) throw new Error("话题不存在");
+    if (t.discussionId) throw new Error("讨论话题的参与者在发起讨论时定好了，不能再拉人");
+    if (!t.memberIds) throw new Error("这个话题是全员的，群里的人都在");
+    const add = [...new Set(memberIds)].filter((id) => this.members.some((m) => m.id === id && !m.removed) && !t.memberIds!.includes(id));
+    if (!add.length) throw new Error("选的人都已经在这个话题里了");
+    t.memberIds = [...t.memberIds, ...add];
+    this.emit({ type: "topic", topic: clone(t) });
+    const names = add.map((id) => this.members.find((m) => m.id === id)!.name).join("、");
+    this.system(t.groupId, t.id, `把 ${names} 拉进了话题「${t.name}」：@ 它们时会先看到这个话题之前的记录`);
+    return clone(t);
+  }
   async privateTopic(memberId: string) {
     const m = this.members.find((x) => x.id === memberId && !x.removed);
     if (!m) throw new Error("成员不在群里");

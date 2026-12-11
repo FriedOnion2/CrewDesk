@@ -380,3 +380,32 @@ test("私聊：成员卡上点「私聊」建一个只有它的话题，再点�
     await hub.close();
   }
 });
+
+test("话题拉人：拉进来的成员 @ 它时先看到话题之前的记录；私聊拉人后不再免 @；全员和讨论话题不能拉", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Sol", async (c) => c.say("Sol 收到"));
+  adapter.scripts.set("Neon", async (c) => c.say("Neon 收到"));
+  const { hub, group, topicId, idOf, sysTexts } = await setup([draft("Sol"), draft("Neon")], adapter);
+  try {
+    const t = await hub.privateTopic(idOf("Neon"));
+    await hub.sendMessage(group.id, t.id, "接口文档在 docs/api.md 第三节");
+    await waitFor(() => adapter.promptsOf("Neon").length === 1, 8000, "Neon 回");
+    const next = await hub.addTopicMembers(t.id, [idOf("Sol"), idOf("Neon")]);
+    assert.deepEqual(next.memberIds, [idOf("Neon"), idOf("Sol")]);
+    assert.ok(sysTexts().some((s) => /把 Sol 拉进了话题「和 Neon」.*不再是私聊/.test(s)));
+    await assert.rejects(hub.addTopicMembers(t.id, [idOf("Sol")]), /已经在这个话题里/);
+    await assert.rejects(hub.addTopicMembers(topicId, [idOf("Sol")]), /全员/);
+
+    // 不再免 @：没主持人时不叫人
+    await hub.sendMessage(group.id, t.id, "随口说一句");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(adapter.promptsOf("Neon").length, 1);
+    assert.equal(adapter.promptsOf("Sol").length, 0);
+
+    await hub.sendMessage(group.id, t.id, "@Sol 你也看一下");
+    await waitFor(() => adapter.promptsOf("Sol").length === 1, 8000, "Sol 被叫");
+    assert.match(adapter.promptsOf("Sol")[0]!, /docs\/api\.md 第三节/, "看到拉进来之前的记录");
+  } finally {
+    await hub.close();
+  }
+});

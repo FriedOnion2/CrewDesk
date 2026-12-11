@@ -1613,6 +1613,29 @@ export class Hub implements HubApi, RunnerHost {
     return t;
   }
 
+  async addTopicMembers(topicId: string, memberIds: string[]): Promise<Topic> {
+    const t = this.store.getTopic(topicId);
+    if (!t) throw new Error("话题不存在");
+    if (t.discussionId) throw new Error("讨论话题的参与者在发起讨论时定好了，不能再拉人");
+    if (!t.memberIds) throw new Error("这个话题是全员的，群里的人都在");
+    const g = this.group(t.groupId);
+    const active = this.store.listMembers(g.id).filter((m) => !m.removed);
+    const add = [...new Set(memberIds)].filter((id) => active.some((m) => m.id === id) && !t.memberIds!.includes(id));
+    if (!add.length) throw new Error("选的人都已经在这个话题里了");
+    const wasPrivate = t.memberIds.filter((id) => active.some((m) => m.id === id)).length === 1;
+    const next = this.store.saveTopic({ ...t, memberIds: [...t.memberIds, ...add] });
+    this.emit({ type: "topic", topic: next });
+    const names = add.map((id) => this.nameOf(id)).join("、");
+    const host = g.hostMemberId && next.memberIds!.includes(g.hostMemberId) ? this.nameOf(g.hostMemberId) : null;
+    const tail = wasPrivate
+      ? host
+        ? `。这里不再是私聊：不 @ 人的消息交给主持人 ${host}`
+        : "。这里不再是私聊：以后要 @ 人才会叫醒"
+      : "";
+    this.system(g.id, t.id, `把 ${names} 拉进了话题「${t.name}」：@ 它们时会先看到这个话题之前的记录${tail}`);
+    return next;
+  }
+
   async privateTopic(memberId: string): Promise<Topic> {
     const m = this.store.getMember(memberId);
     if (!m || m.removed) throw new Error("成员不在群里");

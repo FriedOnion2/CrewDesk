@@ -642,6 +642,8 @@ export interface HubApi {
   /** 群消息里提到的路径解析成真实路径（不存在的是 null）；memberId 是发言的成员，先按它的工作目录找 */
   resolveMentionedPaths(groupId: string, memberId: string | null, paths: string[]): Promise<(string | null)[]>;
   createTopic(groupId: string, name: string, memberIds: string[] | null): Promise<Topic>;
+  /** 把成员拉进一个只有部分成员的话题：它们下次在这个话题被叫醒时会先看到之前的记录 */
+  addTopicMembers(topicId: string, memberIds: string[]): Promise<Topic>;
   /** 和一个成员私聊：找到只有它的话题，没有就建一个「和 名字」 */
   privateTopic(memberId: string): Promise<Topic>;
 

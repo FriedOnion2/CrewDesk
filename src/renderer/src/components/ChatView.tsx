@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { DispatchMode, GroupSnapshot } from "../../../shared/types.js";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { DispatchMode, GroupSnapshot, Topic } from "../../../shared/types.js";
 import { DISPATCH_LABEL } from "../../../shared/types.js";
 import { confirmDialog, fire, hub } from "../actions";
 import { dispatch, useApp } from "../store";
@@ -10,7 +10,7 @@ import { DiscussionBar, isLive, StartDiscussionDialog } from "./Discussion";
 import { EventStream } from "./EventStream";
 import { InboxButton } from "./Inbox";
 import { SearchButton } from "./Search";
-import { IArchive, IChevronDown, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop } from "./icons";
+import { IArchive, IChevronDown, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop, IUsers } from "./icons";
 import { Markdown } from "./Markdown";
 
 export function ChatView({ snap, railOpen, onToggleRail }: { snap: GroupSnapshot; railOpen: boolean; onToggleRail: () => void }) {
@@ -322,16 +322,19 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
 
 function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string | null }) {
   const [creating, setCreating] = useState(false);
+  const [inviting, setInviting] = useState(false);
   const streams = useApp((s) => s.streams);
   const busyTopics = new Set(Object.values(streams).map((s) => s.topicId));
   // 普通话题在前，讨论话题在后；各自按创建时间
   const normal = snap.topics.filter((t) => !t.discussionId);
   const discs = snap.topics.filter((t) => t.discussionId);
+  const active = snap.topics.find((t) => t.id === activeId);
+  const canInvite = !!active?.memberIds && !active.discussionId && snap.members.some((m) => !m.removed && !active.memberIds!.includes(m.id));
   const tab = (t: (typeof snap.topics)[number]) => {
     const d = t.discussionId ? snap.discussions.find((x) => x.id === t.discussionId) : undefined;
     const who = t.memberIds ? `成员：${t.memberIds.map((id) => snap.members.find((m) => m.id === id)?.name ?? "?").join("、")}` : "全员";
     const live = d && isLive(d.status);
-    return (
+    const tabBtn = (
       <button
         key={t.id}
         role="tab"
@@ -347,6 +350,16 @@ function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string |
         {busyTopics.has(t.id) && t.id !== activeId && <i className="tab-dot" title="有成员正在输入" />}
       </button>
     );
+    if (t.id !== activeId || !canInvite) return tabBtn;
+    return (
+      <Fragment key={t.id}>
+        {tabBtn}
+        <button className="tab add tab-invite" onClick={() => setInviting(true)} title={`拉人进「${t.name}」：被拉进来的成员 @ 它时会先看到这个话题之前的记录`}>
+          <IUsers size={13} />
+          拉人
+        </button>
+      </Fragment>
+    );
   };
   return (
     <nav className="tabs" role="tablist" aria-label="话题">
@@ -358,7 +371,61 @@ function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string |
         话题
       </button>
       {creating && <TopicDialog snap={snap} onClose={() => setCreating(false)} />}
+      {inviting && active && <TopicInviteDialog snap={snap} topic={active} onClose={() => setInviting(false)} />}
     </nav>
+  );
+}
+
+function TopicInviteDialog({ snap, topic, onClose }: { snap: GroupSnapshot; topic: Topic; onClose: () => void }) {
+  const inside = snap.members.filter((m) => !m.removed && topic.memberIds?.includes(m.id));
+  const outside = snap.members.filter((m) => !m.removed && !topic.memberIds?.includes(m.id));
+  const [picked, setPicked] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!picked.length) return;
+    setBusy(true);
+    try {
+      const t = await hub("addTopicMembers", topic.id, picked);
+      dispatch({ type: "hub", u: { type: "topic", topic: t } });
+      onClose();
+    } catch {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      title={`拉人进「${topic.name}」`}
+      subtitle={`现在在里面的：${inside.map((m) => m.name).join("、") || "没有人"}。拉进来的成员不会马上被叫醒；之后 @ 它时，它会先看到这个话题之前的记录。`}
+      onClose={onClose}
+      footer={
+        <>
+          <span className="grow" />
+          <button className="btn" onClick={onClose}>
+            取消
+          </button>
+          <button className="btn primary" disabled={busy || picked.length === 0} onClick={() => void submit()}>
+            拉进来
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <span className="label">选要拉进来的成员</span>
+        <div className="chips">
+          {outside.map((m) => {
+            const on = picked.includes(m.id);
+            return (
+              <label key={m.id} className={cx("chip", on && "on")}>
+                <input type="checkbox" checked={on} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, m.id] : p.filter((x) => x !== m.id)))} />
+                <Avatar text={initials(m.name)} color={memberColor(m, snap.members)} size={20} />
+                {m.name}
+              </label>
+            );
+          })}
+        </div>
+        {inside.length === 1 && <em className="hint">这里现在是和 {inside[0]!.name} 的私聊；拉人之后不 @ 的消息就不再直接给 {inside[0]!.name} 了。</em>}
+      </div>
+    </Modal>
   );
 }
 
