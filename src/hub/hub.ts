@@ -1765,17 +1765,24 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.getEvent(ev.id) ?? ev;
   }
 
-  async appendToMessage(eventId: number, text: string, attachments: AttachmentUpload[] = []): Promise<GroupEvent> {
+  async appendToMessage(eventId: number, text: string, attachments: AttachmentUpload[] = [], to?: string[]): Promise<GroupEvent> {
     const orig = this.store.getEvent(eventId);
     if (!orig || orig.kind !== "message" || orig.memberId !== null) throw new Error("只能给你自己发的消息追加");
     const body = text.trim();
     if (!body && !attachments.length) throw new Error("追加的内容不能为空");
     const g = this.group(orig.groupId);
     const op = orig.payload as MessagePayload;
-    // 追加给当初这条消息叫醒的人；当初谁都没叫醒的，按普通消息发
-    const targets = Object.entries(op.delivery ?? {})
+    // 默认追加给当初这条消息叫醒的人；to 指定了就只给这些人；正文里 @ 的人也算上
+    const original = Object.entries(op.delivery ?? {})
       .filter(([id, s]) => s !== "suppressed" && this.runners.has(id))
       .map(([id]) => id);
+    const topic = this.store.getTopic(orig.topicId);
+    const members = this.store.listMembers(g.id).filter((m) => !m.removed && (!topic?.memberIds || topic.memberIds.includes(m.id)));
+    const labels = new Map([...this.adapters.values()].map((a) => [a.id, a.label]));
+    const mentioned = parseMentions(body, mentionTargets(members, labels), [], "all").flatMap((t) => t.memberIds);
+    const picked = to ? to.filter((id) => members.some((m) => m.id === id)) : original;
+    const targets = [...new Set([...picked, ...mentioned])].filter((id) => this.runners.has(id));
+    if (to && !targets.length && original.length) throw new Error("至少选一个要追加给的人");
     const saved = this.saveAttachments(g.id, attachments);
     const names = targets.map((id) => this.nameOf(id));
     const payload: MessagePayload = {
@@ -1806,7 +1813,9 @@ export class Hub implements HubApi, RunnerHost {
       r.wake({
         kind: "message",
         topicId: orig.topicId,
-        reason: `用户给 #${orig.id} 追加了补充（#${ev.id}），请连同原来的要求一起处理`,
+        reason: original.includes(id)
+          ? `用户给 #${orig.id} 追加了补充（#${ev.id}），请连同原来的要求一起处理`
+          : `用户在 #${ev.id} 里叫了你：这是对 #${orig.id} 的补充，先看 #${orig.id} 原来要做什么（需要时用 read_history 查），再回应`,
         rootId,
         hops: 1,
         triggerEventId: ev.id,

@@ -60,6 +60,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const [sending, setSending] = useState(false);
   /** 追加模式：这次发的话补给你之前发的哪条消息 */
   const [appendTo, setAppendTo] = useState<number | null>(null);
+  /** 追加时点掉的收件人（默认原消息叫醒的人都发） */
+  const [appendOff, setAppendOff] = useState<string[]>([]);
   const [focused, setFocused] = useState(false);
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -253,6 +255,13 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   // 换话题就退出追加
   useEffect(() => setAppendTo(null), [topic.id]);
   const appendEv = appendTo !== null ? snap.events.find((x) => x.id === appendTo) : undefined;
+  useEffect(() => setAppendOff([]), [appendTo]);
+  // 原消息叫醒过的人（没叫醒的不算），按成员顺序
+  const appendRecipients = useMemo(() => {
+    const d = (appendEv?.payload as { delivery?: Record<string, string> } | undefined)?.delivery ?? {};
+    return topicMembers.filter((m) => d[m.id] && d[m.id] !== "suppressed");
+  }, [appendEv, topicMembers]);
+  const appendPicked = appendRecipients.filter((m) => !appendOff.includes(m.id));
   const lastMine = () => {
     for (let i = snap.events.length - 1; i >= 0; i--) {
       const e = snap.events[i]!;
@@ -370,7 +379,14 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       const uploads: AttachmentUpload[] = await Promise.all(
         files.map(async (f) => ({ name: f.file.name, mime: f.file.type || undefined, data: new Uint8Array(await f.file.arrayBuffer()) })),
       );
-      const ev = appendTo !== null ? await hub("appendToMessage", appendTo, value, uploads) : await hub("sendMessage", snap.group.id, topic.id, value, uploads);
+      if (appendTo !== null && appendRecipients.length && !appendPicked.length && !/@\S/.test(value)) {
+        toast("至少选一个人，或者在正文里 @ 要叫的人");
+        return;
+      }
+      const ev =
+        appendTo !== null
+          ? await hub("appendToMessage", appendTo, value, uploads, appendOff.length ? appendPicked.map((m) => m.id) : undefined)
+          : await hub("sendMessage", snap.group.id, topic.id, value, uploads);
       setAppendTo(null);
       dispatch({ type: "hub", u: { type: "event", event: ev } });
       setText("");
@@ -467,6 +483,26 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             <button type="button" className="icon-btn xs" title="不追加了（Esc）" aria-label="不追加了" onMouseDown={(e) => e.preventDefault()} onClick={() => setAppendTo(null)}>
               <IX size={12} />
             </button>
+            <div className="append-to">
+              {appendRecipients.length > 0 && <span className="muted">发给</span>}
+              {appendRecipients.map((m) => {
+                const on = !appendOff.includes(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={cx("append-who", on && "on")}
+                    aria-pressed={on}
+                    title={on ? `点一下不发给 ${m.name}` : `点一下也发给 ${m.name}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setAppendOff((off) => (on ? [...off, m.id] : off.filter((x) => x !== m.id)))}
+                  >
+                    {m.name}
+                  </button>
+                );
+              })}
+              <span className="muted">{appendRecipients.length ? "· 正文里 @ 谁也会叫上" : "原消息没叫醒人：正文里 @ 谁就发给谁，不 @ 交给主持人"}</span>
+            </div>
           </div>
         )}
         {pop && items.length > 0 && (

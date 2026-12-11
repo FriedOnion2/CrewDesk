@@ -1179,11 +1179,11 @@ class MockHub implements HubApi {
     this.emit({ type: "task", task: t });
     this.system(t.groupId, t.topicId, `你取消了任务 ${t.code}「${t.title}」${reason ? `：${reason}` : ""}`);
   }
-  async appendToMessage(eventId: number, text: string) {
+  async appendToMessage(eventId: number, text: string, _att: unknown[] = [], to?: string[]) {
     const orig = this.events.find((e) => e.id === eventId);
     if (!orig || orig.kind !== "message" || orig.memberId !== null) throw new Error("只能给你自己发的消息追加");
     const op = orig.payload as MessagePayload;
-    const targets = Object.keys(op.delivery ?? {});
+    const targets = to ?? Object.keys(op.delivery ?? {});
     const delivery: Record<string, DeliveryState> = {};
     for (const id of targets) delivery[id] = this.runtimes.get(id)?.state === "running" ? "working" : "queued";
     const ev = this.addEvent(orig.groupId, orig.topicId, null, "message", {

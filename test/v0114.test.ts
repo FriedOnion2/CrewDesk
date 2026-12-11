@@ -248,3 +248,22 @@ test("追加：成员还在干这条时直接塞进它这一轮；干完的重�
     await hub.close();
   }
 });
+
+test("追加可以只发给选中的人；正文里 @ 的人也叫上；一个都不选会被拒", async () => {
+  const adapter = new FakeAdapter();
+  const { hub, group, topicId, events, idOf } = await setup([draft("Sol"), draft("Astra"), draft("Neon")], adapter);
+  try {
+    const orig = await hub.sendMessage(group.id, topicId, "@Sol @Astra 看一下下载脚本");
+    const done = (id: number, who: string) => ((events.find((e) => e.id === id)?.payload as MessagePayload).delivery ?? {})[idOf(who)] === "replied";
+    await waitFor(() => done(orig.id, "Sol") && done(orig.id, "Astra"), 8000, "两人回完");
+    const add = await hub.appendToMessage(orig.id, "只要 Astra 再看一眼，顺便 @Neon 也看看", [], [idOf("Astra")]);
+    const d = (add.payload as MessagePayload).delivery ?? {};
+    assert.deepEqual(Object.keys(d).sort(), [idOf("Astra"), idOf("Neon")].sort(), "只发给 Astra 和正文 @ 的 Neon");
+    await waitFor(() => adapter.promptsOf("Neon").length === 1 && adapter.promptsOf("Astra").length === 2, 8000, "两人被叫醒");
+    assert.equal(adapter.promptsOf("Sol").length, 1, "Sol 没被叫");
+    assert.match(adapter.promptsOf("Neon")[0]!, new RegExp(`这是对 #${orig.id} 的补充`));
+    await assert.rejects(hub.appendToMessage(orig.id, "谁都不发", [], []), /至少选一个/);
+  } finally {
+    await hub.close();
+  }
+});

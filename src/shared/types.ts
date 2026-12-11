@@ -678,7 +678,7 @@ export interface HubApi {
    */
   steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
   /** 给你发过的一条消息追加补充：还在干的成员直接塞进它这一轮，处理完或还在排队的重新叫醒（排队的会和原来那次合并） */
-  appendToMessage(eventId: number, text: string, attachments?: AttachmentUpload[]): Promise<GroupEvent>;
+  appendToMessage(eventId: number, text: string, attachments?: AttachmentUpload[], to?: string[]): Promise<GroupEvent>;
   /** 预览拼好的角色卡 */
   previewRoleCard(roleIds: string[], roleExtra: string, memberName: string): Promise<string>;
 
