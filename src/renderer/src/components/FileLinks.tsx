@@ -1,6 +1,6 @@
-// 群消息里提到的文件：问过 Hub 确实存在的才变成链接，点一下用系统默认程序打开，Shift+点击在文件夹里显示。
+// 群消息里提到的文件：问过 Hub 确实存在的才变成链接。点一下先在应用里预览（看不了的交给默认程序），Ctrl+点击直接用默认程序打开，Shift+点击在文件夹里显示。
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { hub } from "../actions";
+import { hub, previewInApp } from "../actions";
 import { bridge } from "../bridge";
 
 /** 这段文字是谁在哪个群里说的：成员说的相对路径先按它自己的工作目录找 */
@@ -75,10 +75,11 @@ export function FileRef({ path, children }: { path: string; children: ReactNode 
       className="md-file"
       href="#"
       role="button"
-      title={`${abs}\n点击用默认程序打开 · Shift+点击在文件夹中显示`}
+      title={`${abs}\n点击在应用里预览 · Ctrl+点击用默认程序打开 · Shift+点击在文件夹中显示`}
       onClick={(e) => {
         e.preventDefault();
-        void hub("openGroupFile", scope.groupId, abs, e.shiftKey).catch(() => undefined);
+        if (e.shiftKey || e.ctrlKey || e.metaKey) void hub("openGroupFile", scope.groupId, abs, e.shiftKey).catch(() => undefined);
+        else previewInApp(scope.groupId, abs);
       }}
     >
       {children}

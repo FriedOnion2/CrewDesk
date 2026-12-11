@@ -1,17 +1,23 @@
 // 附件：消息里已发出的附件条，和输入框里待发送的附件。
 import type { Attachment } from "../../../shared/types.js";
-import { hub } from "../actions";
+import { hub, previewInApp } from "../actions";
 import { fmtBytes, isImageName } from "../util";
 import { IFile, IFolder, IImage, IX } from "./icons";
 
-/** 已发出的附件：点名字用系统程序打开，右边的按钮在文件夹里显示 */
-export function AttachmentList({ items }: { items: Attachment[] }) {
+/** 已发出的附件：点名字先在应用里预览（Ctrl+点击用系统程序打开），右边的按钮在文件夹里显示 */
+export function AttachmentList({ items, groupId }: { items: Attachment[]; groupId?: string }) {
   if (!items.length) return null;
   return (
     <div className="att-list">
       {items.map((a) => (
-        <div key={a.path} className="att-chip" title={a.path}>
-          <button className="att-open" onClick={() => void hub("openAttachment", a.path, false).catch(() => undefined)}>
+        <div key={a.path} className="att-chip" title={`${a.path}${groupId ? "\n点击在应用里预览 · Ctrl+点击用默认程序打开" : ""}`}>
+          <button
+            className="att-open"
+            onClick={(e) => {
+              if (groupId && !e.ctrlKey && !e.metaKey) previewInApp(groupId, a.path, a.name);
+              else void hub("openAttachment", a.path, false).catch(() => undefined);
+            }}
+          >
             <span className="att-ico">{isImageName(a.name, a.mime) ? <IImage size={14} /> : <IFile size={14} />}</span>
             <span className="att-name">{a.name}</span>
             <span className="att-size">{fmtBytes(a.size)}</span>

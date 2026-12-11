@@ -1,7 +1,7 @@
 // 文件区：群里的产物、你上传的附件、项目目录。点文件在应用里预览，右边的小按钮复制路径、在资源管理器里显示、引用到输入框。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { changesTitle, type DirEntry, type FilePreview, type GroupFileItem, type GroupSnapshot } from "../../../shared/types.js";
-import { hub } from "../actions";
+import { hub, PREVIEW_FILE_EVENT } from "../actions";
 import { cx, fmtBytes, fmtTime, memberName } from "../util";
 import { Modal } from "./common";
 import { IChevronDown, IChevronRight, IClip, ICopy, IDiff, IDoc, IFile, IFolder, IImage, IRefresh } from "./icons";
@@ -293,7 +293,22 @@ function baseName(p: string): string {
   return p.split(/[\\/]/).pop() || p;
 }
 
-function PreviewModal({ groupId, target, onClose }: { groupId: string; target: Target; onClose: () => void }) {
+/** 聊天里点的文件在这里预览：应用里看不了的（二进制、太大的图、文件夹）直接交给系统打开 */
+export function FilePreviewHost({ groupId }: { groupId: string }) {
+  const [target, setTarget] = useState<Target | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ groupId: string; path: string; title: string }>).detail;
+      if (d.groupId === groupId) setTarget({ path: d.path, title: d.title });
+    };
+    window.addEventListener(PREVIEW_FILE_EVENT, on);
+    return () => window.removeEventListener(PREVIEW_FILE_EVENT, on);
+  }, [groupId]);
+  useEffect(() => setTarget(null), [groupId]);
+  return target ? <PreviewModal key={target.path} groupId={groupId} target={target} onClose={() => setTarget(null)} external /> : null;
+}
+
+function PreviewModal({ groupId, target, onClose, external }: { groupId: string; target: Target; onClose: () => void; external?: boolean }) {
   const [data, setData] = useState<FilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
@@ -309,6 +324,12 @@ function PreviewModal({ groupId, target, onClose }: { groupId: string; target: T
       alive = false;
     };
   }, [groupId, target.path, rev]);
+  // 从聊天里点开的：应用里看不了就直接用默认程序打开，不留一个空框
+  useEffect(() => {
+    if (!external || !data || data.kind === "text" || data.kind === "image") return;
+    void hub("openGroupFile", groupId, data.path, false).catch(() => undefined);
+    onClose();
+  }, [external, data, groupId, onClose]);
   const path = data?.path ?? target.path;
   return (
     <Modal

@@ -6,6 +6,12 @@ import { dispatch, EARLIER_PAGE, getState, updateGroupId } from "./store";
 import { errMsg, suggestedTierFor } from "./util";
 
 let toastSeq = 1;
+/** 聊天里点文件：先在应用里预览（ChatView 里的 FilePreviewHost 接这个事件） */
+export const PREVIEW_FILE_EVENT = "aiwg:preview-file";
+export function previewInApp(groupId: string, path: string, title?: string): void {
+  window.dispatchEvent(new CustomEvent(PREVIEW_FILE_EVENT, { detail: { groupId, path, title: title ?? path.split(/[\\/]/).pop() ?? path } }));
+}
+
 export function toast(text: string, level: "error" | "info" = "error"): void {
   const id = toastSeq++;
   dispatch({ type: "toast", toast: { id, text, level } });

@@ -32,7 +32,7 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
           <Markdown text={p.text} names={ctx.names} />
         </FileLinkScope>
       )}
-      {p.attachments && <AttachmentList items={p.attachments} />}
+      {p.attachments && <AttachmentList items={p.attachments} groupId={ctx.groupId} />}
       {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
       {(p.fallback || p.steered || p.appendTo) && (
         <div className="msg-tags">

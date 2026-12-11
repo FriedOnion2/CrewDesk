@@ -8,6 +8,7 @@ import { Avatar, Badge, Modal } from "./common";
 import { Composer } from "./Composer";
 import { DiscussionBar, isLive, StartDiscussionDialog } from "./Discussion";
 import { EventStream } from "./EventStream";
+import { FilePreviewHost } from "./FilesPanel";
 import { InboxButton } from "./Inbox";
 import { SearchButton } from "./Search";
 import { IArchive, IChevronDown, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop, IUsers } from "./icons";
@@ -22,6 +23,7 @@ export function ChatView({ snap, railOpen, onToggleRail }: { snap: GroupSnapshot
     <section className="chat">
       <ChatHeader snap={snap} onDiscuss={topic ? () => setDiscuss("") : undefined} railOpen={railOpen} onToggleRail={onToggleRail} />
       <TopicTabs snap={snap} activeId={topicId} />
+      <FilePreviewHost groupId={snap.group.id} />
       {snap.group.frozen && (
         <div className="frozen-bar" role="status">
           <ISnow size={14} />
