@@ -44,6 +44,8 @@ export interface GroupBackend {
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
   readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean): Promise<unknown>;
+  /** 按关键词或 #序号搜群记录（只搜它所在的话题），from 是成员名或「用户」 */
+  searchHistory(who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown>;
   createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
   /** 主持人取消自己派出的任务 */
   cancelTask(who: Identity, args: { taskId: string; reason?: string }): Promise<string>;
@@ -91,6 +93,14 @@ export class MemoryGroupBackend implements GroupBackend {
   async readHistory(_who: Identity, since: number | undefined, limit: number): Promise<unknown> {
     const items = since !== undefined ? this.posts.filter((p) => p.seq > since).slice(0, limit) : this.posts.slice(-limit);
     return items.map((p) => ({ seq: p.seq, from: p.memberName, kind: p.kind, ...p.body }));
+  }
+  async searchHistory(_who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown> {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    return this.posts
+      .filter((p) => (!opts.from || p.memberName === opts.from) && words.every((w) => JSON.stringify(p.body).toLowerCase().includes(w)))
+      .slice(-opts.limit)
+      .reverse()
+      .map((p) => ({ seq: p.seq, from: p.memberName, kind: p.kind, ...p.body }));
   }
   async createTask(who: Identity, args: CreateTaskArgs): Promise<string> {
     return `任务已创建（#${this.record(who, "task_create", { ...args }).seq}）`;
@@ -295,6 +305,14 @@ export const GROUP_TOOLS: GroupToolDef[] = [
     shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional() },
     run: (b, who, { since, limit, includeMeta }: { since?: number; limit?: number; includeMeta?: boolean }) =>
       b.readHistory(who, since, limit ?? 20, includeMeta ?? false).then((items) => JSON.stringify(items)),
+  },
+  {
+    name: "search_history",
+    description:
+      "按关键词搜群里以前的记录（只搜你所在的话题，最新的在前）。要找以前定过的决议、约定、路径、报错、谁说过什么时先用它，别一页页翻 read_history。query 里几个词用空格隔开，都要出现（不分大小写）；写「#275」直接找那一条。from 只看某人说的（成员名，或「用户」）。每条带 #序号 和所在话题；要看前后文，在当前话题里用 read_history 的 since=序号-1。",
+    shape: { query: z.string().min(1), from: z.string().optional(), limit: z.number().int().min(1).max(30).optional() },
+    run: (b, who, { query, from, limit }: { query: string; from?: string; limit?: number }) =>
+      b.searchHistory(who, query, { from, limit: limit ?? 10 }).then((r) => JSON.stringify(r)),
   },
   {
     name: "create_task",

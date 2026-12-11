@@ -239,6 +239,7 @@ export class Hub implements HubApi, RunnerHost {
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
       readHistory: (who, since, limit, includeMeta) => this.memberReadHistory(who, since, limit, includeMeta),
+      searchHistory: (who, query, opts) => this.memberSearchHistory(who, query, opts),
       createTask: (who, args) => this.memberCreateTask(who, args),
       cancelTask: (who, args) => this.memberCancelTask(who, args),
       capturePage: (who, args) => this.memberCapturePage(who, args),
@@ -2835,6 +2836,42 @@ export class Hub implements HubApi, RunnerHost {
    * 读本话题的记录。工作日志、工具调用等不进历史；includeMeta 时告诉它这一页跳过了哪些（只统计本话题扫到的），
    * 并给出按「扫描到的最后一条」算的游标，整页都被跳过也能继续往后翻（SPEC #13）。
    */
+  /** 成员搜群记录：只搜它在的话题（私聊和没拉它的话题不给看），结果用和提示里一样的一行摘要 */
+  private async memberSearchHistory(who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown> {
+    const r = this.runnerOf(who);
+    const groupId = r.member.groupId;
+    const members = this.store.listMembers(groupId);
+    let memberId: string | null | undefined;
+    const from = opts.from?.trim().replace(/^@/, "");
+    if (from) {
+      if (/^(用户|你|user|human)$/i.test(from)) memberId = null;
+      else {
+        const m = members.find((x) => x.name.toLowerCase() === from.toLowerCase());
+        if (!m) return { error: `群里没有叫「${from}」的成员；可以写：用户、${members.filter((x) => !x.removed).map((x) => x.name).join("、")}` };
+        memberId = m.id;
+      }
+    }
+    const topics = new Map(
+      this.store
+        .listTopics(groupId)
+        .filter((t) => !t.memberIds || t.memberIds.includes(r.member.id))
+        .map((t) => [t.id, t.name]),
+    );
+    const limit = Math.min(Math.max(1, opts.limit), 30);
+    const hits = await this.searchEvents(groupId, query, { memberId, limit: 200 });
+    const items: { id: number; topic: string; text: string }[] = [];
+    for (const e of hits) {
+      const topic = topics.get(e.topicId);
+      if (topic === undefined) continue;
+      const line = digestLine(e, (id) => this.nameOf(id));
+      if (!line) continue;
+      items.push({ id: e.id, topic, text: line.length > 600 ? `${line.slice(0, 600)}…（原文更长）` : line });
+      if (items.length >= limit) break;
+    }
+    if (!items.length) return { items, note: "没搜到。换个说法、少写几个词，或者去掉 from 再试" };
+    return items;
+  }
+
   private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false): Promise<unknown> {
     const r = this.runnerOf(who);
     const topicId = r.turn?.req.topicId ?? this.mainTopic(r.member.groupId).id;

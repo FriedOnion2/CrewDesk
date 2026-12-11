@@ -409,3 +409,36 @@ test("话题拉人：拉进来的成员 @ 它时先看到话题之前的记录�
     await hub.close();
   }
 });
+
+test("search_history：成员按关键词搜它在的话题；私聊和没拉它的话题搜不到；可按发言人筛", async () => {
+  const adapter = new FakeAdapter();
+  const results: string[] = [];
+  adapter.scripts.set("Sol", async (c) => {
+    if (c.prompt.includes("开始查")) {
+      results.push(await c.tool("search_history", { query: "数据库 端口" }));
+      results.push(await c.tool("search_history", { query: "数据库", from: "用户" }));
+      results.push(await c.tool("search_history", { query: "数据库", from: "不存在的人" }));
+      results.push(await c.tool("search_history", { query: "根本没有这个词" }));
+    }
+    c.say("好");
+  });
+  adapter.scripts.set("Neon", async (c) => c.say("Neon：数据库端口我记得是 5433"));
+  const { hub, group, topicId, idOf } = await setup([draft("Sol"), draft("Neon")], adapter);
+  try {
+    const a = await hub.sendMessage(group.id, topicId, "约定：数据库端口用 5432");
+    const priv = await hub.privateTopic(idOf("Neon"));
+    await hub.sendMessage(group.id, priv.id, "私下说：数据库端口其实改成 6000 了");
+    await waitFor(() => adapter.promptsOf("Neon").length === 1, 8000, "Neon 回");
+    await hub.sendMessage(group.id, topicId, "@Sol 开始查");
+    await waitFor(() => results.length === 4, 8000, "Sol 搜完");
+    const all = JSON.parse(results[0]!) as { id: number; topic: string; text: string }[];
+    assert.deepEqual(all.map((x) => x.id), [a.id], "只搜到主线那条，私聊里的（6000、Neon 的回复）不给看");
+    assert.equal(all[0]!.topic, "主线");
+    assert.match(all[0]!.text, new RegExp(`#${a.id} 用户：约定：数据库端口用 5432`));
+    assert.deepEqual((JSON.parse(results[1]!) as { id: number }[]).map((x) => x.id), [a.id]);
+    assert.match(results[2]!, /没有叫「不存在的人」的成员/);
+    assert.match(results[3]!, /没搜到/);
+  } finally {
+    await hub.close();
+  }
+});

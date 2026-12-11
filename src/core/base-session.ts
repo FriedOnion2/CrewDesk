@@ -68,6 +68,7 @@ export function groupRules(member: MemberSpec): string {
       : "- 在你自己的工作目录里改文件、跑本地命令（构建、测试、git 查看）都不用申请；只有联网、写工作目录以外的文件、删除大量文件这类高风险操作，才调用 request_approval 等用户批准。",
     "- 只有确实需要另一位成员时才在 post_message 里 @ 它。主持人 @ 你、你回复完，Hub 会自动把你的回复交给主持人，不用再回头 @ 主持人。",
     "- 启动了要跑很久的外部任务（服务器下载、训练、长脚本）时，用 schedule_wake 约好过多久回来看，然后结束这一轮；不要在一轮里 sleep 或反复轮询等结果。",
+    "- 要找群里以前说过的事（决议、约定、文件路径、报错、谁负责什么），用 search_history 按关键词搜；要看某段的前后文再用 read_history。",
     "如果这一轮你没有调用过 post_message，你最后的回答会自动作为你的群消息发出。",
     "",
     member.rolePrompt,

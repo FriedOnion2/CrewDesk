@@ -22,7 +22,7 @@ test("成员通过令牌发言，群记录带上身份", async () => {
     const tools = await client.listTools();
     assert.deepEqual(
       tools.tools.map((t) => t.name).sort(),
-      ["cancel_task", "capture_page", "conclude_discussion", "create_task", "hand_off", "post_message", "read_history", "request_approval", "schedule_wake", "share_artifact", "update_task"],
+      ["cancel_task", "capture_page", "conclude_discussion", "create_task", "hand_off", "post_message", "read_history", "request_approval", "schedule_wake", "search_history", "share_artifact", "update_task"],
     );
     await client.callTool({ name: "post_message", arguments: { text: "开工了", mentions: ["Claude"] } });
     const [post] = hub.history();
