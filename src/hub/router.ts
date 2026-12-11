@@ -104,7 +104,9 @@ export function decideWakes(input: {
   for (const t of input.mentioned) for (const id of t.memberIds) if (inTopic.has(id) && id !== input.authorId) ids.add(id);
   const nextHops = input.hops + 1;
   if (input.authorId === null) {
-    if (ids.size === 0 && input.hostMemberId && inTopic.has(input.hostMemberId)) ids.add(input.hostMemberId);
+    // 不 @ 时：话题里只有一个成员（私聊）就给它，否则交给主持人
+    if (ids.size === 0 && input.topic.memberIds?.length === 1 && inTopic.size === 1) ids.add([...inTopic][0]!);
+    else if (ids.size === 0 && input.hostMemberId && inTopic.has(input.hostMemberId)) ids.add(input.hostMemberId);
     return { wake: [...ids], suppressed: [], hops: nextHops };
   }
   if (nextHops > input.hopLimit) return { wake: [], suppressed: [...ids], hops: nextHops };

@@ -41,6 +41,7 @@ const METHODS = [
   "openGroupFile",
   "resolveMentionedPaths",
   "createTopic",
+  "privateTopic",
   "addMember",
   "updateMember",
   "removeMember",

@@ -698,6 +698,8 @@ export class Hub implements HubApi, RunnerHost {
         event.memberId === null
           ? directlyMentioned
             ? `用户在 #${event.id} 里 @ 了你，请回应`
+            : id !== group.hostMemberId || topic.memberIds?.length === 1
+            ? `用户在 #${event.id} 跟你私聊（这个话题只有你），请回应`
             : `用户在 #${event.id} 发了消息但没有 @ 具体的人；你是主持人，请决定怎么处理`
           : `${author} 在 #${event.id} 里 @ 了你，请回应（这是 AI 之间的第 ${decision.hops} 跳，最多 ${group.hopLimit} 跳）`;
       this.runners.get(id)?.wake({ kind: "message", topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id });
@@ -1608,6 +1610,20 @@ export class Hub implements HubApi, RunnerHost {
     const t = this.store.saveTopic({ id: randomUUID(), groupId, name: n, memberIds: memberIds?.length ? memberIds : null, createdAt: Date.now() });
     this.emit({ type: "topic", topic: t });
     this.system(groupId, t.id, `话题「${n}」开张，成员：${t.memberIds ? t.memberIds.map((id) => this.nameOf(id)).join("、") : "全员"}`);
+    return t;
+  }
+
+  async privateTopic(memberId: string): Promise<Topic> {
+    const m = this.store.getMember(memberId);
+    if (!m || m.removed) throw new Error("成员不在群里");
+    const topics = this.store.listTopics(m.groupId);
+    const found = topics.find((t) => !t.discussionId && t.memberIds?.length === 1 && t.memberIds[0] === m.id);
+    if (found) return found;
+    let name = `和 ${m.name}`;
+    for (let i = 2; topics.some((t) => t.name === name); i++) name = `和 ${m.name} ${i}`;
+    const t = this.store.saveTopic({ id: randomUUID(), groupId: m.groupId, name, memberIds: [m.id], createdAt: Date.now() });
+    this.emit({ type: "topic", topic: t });
+    this.system(m.groupId, t.id, `和 ${m.name} 的私聊：这里的消息只有 ${m.name} 看得到，不用 @ 它就会回`);
     return t;
   }
 

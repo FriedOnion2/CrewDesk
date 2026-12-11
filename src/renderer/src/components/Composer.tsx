@@ -463,6 +463,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     ? "补充给这条消息叫醒的成员：还在干的直接塞进它这一轮，Esc 取消"
     : topic.discussionId
     ? "在讨论里补充：你说的话不会唤醒成员，参与者下一轮会看到"
+    : topic.memberIds?.length === 1 && topicMembers.length === 1
+    ? `和 ${topicMembers[0]!.name} 私聊：不用 @ 它就会回，/ 打开命令`
     : `发到 # ${topic.name}　@ 成员派活，/ 打开命令`;
   const popTitle = pop?.kind === "cmd" ? "命令" : pop?.kind === "role" ? "角色" : "成员";
 

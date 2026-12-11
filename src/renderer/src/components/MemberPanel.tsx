@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { GroupSnapshot, Member, MemberRuntime, PermissionTier } from "../../../shared/types.js";
 import { PERMISSION_LABEL } from "../../../shared/types.js";
 import { confirmDialog, fire, hub, toast } from "../actions";
-import { useApp } from "../store";
+import { dispatch, useApp } from "../store";
 import { cx, fmtTokens, initials, memberColor, providerLabel, roleName } from "../util";
 import { Avatar, Menu, StateDot, VendorTag } from "./common";
 import { IBranch, ICard, IClock, IEdit, IHandoff, IInterrupt, ILock, IPause, IPlay, IPlus, IRefresh, IStar, IX } from "./icons";
@@ -88,6 +88,15 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
       /* 已弹 toast */
     }
   };
+  const chat = async () => {
+    try {
+      const t = await hub("privateTopic", m.id);
+      dispatch({ type: "hub", u: { type: "topic", topic: t } });
+      dispatch({ type: "select_topic", topicId: t.id });
+    } catch {
+      /* 已弹 toast */
+    }
+  };
   const remove = async () => {
     const ok = await confirmDialog({
       title: `移出 ${m.name}？`,
@@ -156,6 +165,9 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
           </button>
         )}
         <span className="grow" />
+        <button className="btn xs" onClick={() => void chat()} title={`和 ${m.name} 单独说话：开一个只有它的话题，不用 @ 它就会回，别的成员看不到`}>
+          私聊
+        </button>
         {busy && (
           <button className="btn xs" onClick={() => fire("interruptMember", m.id)} title="打断这一轮（会话保留）">
             <IInterrupt size={12} />

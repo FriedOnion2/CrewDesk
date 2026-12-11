@@ -360,3 +360,23 @@ test("撤回：排队的不再跑，正在干的收到「别再按它做」，�
     await hub.close();
   }
 });
+
+test("私聊：成员卡上点「私聊」建一个只有它的话题，再点还是那个；不 @ 也只叫它", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Sol", async (c) => c.say("Sol 收到"));
+  adapter.scripts.set("Neon", async (c) => c.say("Neon 收到"));
+  const { hub, group, idOf } = await setup([draft("Sol"), draft("Neon")], adapter);
+  try {
+    const t = await hub.privateTopic(idOf("Neon"));
+    assert.equal(t.name, "和 Neon");
+    assert.deepEqual(t.memberIds, [idOf("Neon")]);
+    assert.equal((await hub.privateTopic(idOf("Neon"))).id, t.id, "再点不重复建");
+    await hub.sendMessage(group.id, t.id, "帮我看下这个函数");
+    await waitFor(() => adapter.promptsOf("Neon").length === 1, 8000, "Neon 被叫");
+    assert.match(adapter.promptsOf("Neon")[0]!, /跟你私聊/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(adapter.promptsOf("Sol").length, 0, "Sol 没被叫");
+  } finally {
+    await hub.close();
+  }
+});

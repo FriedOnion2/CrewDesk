@@ -73,3 +73,9 @@ test("负责范围：glob 匹配与重叠粗判", () => {
   assert.equal(scopesOverlap(["src/**"], ["src/sync/**"]), true);
   assert.equal(scopesOverlap([], ["src/sync/**"]), true);
 });
+
+test("唤醒：只有一个成员的话题（私聊）不 @ 也叫它；成员发言不受影响", () => {
+  const solo = { ...topic, memberIds: ["2"] };
+  assert.deepEqual(decideWakes({ authorId: null, hops: 0, hopLimit: 2, mentioned: [], topic: solo, members, hostMemberId: "5" }).wake, ["2"]);
+  assert.deepEqual(decideWakes({ authorId: "2", hops: 0, hopLimit: 2, mentioned: [], topic: solo, members, hostMemberId: "5" }).wake, []);
+});

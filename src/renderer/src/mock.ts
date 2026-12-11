@@ -993,6 +993,17 @@ class MockHub implements HubApi {
     this.emit({ type: "topic", topic: t });
     return clone(t);
   }
+  async privateTopic(memberId: string) {
+    const m = this.members.find((x) => x.id === memberId && !x.removed);
+    if (!m) throw new Error("成员不在群里");
+    const found = this.topics.find((t) => t.groupId === m.groupId && !t.discussionId && t.memberIds?.length === 1 && t.memberIds[0] === m.id);
+    if (found) return clone(found);
+    let name = `和 ${m.name}`;
+    for (let i = 2; this.topics.some((t) => t.groupId === m.groupId && t.name === name); i++) name = `和 ${m.name} ${i}`;
+    const t = await this.createTopic(m.groupId, name, [m.id]);
+    this.system(m.groupId, t.id, `和 ${m.name} 的私聊：这里的消息只有 ${m.name} 看得到，不用 @ 它就会回`);
+    return t;
+  }
   async addMember(groupId: string, draft: MemberDraft) {
     const m = this.makeMember(groupId, draft);
     this.emit({ type: "member", member: m });
