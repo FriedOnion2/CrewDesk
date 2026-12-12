@@ -204,6 +204,11 @@ test("每天的用量和搜群记录", async () => {
     const target = events.find((e) => e.kind === "message" && e.memberId === idOf("Astra"))!;
     const byId = await hub.searchEvents(group.id, `#${target.id}`);
     assert.equal(byId[0]!.id, target.id);
+    const ref = `#${target.id}`;
+    await hub.sendMessage(group.id, topicId, `引用 ${ref}`);
+    assert.equal((await hub.searchEvents(group.id, ref, { limit: 1 }))[0]?.id, target.id);
+    assert.deepEqual(texts(await hub.searchEvents(group.id, ref, { limit: 1, memberId: null })), [`引用 ${ref}`]);
+    assert.deepEqual(await hub.searchEvents(group.id, ref, { limit: 1, memberId: idOf("Neon") }), []);
     assert.deepEqual(await hub.searchEvents(group.id, "50%_"), [], "LIKE 的通配符照字面搜");
   } finally {
     await hub.close();

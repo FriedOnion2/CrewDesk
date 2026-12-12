@@ -1048,10 +1048,13 @@ export class Hub implements HubApi, RunnerHost {
     const limit = Math.min(Math.max(1, opts.limit ?? 50), 200);
     const id = searchIdOf(query);
     const byId = id !== null ? this.store.getEvent(id) : undefined;
+    const direct = byId && byId.groupId === groupId && (opts.memberId === undefined || byId.memberId === opts.memberId);
+    // 跳转只要第一条。编号未命中或成员不匹配时，仍按原逻辑搜正文。
+    if (direct && limit === 1) return [byId];
     const terms = searchTerms(query);
     const hits = terms.length ? this.store.searchEvents(groupId, terms, { memberId: opts.memberId, limit, match: (e) => matchesTerms(e, terms) }) : [];
     // 搜「#275」：那一条排最前（成员筛选照样生效）
-    if (byId && byId.groupId === groupId && (opts.memberId === undefined || byId.memberId === opts.memberId)) {
+    if (direct) {
       return [byId, ...hits.filter((e) => e.id !== byId.id)].slice(0, limit);
     }
     return hits;
@@ -1508,12 +1511,7 @@ export class Hub implements HubApi, RunnerHost {
    * 写了 #编号就消那几条；没写编号但 @ 了成员，消那位成员最近一条；都没有就消这个话题里最近的一条。
    */
   private ackUserMentions(reply: GroupEvent, text: string, mentionedIds: string[]): void {
-    const pending = this.store
-      .listEvents(reply.groupId, { topicId: reply.topicId, kinds: ["message"], beforeId: reply.id, limit: 300 })
-      .filter((e) => {
-        const p = e.payload as MessagePayload;
-        return p.toUser && !p.userAckAt && !p.recalledAt;
-      });
+    const pending = this.store.pendingMentions(reply.groupId, reply.topicId, reply.id);
     if (!pending.length) return;
     const refs = new Set([...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
     let hit = pending.filter((e) => refs.has(e.id));
@@ -1644,7 +1642,7 @@ export class Hub implements HubApi, RunnerHost {
   async listGroupFiles(groupId: string): Promise<GroupFileItem[]> {
     this.group(groupId);
     const items: GroupFileItem[] = [];
-    for (const e of this.store.listEvents(groupId, { kinds: ["artifact", "message"] })) {
+    for (const e of this.store.fileEvents(groupId)) {
       if (e.kind === "artifact") {
         const p = e.payload as ArtifactPayload;
         items.push({

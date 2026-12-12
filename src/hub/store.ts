@@ -25,11 +25,12 @@ export interface MemberState {
   context?: { used: number; window?: number; warned?: boolean };
 }
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 // 部分索引与查询共用条件。这里只粗筛，过期时间、展示等仍由 Hub 判断。
 const notices = "kind IN ('message','system','task_update')";
 const cards = "kind IN ('approval','artifact')";
+const fileCandidate = "(kind = 'artifact' OR (kind = 'message' AND json_array_length(payload,'$.attachments') > 0))";
 const pendingNotice = `(
   (kind = 'message' AND json_extract(payload,'$.toUser') = 1 AND NOT coalesce(json_extract(payload,'$.recalledAt'),0))
   OR (kind = 'system' AND json_extract(payload,'$.level') = 'error')
@@ -96,6 +97,9 @@ export class Store {
       CREATE INDEX IF NOT EXISTS inbox_cards ON events (group_id, id, kind) WHERE ${cards};
       CREATE INDEX IF NOT EXISTS pending_notices ON events (group_id, id) WHERE ${pendingNotice};
       CREATE INDEX IF NOT EXISTS pending_cards ON events (group_id, id) WHERE ${pendingCard};
+      CREATE INDEX IF NOT EXISTS events_by_group ON events (group_id, id, kind);
+      CREATE INDEX IF NOT EXISTS messages_by_topic ON events (group_id, topic_id, id) WHERE kind = 'message';
+      CREATE INDEX IF NOT EXISTS group_files ON events (group_id, id) WHERE ${fileCandidate};
       PRAGMA user_version = ${SCHEMA_VERSION};
     `);
   }
@@ -277,6 +281,34 @@ export class Store {
     return rows.map(toEvent);
   }
 
+  /** 回话只匹配同话题前 300 条消息中的未确认 @，窗口内普通消息也占名额。 */
+  pendingMentions(groupId: string, topicId: string, beforeId: number): GroupEvent[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM events INDEXED BY pending_notices
+      WHERE group_id = ? AND topic_id = ? AND id < ?
+        AND ${pendingNotice} AND kind = 'message'
+        AND id > coalesce((
+          SELECT id FROM events WHERE group_id = ? AND topic_id = ? AND id < ? AND kind = 'message'
+          ORDER BY id DESC LIMIT 1 OFFSET 300
+        ), 0)
+      ORDER BY id
+    `).all(groupId, topicId, beforeId, groupId, topicId, beforeId) as unknown as EventRow[];
+    return rows.map(toEvent);
+  }
+
+  /** 保持原先最近一万条消息和产物的范围，只解析产物和有附件的消息。 */
+  fileEvents(groupId: string): GroupEvent[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM events WHERE group_id = ? AND ${fileCandidate}
+        AND id > coalesce((
+          SELECT id FROM events WHERE group_id = ? AND kind IN ('artifact','message')
+          ORDER BY id DESC LIMIT 1 OFFSET 10000
+        ), 0)
+      ORDER BY id
+    `).all(groupId, groupId) as unknown as EventRow[];
+    return rows.map(toEvent);
+  }
+
   /** 按话题取事件。afterId/beforeId 互斥；带 beforeId 时取它之前最近的 limit 条，结果仍按 id 升序 */
   listEvents(
     groupId: string,
@@ -329,19 +361,13 @@ export class Store {
     }
     const limit = opts.limit ?? 50;
     const out: GroupEvent[] = [];
-    const stmt = this.db.prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} AND id < ? ORDER BY id DESC LIMIT 500`);
-    let before = Number.MAX_SAFE_INTEGER;
-    // 最多翻 20 页（1 万条候选），防止很泛的词把整张表扫一遍
-    for (let page = 0; page < 20 && out.length < limit; page++) {
-      const rows = stmt.all(...params, before) as unknown as EventRow[];
-      if (!rows.length) break;
-      for (const r of rows) {
-        const e = toEvent(r);
-        if (opts.match(e)) out.push(e);
-        if (out.length >= limit) break;
-      }
-      before = Number(rows[rows.length - 1]!.id);
-      if (rows.length < 500) break;
+    // 保留一万条候选的上限，按需取行，凑齐结果后立即停止读取。
+    const stmt = this.db.prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY id DESC LIMIT 10000`);
+    if (limit <= 0) return out;
+    for (const row of stmt.iterate(...params)) {
+      const e = toEvent(row as unknown as EventRow);
+      if (opts.match(e)) out.push(e);
+      if (out.length >= limit) break;
     }
     return out;
   }

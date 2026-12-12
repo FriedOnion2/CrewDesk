@@ -73,3 +73,44 @@ test("待办按原事件窗口截断，其他群和其他类型不占名额", ()
     s.close();
   }
 });
+
+test("回复只考虑同群同话题、回复前 300 条消息，保留顺序并跟随撤回", () => {
+  const s = new Store(":memory:");
+  try {
+    const first = s.appendEvent({ ...base, kind: "message", payload: mention });
+    s.appendEvent({ ...base, topicId: "other", kind: "message", payload: mention });
+    s.appendEvent({ ...base, groupId: "other", kind: "message", payload: mention });
+    s.appendEvent({ ...base, kind: "system", payload: { level: "error", text: "error" } });
+    for (let i = 0; i < 298; i++) s.appendEvent({ ...base, kind: "message", payload: { text: "hi", mentions: [] } });
+    const second = s.appendEvent({ ...base, kind: "message", payload: mention });
+    const reply = s.appendEvent({ ...base, kind: "message", payload: { text: "ok", mentions: [] } });
+    s.appendEvent({ ...base, kind: "message", payload: mention });
+    assert.deepEqual(s.pendingMentions("g", "t", reply.id), [first, second]);
+    assert.deepEqual(s.pendingMentions("g", "t", reply.id + 1), [second]);
+    s.updateEventPayload(second.id, { ...mention, recalledAt: 1 });
+    assert.deepEqual(s.pendingMentions("g", "t", reply.id + 1), []);
+  } finally {
+    s.close();
+  }
+});
+
+test("文件区保留附件和产物，窗口按全部消息和产物计算", () => {
+  const s = new Store(":memory:");
+  try {
+    const payload = { ...mention, attachments: [{ name: "a", path: "a", size: 1 }] };
+    const file = s.appendEvent({ ...base, kind: "message", payload });
+    const card = s.appendEvent({ ...base, kind: "artifact", payload: diff });
+    s.db.exec(`
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n < 9998)
+      INSERT INTO events(group_id,topic_id,kind,payload,created_at)
+      SELECT 'g','t','message','{"attachments":[]}',1 FROM seq
+    `);
+    assert.deepEqual(s.fileEvents("g"), [file, card]);
+    const last = s.appendEvent({ ...base, kind: "message", payload });
+    assert.deepEqual(s.fileEvents("g"), [card, last]);
+    s.updateEventPayload(last.id, mention);
+    assert.deepEqual(s.fileEvents("g"), [card]);
+  } finally {
+    s.close();
+  }
+});
