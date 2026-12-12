@@ -40,6 +40,8 @@ import {
   type Member,
   type MemberDraft,
   type MessagePayload,
+  type SystemPayload,
+  type TaskUpdatePayload,
   type ProviderView,
   type Role,
   type Task,
@@ -162,6 +164,16 @@ const MAX_HOST_TASK_WAKES = 3;
 
 /** 主持人 @ 了成员后最多等多久就把已有的回复交给它（有人一直没回时） */
 const COLLECT_MAX_WAIT_MS = 30 * 60_000;
+/** 「等你处理」里成员 @ 你的留几天、通知留几小时 */
+const INBOX_MENTION_DAYS = 7;
+const INBOX_NOTICE_HOURS = 24;
+
+/** 成员的话里 @ 了你：mentions 里写了「用户」，或正文里有「@用户」（代码里的不算） */
+export function mentionsUser(text: string, explicit: string[] = []): boolean {
+  if (explicit.some((m) => /^@?(用户|你|user|me)$/i.test(m.trim()))) return true;
+  const plain = text.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]*`/g, " ");
+  return /(^|[^\w@])@(用户|user)(?![\w])/i.test(plain);
+}
 /** 多久看一眼各群的 SPEC.md 变没变 */
 const SPEC_POLL_MS = 3_000;
 
@@ -236,7 +248,7 @@ export class Hub implements HubApi, RunnerHost {
     this.store = new Store(opts.dbPath);
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
-      postMessage: (who, text, mentions) => this.memberPost(who, text, mentions),
+      postMessage: (who, text, mentions, options) => this.memberPost(who, text, mentions, options),
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
@@ -396,10 +408,10 @@ export class Hub implements HubApi, RunnerHost {
   // ---------- 系统通知 ----------
 
   /** 值得叫你回来看的事：发一条 notify 更新，主进程在窗口不在前台时弹系统通知 */
-  private notify(ev: Pick<GroupEvent, "id" | "groupId" | "topicId">, title: string, body: string): void {
+  private notify(ev: Pick<GroupEvent, "id" | "groupId" | "topicId">, title: string, body: string, mention = false): void {
     const g = this.store.getGroup(ev.groupId);
     if (!g || g.notify === false || g.status !== "active") return;
-    this.emit({ type: "notify", groupId: g.id, topicId: ev.topicId, eventId: ev.id, title: `${g.name} · ${title}`, body: clip(body, 140) });
+    this.emit({ type: "notify", groupId: g.id, topicId: ev.topicId, eventId: ev.id, title: `${g.name} · ${title}`, body: clip(body, 140), ...(mention ? { mention: true } : {}) });
   }
 
   private maybeNotify(ev: GroupEvent): void {
@@ -692,7 +704,11 @@ export class Hub implements HubApi, RunnerHost {
     const p = event.payload as MessagePayload;
     const mentioned = parseMentions(p.text, targets, explicitMentions, body);
     const names = mentioned.map((t) => t.name);
-    if (names.join("|") !== p.mentions.join("|")) this.patchEvent(event.id, { ...p, mentions: names });
+    // 给了选项就是在等你选：没写 @用户 也算
+    const toUser = event.memberId !== null && !p.toUser && (mentionsUser(p.text, explicitMentions) || !!p.options?.length);
+    if (names.join("|") !== p.mentions.join("|") || toUser) this.patchEvent(event.id, { ...p, mentions: names, ...(toUser ? { toUser: true } : {}) });
+    if (toUser) this.notify(event, `${this.nameOf(event.memberId)} @了你`, p.text, true);
+    if (event.memberId === null) this.ackUserMentions(event.groupId, event.topicId, event.id);
     // 你发话了：成员自己约回来的次数重新算
     if (event.memberId === null) for (const m of members) this.selfWakes.delete(m.id);
     else this.noteReply(event);
@@ -1462,9 +1478,74 @@ export class Hub implements HubApi, RunnerHost {
 
   // ======================= HubApi：等你处理 =======================
 
+  async answerUser(eventId: number, text: string): Promise<GroupEvent> {
+    const ev = this.store.getEvent(eventId);
+    if (!ev || ev.kind !== "message" || ev.memberId === null || !(ev.payload as MessagePayload).toUser) throw new Error("这条不是成员 @你 的消息");
+    const answer = text.trim();
+    if (!answer) throw new Error("回复不能为空");
+    const m = this.store.getMember(ev.memberId);
+    const to = m && !m.removed ? `@${m.name} ` : "";
+    const sent = await this.sendMessage(ev.groupId, ev.topicId, `${to}回 #${ev.id}：${answer}`);
+    const cur = this.store.getEvent(ev.id);
+    if (cur) this.patchEvent(cur.id, { ...(cur.payload as MessagePayload), userReply: answer, userAckAt: (cur.payload as MessagePayload).userAckAt ?? Date.now() });
+    return sent;
+  }
+
+  async ackInbox(groupId: string, eventIds?: number[]): Promise<void> {
+    this.group(groupId);
+    const ids = eventIds?.length ? eventIds : (await this.listInbox(groupId)).filter((i) => i.kind === "mention" || i.kind === "notice").map((i) => i.eventId!);
+    const now = Date.now();
+    for (const id of ids) {
+      const e = this.store.getEvent(id);
+      if (!e || e.groupId !== groupId || !["message", "system", "task_update"].includes(e.kind)) continue;
+      const p = e.payload as { userAckAt?: number };
+      if (!p.userAckAt) this.patchEvent(e.id, { ...(e.payload as object), userAckAt: now } as EventPayload);
+    }
+  }
+
+  /** 你在一个话题里发了话：这个话题里之前 @ 你的都算你看过了 */
+  private ackUserMentions(groupId: string, topicId: string, beforeId: number): void {
+    const now = Date.now();
+    for (const e of this.store.listEvents(groupId, { topicId, kinds: ["message"], beforeId, limit: 300 })) {
+      const p = e.payload as MessagePayload;
+      if (p.toUser && !p.userAckAt) this.patchEvent(e.id, { ...p, userAckAt: now });
+    }
+  }
+
   async listInbox(groupId: string): Promise<InboxItem[]> {
     this.group(groupId);
     const items: InboxItem[] = [];
+    // 成员 @ 你的（7 天内）和通知（任务完成、卡住、出错，24 小时内），点过知道了的不再列
+    const now = Date.now();
+    for (const e of this.store.listEvents(groupId, { kinds: ["message", "system", "task_update"], limit: 2000 })) {
+      if (e.kind === "message") {
+        const p = e.payload as MessagePayload;
+        if (!p.toUser || p.userAckAt || p.recalledAt || now - e.createdAt > INBOX_MENTION_DAYS * 86_400_000) continue;
+        const text = p.text.replace(/\s+/g, " ").trim();
+        items.push({ kind: "mention", key: `m${e.id}`, eventId: e.id, topicId: e.topicId, memberId: e.memberId, createdAt: e.createdAt, title: clip(text, 120), ...(text.length > 120 ? { detail: clip(text.slice(120), 300) } : {}), ...(p.options?.length ? { options: p.options } : {}) });
+        continue;
+      }
+      if (now - e.createdAt > INBOX_NOTICE_HOURS * 3_600_000) continue;
+      if (e.kind === "system") {
+        const p = e.payload as SystemPayload;
+        if (p.level !== "error" || p.userAckAt) continue;
+        items.push({ kind: "notice", key: `n${e.id}`, eventId: e.id, topicId: e.topicId, memberId: null, createdAt: e.createdAt, title: clip(p.text, 160) });
+      } else {
+        const p = e.payload as TaskUpdatePayload;
+        if (!e.memberId || (p.status !== "done" && p.status !== "blocked") || p.userAckAt) continue;
+        const t = this.findTask(groupId, p.taskId);
+        items.push({
+          kind: "notice",
+          key: `n${e.id}`,
+          eventId: e.id,
+          topicId: e.topicId,
+          memberId: e.memberId,
+          createdAt: e.createdAt,
+          title: `${p.taskId}${t ? `「${t.title}」` : ""} ${p.status === "done" ? "做完了" : "卡住了"}`,
+          ...(p.note ? { detail: clip(p.note, 300) } : {}),
+        });
+      }
+    }
     for (const e of this.store.listEvents(groupId, { kinds: ["approval", "artifact"] })) {
       if (e.kind === "approval") {
         const p = e.payload as ApprovalPayload;
@@ -2771,7 +2852,7 @@ export class Hub implements HubApi, RunnerHost {
 
   // ======================= GroupBackend（成员经群聊 MCP 调用） =======================
 
-  private async memberPost(who: Identity, text: string, mentions: string[]): Promise<string> {
+  private async memberPost(who: Identity, text: string, mentions: string[], options?: string[]): Promise<string> {
     const r = this.runnerOf(who);
     const req = r.turn?.req;
     const ev = this.appendEvent({
@@ -2779,7 +2860,7 @@ export class Hub implements HubApi, RunnerHost {
       topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
       memberId: r.member.id,
       kind: "message",
-      payload: { text, mentions: [] },
+      payload: { text, mentions: [], ...(options?.length ? { options: options.map((o) => o.trim()).filter(Boolean).slice(0, 4) } : {}) },
       rootId: req?.rootId ?? null,
       hops: req?.hops ?? 1,
     });

@@ -568,6 +568,7 @@ class MockHub implements HubApi {
       { text: "两处都改好了，diff 已更新，测试全过。", mentions: [], fallback: true },
       { ...r, hops: 3, createdAt: tick(4) },
     );
+    this.addEvent(g.id, main.id, astra.id, "message", { text: "@用户 登录页要不要保留「记住我」？两种做法：", mentions: [], toUser: true, options: ["保留，token 存 7 天：用户少登录，但丢设备风险大一些（推荐）", "去掉，每次打开都要登录：最安全，体验差"] }, { ...r, hops: 3, createdAt: tick() });
     this.addEvent(g.id, main.id, null, "system", { text: "已达跳数上限（2），本轮不再唤醒被 @ 的成员", level: "warn" }, { ...r, createdAt: tick() });
     this.addEvent(g.id, main.id, null, "system", { text: "Neon 的 worktree 有误写文件，已清理：src/tmp.txt", level: "error" }, { createdAt: tick(), silent: true });
 
@@ -835,6 +836,11 @@ class MockHub implements HubApi {
           items.push({ kind: "diff", key: "d" + e.id, eventId: e.id, topicId: e.topicId, memberId: e.memberId, createdAt: e.createdAt, title: p.title, detail: p.stat, conflict: p.mergeCheck === "conflict" || undefined });
         }
       }
+    }
+    for (const e of this.events) {
+      if (e.groupId !== groupId || e.kind !== "message") continue;
+      const p = e.payload as MessagePayload;
+      if (p.toUser && !p.userAckAt && !p.recalledAt) items.push({ kind: "mention", key: "m" + e.id, eventId: e.id, topicId: e.topicId, memberId: e.memberId, createdAt: e.createdAt, title: p.text.slice(0, 120), options: p.options });
     }
     for (const t of this.tasks) {
       if (t.groupId === groupId && t.proposed && !t.cancelled) items.push({ kind: "task", key: "t" + t.id, taskId: t.id, topicId: t.topicId, memberId: t.assignedBy, createdAt: t.createdAt, title: t.code + "「" + t.title + "」", detail: t.acceptance ? "验收条件：" + t.acceptance : undefined });
@@ -1225,6 +1231,27 @@ class MockHub implements HubApi {
     } satisfies MessagePayload);
     return ev;
   }
+  async answerUser(eventId: number, text: string) {
+    const ev = this.events.find((e) => e.id === eventId);
+    if (!ev || ev.kind !== "message" || ev.memberId === null) throw new Error("这条不是成员 @你 的消息");
+    const name = this.members.find((m) => m.id === ev.memberId)?.name;
+    const sent = await this.sendMessage(ev.groupId, ev.topicId, (name ? "@" + name + " " : "") + "回 #" + ev.id + "：" + text);
+    ev.payload = { ...(ev.payload as MessagePayload), userReply: text, userAckAt: Date.now() };
+    this.patchEvent(ev);
+    return sent;
+  }
+
+  async ackInbox(groupId: string, eventIds?: number[]) {
+    for (const e of this.events) {
+      if (e.groupId !== groupId || (eventIds?.length && !eventIds.includes(e.id))) continue;
+      const p = e.payload as MessagePayload;
+      if (e.kind === "message" && p.toUser && !p.userAckAt) {
+        e.payload = { ...p, userAckAt: Date.now() };
+        this.patchEvent(e);
+      }
+    }
+  }
+
   async recallMessage(eventId: number) {
     const ev = this.events.find((e) => e.id === eventId);
     if (!ev || ev.kind !== "message" || ev.memberId !== null) throw new Error("只能撤回你自己发的消息");

@@ -35,7 +35,8 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
       const p = e.payload as MessagePayload;
       if (p.recalledAt) return `#${e.id} ${who}：（这条已撤回，别按它做）`;
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
-      return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
+      const opts = p.options?.length ? `\n  给用户的选项：${p.options.map((o, i) => `${i + 1}. ${o}`).join("；")}${p.userReply ? `\n  用户回：${clip(p.userReply, 200)}` : "（用户还没回）"}` : "";
+      return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }
     case "artifact": {
       const p = e.payload as ArtifactPayload;
@@ -169,7 +170,7 @@ export function buildWakePrompt(c: WakeContext): string {
   parts.push(`[工作目录] ${c.workspaceNote}`);
   parts.push(`[这次叫你] ${c.reason}`);
   parts.push(
-    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
+    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
   );
   return parts.join("\n\n");
 }

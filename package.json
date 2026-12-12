@@ -1,6 +1,6 @@
 {
   "name": "ai-workgroup",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "private": true,
   "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
   "type": "module",

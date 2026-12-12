@@ -468,3 +468,80 @@ test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长�
   assert.ok(!/第 \d+ 行：一些说明文$/.test(out.split("\n\n（")[0]!), "截在整行处");
   assert.equal(specForPrompt("短的"), "短的");
 });
+
+test("@你：成员 @用户 的话进「等你处理」并提醒；你在话题里回话或点知道了就消掉", async () => {
+  const adapter = new FakeAdapter();
+  let turns = 0;
+  adapter.scripts.set("Sol", async (c) => {
+    turns++;
+    if (turns === 1) await c.tool("post_message", { text: "这一步要你定：保留旧接口吗？", mentions: ["用户"] });
+    else if (turns === 2) c.say("@用户 另外 token 要存几天？");
+    else c.say("[不发言]");
+  });
+  const { hub, group, topicId, events } = await setup([draft("Sol")], adapter);
+  const notes: string[] = [];
+  hub.onUpdate((u) => {
+    if (u.type === "notify") notes.push(u.title);
+  });
+  try {
+    await hub.sendMessage(group.id, topicId, "@Sol 开始吧");
+    await waitFor(() => events.some((e) => e.kind === "message" && (e.payload as MessagePayload).toUser), 5000, "第一条 @你");
+    const first = events.find((e) => e.kind === "message" && (e.payload as MessagePayload).toUser)!;
+    assert.ok(notes.some((t) => t.includes("Sol @了你")), "弹了提醒");
+    let inbox = await hub.listInbox(group.id);
+    assert.deepEqual(inbox.filter((i) => i.kind === "mention").map((i) => i.eventId), [first.id]);
+
+    // 你在这个话题里回话：之前 @你 的算看过了
+    await hub.sendMessage(group.id, topicId, "@Sol 保留");
+    await waitFor(() => events.filter((e) => e.kind === "message" && (e.payload as MessagePayload).toUser).length === 2, 5000, "代发的回答里 @用户 也算");
+    inbox = await hub.listInbox(group.id);
+    const mentions = inbox.filter((i) => i.kind === "mention");
+    assert.equal(mentions.length, 1, "第一条已消掉，只剩第二条");
+    assert.notEqual(mentions[0]!.eventId, first.id);
+
+    // 点知道了
+    await hub.ackInbox(group.id, [mentions[0]!.eventId!]);
+    assert.equal((await hub.listInbox(group.id)).filter((i) => i.kind === "mention").length, 0);
+  } finally {
+    await hub.close();
+  }
+  const { mentionsUser } = await import("../src/hub/hub.js");
+  assert.equal(mentionsUser("请 @用户 看一下"), true);
+  assert.equal(mentionsUser("写成 `@用户` 就行"), false, "代码里的不算");
+  assert.equal(mentionsUser("发到 a@user.com"), false);
+  assert.equal(mentionsUser("没提", ["用户"]), true);
+});
+
+test("@你 带选项：点选项就在原话题回一句 @ 回成员并叫醒它；成员看到用户选了什么", async () => {
+  const adapter = new FakeAdapter();
+  let turns = 0;
+  let seen = "";
+  adapter.scripts.set("Sol", async (c) => {
+    turns++;
+    if (turns === 1) await c.tool("post_message", { text: "同步用哪种？", options: ["轮询（推荐）", "推送"] });
+    else {
+      seen = c.prompt;
+      c.say("好，按轮询做");
+    }
+  });
+  const { hub, group, topicId, events } = await setup([draft("Sol")], adapter);
+  try {
+    await hub.sendMessage(group.id, topicId, "@Sol 开始吧");
+    await waitFor(() => events.some((e) => e.kind === "message" && (e.payload as MessagePayload).options), 5000, "带选项的消息");
+    const ask = events.find((e) => e.kind === "message" && (e.payload as MessagePayload).options)!;
+    assert.equal((ask.payload as MessagePayload).toUser, true, "给了选项就算 @你");
+    const item = (await hub.listInbox(group.id)).find((i) => i.kind === "mention")!;
+    assert.deepEqual(item.options, ["轮询（推荐）", "推送"]);
+
+    const sent = await hub.answerUser(ask.id, "选 1：轮询（推荐）");
+    assert.match((sent.payload as MessagePayload).text, new RegExp(`^@Sol 回 #${ask.id}：选 1`));
+    await waitFor(() => turns >= 2, 5000, "Sol 被叫醒");
+    assert.match(seen, /选 1：轮询/);
+    const cur = events.find((e) => e.id === ask.id)!.payload as MessagePayload;
+    assert.equal(cur.userReply, "选 1：轮询（推荐）");
+    assert.equal((await hub.listInbox(group.id)).filter((i) => i.kind === "mention").length, 0);
+    await assert.rejects(hub.answerUser(sent.id, "x"), /不是成员 @你/);
+  } finally {
+    await hub.close();
+  }
+});

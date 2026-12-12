@@ -228,6 +228,14 @@ export interface MessagePayload {
   recalledAt?: number;
   /** 你随消息上传的附件：已复制到数据目录，成员按路径自己读 */
   attachments?: Attachment[];
+  /** 成员 @ 了你（要你拍板、回答或动手）：进「等你处理」 */
+  toUser?: boolean;
+  /** 你在「等你处理」里点了知道了，或之后在这个话题里回了话 */
+  userAckAt?: number;
+  /** 成员 @你 时给的选项（2~4 个），界面上是按钮 */
+  options?: string[];
+  /** 你怎么回的（点的选项或直接写的话） */
+  userReply?: string;
   /**
    * 送达状态（成员 id → 状态）：这条消息叫醒的每个成员现在到哪一步了。
    * queued 排队中；working 已经在它这一轮的提示里、正在处理；replied 处理完并在群里回了话；
@@ -272,6 +280,8 @@ export interface TaskUpdatePayload {
   taskId: string;
   status: TaskStatus;
   note?: string;
+  /** 「等你处理」里的通知点过知道了 */
+  userAckAt?: number;
 }
 /** 改动清单卡的标题：不说「某某改了」，因为快照比对分不出是谁写的（老卡也按这个显示） */
 export function changesTitle(p: Pick<ArtifactPayload, "files">): string {
@@ -339,6 +349,8 @@ export interface ApprovalPayload {
 export interface SystemPayload {
   text: string;
   level?: "info" | "warn" | "error";
+  /** 「等你处理」里的通知点过知道了 */
+  userAckAt?: number;
 }
 
 export type EventPayload =
@@ -471,7 +483,8 @@ export interface DirectoryInfo {
 
 /** 「等你处理」里的一项：等你批的审批、等你确认的派活、等你合并的 diff 卡、等你采纳的讨论结论 */
 export interface InboxItem {
-  kind: "approval" | "task" | "diff" | "conclusion";
+  /** mention：成员 @ 了你；notice：任务完成或卡住、出错之类的通知 */
+  kind: "approval" | "task" | "diff" | "conclusion" | "mention" | "notice";
   /** 列表里的唯一键 */
   key: string;
   topicId: string;
@@ -484,6 +497,8 @@ export interface InboxItem {
   discussionId?: string;
   /** diff 卡：试合并有冲突 */
   conflict?: boolean;
+  /** @你：成员给的选项 */
+  options?: string[];
 }
 
 /** 「成果」栏里的一项：做完的任务、合并的改动、直接改好的文件（不建仓库的群）、采纳的讨论结论 */
@@ -598,7 +613,7 @@ export type HubUpdate =
   /** 手机审批的状态变了（比如到时间自动关了） */
   | { type: "remote"; status: RemoteStatus }
   /** 值得叫你回来看的事：主进程在窗口不在前台时弹系统通知，点通知跳到 eventId（界面不处理） */
-  | { type: "notify"; groupId: string; topicId: string | null; eventId: number | null; title: string; body: string };
+  | { type: "notify"; groupId: string; topicId: string | null; eventId: number | null; title: string; body: string; mention?: boolean };
 
 /** 点系统通知后让界面跳过去 */
 export interface OpenTarget {
@@ -699,6 +714,10 @@ export interface HubApi {
   steerMember(memberId: string, topicId: string, text: string): Promise<GroupEvent>;
   /** 给你发过的一条消息追加补充：还在干的成员直接塞进它这一轮，处理完或还在排队的重新叫醒（排队的会和原来那次合并） */
   appendToMessage(eventId: number, text: string, attachments?: AttachmentUpload[], to?: string[]): Promise<GroupEvent>;
+  /** 回成员 @你 的那条：在原话题里替你发一句并 @ 回它（text 是选的选项或你写的话） */
+  answerUser(eventId: number, text: string): Promise<GroupEvent>;
+  /** 「等你处理」里的 @你 和通知：点知道了（eventIds 为空时把这个群的都标成已读） */
+  ackInbox(groupId: string, eventIds?: number[]): Promise<void>;
   /** 撤回你发的一条消息：排队等它的成员不再跑，正在按它干活的成员收到「别再按它做」 */
   recallMessage(eventId: number): Promise<GroupEvent>;
   /** 预览拼好的角色卡 */

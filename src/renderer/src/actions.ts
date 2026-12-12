@@ -63,6 +63,11 @@ let loadingGroupId: string | null = null;
 let pending: HubUpdate[] = [];
 
 function onUpdate(u: HubUpdate) {
+  // 窗口在前台时系统通知不弹：成员 @你 的在应用里提示一下（审批等照旧，不弹）
+  if (u.type === "notify") {
+    if (u.mention && document.hasFocus()) toast(`${u.title}：${u.body}`, "info");
+    return;
+  }
   if (loadingGroupId !== null && updateGroupId(u) === loadingGroupId) pending.push(u);
   dispatch({ type: "hub", u });
 }

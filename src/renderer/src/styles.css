@@ -5303,6 +5303,83 @@ input[type="radio"] {
 .k-conclusion .inbox-kind {
   color: var(--ok-text);
 }
+.k-mention .inbox-kind {
+  color: var(--danger-text);
+}
+.k-notice .inbox-kind {
+  color: var(--ink-3);
+}
+.k-notice .inbox-title {
+  font-weight: 400;
+}
+.inbox-btn .inbox-count.soft {
+  background: var(--ink-4);
+}
+.ask-reply {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ask-reply.done {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+}
+.ask-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: stretch;
+}
+.btn.ask-opt {
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  min-height: 26px;
+  padding: 4px 8px;
+  line-height: 1.45;
+  gap: 6px;
+}
+.btn.ask-opt.rec {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+.ask-no {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  background: var(--ink-4);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  margin-top: 1px;
+}
+.ask-input {
+  display: flex;
+  gap: 6px;
+}
+.ask-input input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--field-line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--fs-xs);
+}
+.inbox-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .inbox-meta {
   overflow: hidden;
   text-overflow: ellipsis;

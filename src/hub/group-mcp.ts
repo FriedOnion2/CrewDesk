@@ -38,7 +38,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
-  postMessage(who: Identity, text: string, mentions: string[]): Promise<string>;
+  postMessage(who: Identity, text: string, mentions: string[], options?: string[]): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
@@ -77,8 +77,8 @@ export class MemoryGroupBackend implements GroupBackend {
     return post;
   }
 
-  async postMessage(who: Identity, text: string, mentions: string[]): Promise<string> {
-    return `已发到群里（#${this.record(who, "message", { text, mentions }).seq}）`;
+  async postMessage(who: Identity, text: string, mentions: string[], options?: string[]): Promise<string> {
+    return `已发到群里（#${this.record(who, "message", { text, mentions, ...(options?.length ? { options } : {}) }).seq}）`;
   }
   async shareArtifact(who: Identity, args: ArtifactArgs): Promise<string> {
     return `产物卡片已发到群里（#${this.record(who, "artifact", { ...args }).seq}）`;
@@ -265,9 +265,9 @@ export interface GroupToolDef {
 export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "post_message",
-    description: "在群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。",
-    shape: { text: z.string().min(1), mentions: z.array(z.string()).optional() },
-    run: (b, who, { text, mentions }: { text: string; mentions?: string[] }) => b.postMessage(who, text, mentions ?? []),
+    description: "在群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。要用户拍板、回答或亲自动手时，mentions 里写「用户」（或正文写 @用户）：会进用户的「等你处理」并弹通知；只在正文里问一句用户很可能看不到。让用户在几个方案里选时，再填 options（2~4 个，每个一句话写清方案和利弊，推荐的标「（推荐）」）：用户那边是按钮，点一下就回给你。",
+    shape: { text: z.string().min(1), mentions: z.array(z.string()).optional(), options: z.array(z.string().min(1).max(200)).min(2).max(4).optional() },
+    run: (b, who, { text, mentions, options }: { text: string; mentions?: string[]; options?: string[] }) => b.postMessage(who, text, mentions ?? [], options),
   },
   {
     name: "share_artifact",

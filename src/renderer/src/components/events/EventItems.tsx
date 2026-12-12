@@ -8,6 +8,7 @@ import { FileLinkScope } from "../FileLinks";
 import { Markdown } from "../Markdown";
 import { EvRefLink } from "../EvRef";
 import { insertIntoComposer } from "../FilesPanel";
+import { AskReply } from "../AskReply";
 import { TaskStatusIcon, whoOf, type EvCtx } from "./shared";
 
 // ---------- 消息 ----------
@@ -33,9 +34,15 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         </FileLinkScope>
       )}
       {p.attachments && <AttachmentList items={p.attachments} groupId={ctx.groupId} />}
+      {p.toUser && (!!p.options?.length || !!p.userReply) && <AskReply eventId={ev.id} options={p.options} answered={p.userReply} />}
       {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
-      {(p.fallback || p.steered || p.appendTo) && (
+      {(p.fallback || p.steered || p.appendTo || p.toUser) && (
         <div className="msg-tags">
+          {p.toUser && (
+            <Badge tone={p.userAckAt ? "mute" : "warn"} title={p.userAckAt ? "成员 @了你，你已经看过了" : "成员 @了你：已放进「等你处理」。在这个话题里回话或点「知道了」就算处理了"}>
+              @你{p.userAckAt ? " · 已看" : ""}
+            </Badge>
+          )}
           {p.appendTo && (
             <Badge tone="mute" title={`给你之前发的 #${p.appendTo} 追加的补充`}>
               追加 <EvRefLink id={p.appendTo} />

@@ -92,6 +92,8 @@ const METHODS = [
   "cancelScheduledWake",
   "appendToMessage",
   "recallMessage",
+  "ackInbox",
+  "answerUser",
 ] as const satisfies readonly HubMethod[];
 type Missing = Exclude<HubMethod, (typeof METHODS)[number]>;
 const _allListed: [Missing] extends [never] ? true : Missing = true;
@@ -224,6 +226,8 @@ function ensureToastShortcut(): void {
 function showNotification(u: Extract<HubUpdate, { type: "notify" }>): void {
   if (!win || win.isDestroyed() || !Notification.isSupported()) return;
   if (win.isFocused() && !win.isMinimized()) return;
+  // 系统通知可能被勿扰模式吞掉：任务栏图标也闪一下，切回窗口就停
+  win.flashFrame(true);
   const n = new Notification({ title: u.title, body: u.body, silent: false });
   n.on("click", () => {
     if (!win || win.isDestroyed()) return;
@@ -259,6 +263,7 @@ function createWindow(): BrowserWindow {
   w.webContents.on("will-navigate", (e, url) => {
     if (url !== w.webContents.getURL()) e.preventDefault();
   });
+  w.on("focus", () => w.flashFrame(false));
   const devUrl = process.env.ELECTRON_RENDERER_URL;
   if (devUrl) void w.loadURL(devUrl);
   else void w.loadFile(join(here, "../renderer/index.html"));
@@ -340,7 +345,7 @@ async function main(): Promise<void> {
     return fn.apply(hub, Array.isArray(args) ? args : []);
   });
   hub.onUpdate((u) => {
-    if (u.type === "notify") return showNotification(u);
+    if (u.type === "notify") showNotification(u);
     if (win && !win.isDestroyed()) win.webContents.send("aiwg:update", u);
   });
 
