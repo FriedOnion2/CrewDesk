@@ -858,9 +858,9 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.listMembers(groupId).find((m) => !m.removed && m.name.toLowerCase() === n);
   }
 
-  private findTask(groupId: string, idOrCode: string): Task | undefined {
+  private findTask(groupId: string, idOrCode: string, tasks = this.store.listTasks(groupId)): Task | undefined {
     const key = idOrCode.trim().toLowerCase();
-    return this.store.listTasks(groupId).find((t) => t.id.toLowerCase() === key || t.code.toLowerCase() === key);
+    return tasks.find((t) => t.id.toLowerCase() === key || t.code.toLowerCase() === key);
   }
 
   private checkName(groupId: string, name: string, exceptId?: string): void {
@@ -1532,9 +1532,10 @@ export class Hub implements HubApi, RunnerHost {
   async listInbox(groupId: string): Promise<InboxItem[]> {
     this.group(groupId);
     const items: InboxItem[] = [];
+    const tasks = this.store.listTasks(groupId);
     // 成员 @ 你的（7 天内）和通知（任务完成、卡住、出错，24 小时内），点过知道了的不再列
     const now = Date.now();
-    for (const e of this.store.listEvents(groupId, { kinds: ["message", "system", "task_update"], limit: 2000 })) {
+    for (const e of this.store.listInboxEvents(groupId, "notices")) {
       if (e.kind === "message") {
         const p = e.payload as MessagePayload;
         if (!p.toUser || p.userAckAt || p.recalledAt || now - e.createdAt > INBOX_MENTION_DAYS * 86_400_000) continue;
@@ -1550,7 +1551,7 @@ export class Hub implements HubApi, RunnerHost {
       } else {
         const p = e.payload as TaskUpdatePayload;
         if (!e.memberId || (p.status !== "done" && p.status !== "blocked") || p.userAckAt) continue;
-        const t = this.findTask(groupId, p.taskId);
+        const t = this.findTask(groupId, p.taskId, tasks);
         items.push({
           kind: "notice",
           key: `n${e.id}`,
@@ -1563,7 +1564,7 @@ export class Hub implements HubApi, RunnerHost {
         });
       }
     }
-    for (const e of this.store.listEvents(groupId, { kinds: ["approval", "artifact"] })) {
+    for (const e of this.store.listInboxEvents(groupId, "cards")) {
       if (e.kind === "approval") {
         const p = e.payload as ApprovalPayload;
         if (p.decision) continue;
@@ -1593,7 +1594,7 @@ export class Hub implements HubApi, RunnerHost {
         });
       }
     }
-    for (const t of this.store.listTasks(groupId)) {
+    for (const t of tasks) {
       if (!t.proposed || t.cancelled) continue;
       items.push({
         kind: "task",

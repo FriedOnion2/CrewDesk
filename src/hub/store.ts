@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite";
 import type { Usage } from "../core/types.js";
 import type { Card, Discussion, EventKind, EventPayload, Group, GroupEvent, Member, Role, Task, Topic } from "../shared/types.js";
 import { withRoleIds } from "../shared/roles.js";
@@ -25,7 +25,23 @@ export interface MemberState {
   context?: { used: number; window?: number; warned?: boolean };
 }
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
+
+// 部分索引与查询共用条件。这里只粗筛，过期时间、展示等仍由 Hub 判断。
+const notices = "kind IN ('message','system','task_update')";
+const cards = "kind IN ('approval','artifact')";
+const pendingNotice = `(
+  (kind = 'message' AND json_extract(payload,'$.toUser') = 1 AND NOT coalesce(json_extract(payload,'$.recalledAt'),0))
+  OR (kind = 'system' AND json_extract(payload,'$.level') = 'error')
+  OR (kind = 'task_update' AND member_id IS NOT NULL AND json_extract(payload,'$.status') IN ('done','blocked'))
+) AND NOT coalesce(json_extract(payload,'$.userAckAt'),0)`;
+const pendingCard = `(
+  (kind = 'approval' AND coalesce(json_extract(payload,'$.decision'),'') = '')
+  OR (kind = 'artifact' AND json_extract(payload,'$.type') = 'diff'
+    AND NOT coalesce(json_extract(payload,'$.mergedAt'),0)
+    AND NOT coalesce(json_extract(payload,'$.supersededBy'),0)
+    AND NOT coalesce(json_extract(payload,'$.mergedWith'),0))
+)`;
 
 /**
  * Hub 的持久化：node:sqlite（Electron 45 自带，不用原生模块）。
@@ -33,6 +49,9 @@ const SCHEMA_VERSION = 3;
  */
 export class Store {
   readonly db: DatabaseSync;
+  private insertEvent?: StatementSync;
+  private patchPayload?: StatementSync;
+  private inboxQueries: Partial<Record<"notices" | "cards", StatementSync>> = {};
 
   constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
@@ -73,6 +92,10 @@ export class Store {
       CREATE INDEX IF NOT EXISTS topics_by_group ON topics (group_id);
       CREATE INDEX IF NOT EXISTS members_by_group ON members (group_id);
       CREATE INDEX IF NOT EXISTS tasks_by_group ON tasks (group_id);
+      CREATE INDEX IF NOT EXISTS inbox_notices ON events (group_id, id, kind) WHERE ${notices};
+      CREATE INDEX IF NOT EXISTS inbox_cards ON events (group_id, id, kind) WHERE ${cards};
+      CREATE INDEX IF NOT EXISTS pending_notices ON events (group_id, id) WHERE ${pendingNotice};
+      CREATE INDEX IF NOT EXISTS pending_cards ON events (group_id, id) WHERE ${pendingCard};
       PRAGMA user_version = ${SCHEMA_VERSION};
     `);
   }
@@ -217,11 +240,10 @@ export class Store {
 
   appendEvent(e: Omit<GroupEvent, "id" | "createdAt"> & { createdAt?: number }): GroupEvent {
     const createdAt = e.createdAt ?? Date.now();
-    const r = this.db
-      .prepare(
-        "INSERT INTO events (group_id, topic_id, member_id, kind, payload, root_id, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(e.groupId, e.topicId, e.memberId, e.kind, JSON.stringify(e.payload), e.rootId, e.hops, createdAt);
+    this.insertEvent ??= this.db.prepare(
+      "INSERT INTO events (group_id, topic_id, member_id, kind, payload, root_id, hops, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    const r = this.insertEvent.run(e.groupId, e.topicId, e.memberId, e.kind, JSON.stringify(e.payload), e.rootId, e.hops, createdAt);
     return { ...e, id: Number(r.lastInsertRowid), createdAt };
   }
 
@@ -231,10 +253,28 @@ export class Store {
   }
 
   updateEventPayload(id: number, payload: EventPayload): GroupEvent {
-    this.db.prepare("UPDATE events SET payload = ? WHERE id = ?").run(JSON.stringify(payload), id);
+    this.patchPayload ??= this.db.prepare("UPDATE events SET payload = ? WHERE id = ?");
+    this.patchPayload.run(JSON.stringify(payload), id);
     const e = this.getEvent(id);
     if (!e) throw new Error(`事件 #${id} 不存在`);
     return e;
+  }
+
+  /** 先按原始事件范围确定窗口，再读取待办，避免旧通知因过滤而重新出现。 */
+  listInboxEvents(groupId: string, category: "notices" | "cards"): GroupEvent[] {
+    const [kinds, pending, limit] = category === "notices"
+      ? [notices, pendingNotice, 2000] as const
+      : [cards, pendingCard, 10_000] as const;
+    const query = this.inboxQueries[category] ??= this.db.prepare(`
+      SELECT * FROM events WHERE group_id = ? AND ${pending}
+        AND id > coalesce((
+          SELECT id FROM events WHERE group_id = ? AND ${kinds}
+          ORDER BY id DESC LIMIT 1 OFFSET ?
+        ), 0)
+      ORDER BY id
+    `);
+    const rows = query.all(groupId, groupId, limit) as unknown as EventRow[];
+    return rows.map(toEvent);
   }
 
   /** 按话题取事件。afterId/beforeId 互斥；带 beforeId 时取它之前最近的 limit 条，结果仍按 id 升序 */
