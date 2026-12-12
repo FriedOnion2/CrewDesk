@@ -2,8 +2,9 @@
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import type { CliInfo } from "../../shared/types.js";
+import { cliInfo, pickNewest, type CliCandidate, type Versioned } from "../cli-pick.js";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
@@ -33,9 +34,45 @@ export interface SessionRoute {
 export function resolveAgyExe(explicit?: string): string {
   if (explicit) return explicit;
   if (process.env.AGY_PATH) return process.env.AGY_PATH;
+  if (agyPicked) return agyPicked.pick.path;
   const local = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe") : undefined;
   if (local && existsSync(local)) return local;
   return process.platform === "win32" ? "agy.exe" : "agy";
+}
+
+let agyPicked: { pick: Versioned<CliCandidate>; all: Versioned<CliCandidate>[] } | undefined;
+let agyFinding: Promise<{ pick: Versioned<CliCandidate>; all: Versioned<CliCandidate>[] } | null> | undefined;
+
+/**
+ * 本机所有的 agy（AGY_PATH、默认安装位置、PATH 上的）都读一遍版本，用最新的。fresh：重新找（启动时、点刷新时）。
+ * 一份都没找到时返回 null，这时照旧用 PATH 上的 agy（跑不起来会报错）。
+ */
+export function findAgy(fresh = false): Promise<{ pick: Versioned<CliCandidate>; all: Versioned<CliCandidate>[] } | null> {
+  if (fresh) agyFinding = undefined;
+  agyFinding ??= (async () => {
+    const exe = process.platform === "win32" ? "agy.exe" : "agy";
+    const list: CliCandidate[] = process.env.AGY_PATH
+      ? [{ path: process.env.AGY_PATH, how: "AGY_PATH" }]
+      : [
+          ...(process.env.LOCALAPPDATA ? [{ path: join(process.env.LOCALAPPDATA, "agy", "bin", exe), how: "默认安装位置" }] : []),
+          ...(process.env.PATH ?? process.env.Path ?? "").split(delimiter).filter(Boolean).map((d) => ({ path: join(d, exe), how: `PATH：${d}` })),
+        ];
+    const r = await pickNewest(list);
+    agyPicked = r ?? undefined;
+    return r;
+  })();
+  return agyFinding;
+}
+
+export async function agyCliInfo(): Promise<CliInfo | null> {
+  const r = await findAgy();
+  return r ? cliInfo(r) : null;
+}
+
+/** 测试用 */
+export function resetAgyCache(): void {
+  agyPicked = undefined;
+  agyFinding = undefined;
 }
 
 export class AgyAcpProcess {

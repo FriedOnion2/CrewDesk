@@ -27,7 +27,8 @@ import type {
   SessionOptions,
   Usage,
 } from "../core/types.js";
-import { AgyAcpProcess, resolveAgyExe, type AgyProcessOptions, type SessionRoute } from "./agy/process.js";
+import type { CliInfo } from "../shared/types.js";
+import { AgyAcpProcess, agyCliInfo, findAgy, resolveAgyExe, type AgyProcessOptions, type SessionRoute } from "./agy/process.js";
 
 const EFFORT_ORDER: Effort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const EFFORT_SUFFIX = /^(.*)-(low|medium|high|xhigh|max|ultra)$/;
@@ -77,6 +78,8 @@ export class AgyAdapter implements ProviderAdapter {
   }
 
   async listModels(): Promise<ModelInfo[]> {
+    // 每次刷新都重新找本机的 agy，用版本最新的那份
+    if (!this.opts.exe) await findAgy(true);
     const out = await new Promise<string>((resolve, reject) => {
       execFile(resolveAgyExe(this.opts.exe), ["models"], { windowsHide: true, encoding: "utf8", timeout: 60_000 }, (err, stdout) =>
         err ? reject(err) : resolve(stdout),
@@ -87,6 +90,10 @@ export class AgyAdapter implements ProviderAdapter {
 
   createSession(member: MemberSpec, opts?: SessionOptions): AgentSession {
     return new AgySession(member, opts ?? {}, this);
+  }
+
+  cliInfo(): Promise<CliInfo | null> {
+    return this.generic || this.opts.exe ? Promise.resolve(null) : agyCliInfo();
   }
 
   /** @internal 会话拿进程：共享模式复用同一个，进程死了就重建 */

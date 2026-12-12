@@ -12,6 +12,7 @@ import { BaseSession, groupRules } from "../core/base-session.js";
 import { DraftTracker } from "../core/draft.js";
 import { findClaude } from "./claude-bin.js";
 import type { Effort, MemberSpec, ModelInfo, ProviderAdapter, SessionOptions } from "../core/types.js";
+import type { CliInfo } from "../shared/types.js";
 
 const GROUP_SERVER = "group_chat";
 const GROUP_TOOL_PREFIX = `mcp__${GROUP_SERVER}__`;
@@ -310,6 +311,10 @@ function contextWindowOf(modelUsage: Record<string, { contextWindow?: number }> 
 export class ClaudeAdapter implements ProviderAdapter {
   readonly id = "claude";
   readonly label = "Claude Code";
+
+  async cliInfo(): Promise<CliInfo | null> {
+    return (await findClaude().catch(() => null))?.cli ?? null;
+  }
 
   async listModels(): Promise<ModelInfo[]> {
     // 没装 Claude Code：报出来，界面上把它标灰并写明原因（不拿兜底模型表冒充能用）

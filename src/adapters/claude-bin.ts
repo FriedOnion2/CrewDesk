@@ -1,5 +1,8 @@
-import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import type { CliInfo } from "../shared/types.js";
+import { cliInfo, compareVersions, pickNewest, readCliVersion } from "./cli-pick.js";
+
+export { compareVersions };
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -9,6 +12,7 @@ import { delimiter, dirname, join } from "node:path";
  *
  * 找的顺序：环境变量 AIWG_CLAUDE_BIN → PATH 上的 claude.exe → 原生安装的默认位置 ~/.local/bin →
  * npm 全局安装的 @anthropic-ai/claude-code → 开发时 node_modules 里 SDK 的平台包。
+ * 装了好几份时（比如原生安装一份、npm 一份）都读一遍版本，用最新的；版本一样按上面的顺序。
  *
  * 版本：SDK 默认经 stdin 把 MCP 服务器交给 Claude Code（--await-initialize），这要 2.1.326 起；
  * 更旧的版本改走命令行参数（mcpServersDelivery: "argv"），照样能用，同时提示你更新。
@@ -22,6 +26,8 @@ export interface ClaudeInstall {
   /** 不支持经 stdin 收 MCP 配置，要走命令行参数 */
   legacyMcp: boolean;
   how: string;
+  /** 本机找到的所有份（含用的这份），给「模型与接入」看 */
+  cli?: CliInfo;
 }
 
 /** SDK 经 stdin 发 MCP 配置要求的最低版本（见 SDK 的报错文字） */
@@ -63,49 +69,26 @@ export function sdkClaudeVersion(): string | null {
   }
 }
 
-/** a < b 返回负数；只比数字段 */
-export function compareVersions(a: string, b: string): number {
-  const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const pb = b.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d;
-  }
-  return 0;
-}
-
-function readVersion(path: string): Promise<string | null> {
-  const [cmd, args] = path.endsWith(".js") ? [process.execPath, [path, "--version"]] : [path, ["--version"]];
-  const env = { ...process.env, ...(path.endsWith(".js") && process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) };
-  return new Promise((resolve) => {
-    try {
-      execFile(cmd, args, { timeout: 15_000, windowsHide: true, env }, (err, stdout) => {
-        resolve(err ? null : (/\d+\.\d+\.\d+/.exec(stdout)?.[0] ?? null));
-      });
-    } catch {
-      // 不是能运行的程序（Windows 上 spawn 会直接抛）
-      resolve(null);
-    }
-  });
-}
-
 let cached: Promise<ClaudeInstall> | undefined;
 
 /** fresh：重新找一遍（你刚装好或更新了 claude 后点「重新获取」） */
 export function findClaude(fresh = false): Promise<ClaudeInstall> {
   if (fresh) cached = undefined;
   cached ??= (async () => {
-    const hit = candidates().find((c) => existsSync(c.path));
-    if (!hit) {
+    const forced = process.env.AIWG_CLAUDE_BIN;
+    const list = candidates();
+    const r = await pickNewest(forced ? list.slice(0, 1) : list, (c) => readCliVersion(c));
+    if (!r) {
       throw new Error("没找到 Claude Code：先装好它（https://claude.com/claude-code ，装完在终端能运行 claude），再点「重新获取」。也可以用环境变量 AIWG_CLAUDE_BIN 指定 claude.exe 的位置。");
     }
-    const version = await readVersion(hit.path);
+    const { path, version, how } = r.pick;
     return {
-      path: hit.path,
+      path,
       version,
       wanted: sdkClaudeVersion(),
       legacyMcp: !version || compareVersions(version, STDIN_MCP_MIN) < 0,
-      how: hit.how,
+      how,
+      cli: cliInfo(r),
     };
   })();
   // 没找到时不缓存：你装好之后点「重新获取」就能用

@@ -173,6 +173,12 @@ function allProviders(): ProviderView[] {
       label: "Codex",
       maxConcurrent: 2,
       loaded: true,
+      cli: {
+        path: "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1209.2770.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+        version: "0.177.1",
+        how: "Codex 桌面版",
+        others: [{ path: "D:\\DSH-Standalone-App\\runtime\\node\\node_modules\\@openai\\codex\\bin\\codex.js", version: "0.172.0", how: "PATH：D:\\DSH-Standalone-App\\runtime\\node（npm）" }],
+      },
       models: [
         { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "medium", source: "discovered" },
         { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", efforts: ["medium", "high", "xhigh"], defaultEffort: "high", source: "discovered" },

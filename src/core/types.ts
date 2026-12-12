@@ -1,4 +1,5 @@
 // 统一的成员与事件模型。三家 CLI 的适配器都把各自协议翻译成这里的 AgentEvent。
+import type { CliInfo } from "../shared/types.js";
 
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 
@@ -104,5 +105,7 @@ export interface ProviderAdapter {
   readonly id: string;
   readonly label: string;
   listModels(): Promise<ModelInfo[]>;
+  /** 本机 CLI 用的是哪一份（三家 CLI 才有）；在 listModels 之后调，读的是那次找到的结果 */
+  cliInfo?(): Promise<CliInfo | null>;
   createSession(member: MemberSpec, opts?: SessionOptions): AgentSession;
 }

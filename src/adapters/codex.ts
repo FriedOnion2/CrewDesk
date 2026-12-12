@@ -16,6 +16,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BaseSession, groupRules } from "../core/base-session.js";
 import type { AgentSession, Effort, MemberSpec, ModelInfo, ProviderAdapter, SessionOptions, Usage } from "../core/types.js";
+import type { CliInfo } from "../shared/types.js";
 import type {
   AskForApproval,
   ModelListResponse,
@@ -30,7 +31,7 @@ import type {
 } from "./codex/protocol.js";
 import { CodexRpc } from "./codex/rpc.js";
 import { cleanModeOverrides, prepareCleanCodexHome } from "./codex/isolation.js";
-import { killTree, spawnCodex } from "./codex/spawn.js";
+import { codexCliInfo, findCodex, killTree, spawnCodex } from "./codex/spawn.js";
 
 /** 群聊 MCP 在 codex 配置里的名字；工具调用的 server 等于它时 viaGroupMcp = true */
 export const GROUP_MCP_NAME = "group_chat";
@@ -57,8 +58,14 @@ export class CodexAdapter implements ProviderAdapter {
     return new CodexSession(member, opts ?? {}, this.opts);
   }
 
+  cliInfo(): Promise<CliInfo | null> {
+    return codexCliInfo();
+  }
+
   /** 优先用协议的 model/list（起一个临时 app-server，不建线程、不耗额度）；失败则读 model_catalog_json。 */
   async listModels(): Promise<ModelInfo[]> {
+    // 每次刷新都重新找本机的 codex：你更新了它，刷新或重启后就换上新的
+    await findCodex(true);
     const catalog = await readCatalog().catch(() => [] as ModelInfo[]);
     try {
       const models = await listModelsViaAppServer();
@@ -240,6 +247,7 @@ class CodexSession extends BaseSession {
       ...(m.inheritPersonalSetup || cleanHome ? [] : cleanModeOverrides(GROUP_MCP_NAME)),
       ...(this.adapterOpts.extraConfig ?? []),
     ]);
+    await findCodex().catch(() => undefined); // 找不到时 spawnCodex 会照旧报错
     const child = spawnCodex(args, { cwd: m.cwd, env: { ...m.env, ...cleanHome, [TOKEN_ENV]: m.groupMcp.token } });
     this.child = child;
     this.exited = new Promise((r) => child.once("exit", () => r()));

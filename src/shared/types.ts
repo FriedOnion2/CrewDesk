@@ -401,6 +401,16 @@ export interface Card {
   inheritPersonalSetup: boolean;
 }
 
+/** 三家 CLI 用的是本机哪一份：装了好几份时挑版本最新的 */
+export interface CliInfo {
+  path: string;
+  version: string | null;
+  /** 从哪儿找到的：PATH、npm、桌面版、环境变量… */
+  how: string;
+  /** 本机找到但没用的其他几份 */
+  others: { path: string; version: string | null; how: string }[];
+}
+
 export interface ProviderView {
   id: string;
   label: string;
@@ -414,6 +424,8 @@ export interface ProviderView {
   api?: ApiProviderMeta;
   /** 自定义 ACP 智能体才有：启动命令 */
   acp?: { command: string; args: string[]; models: string[] };
+  /** 三家 CLI 才有：用的是本机哪一份、什么版本 */
+  cli?: CliInfo;
 }
 
 /** 新建或拉人时填的成员配置 */

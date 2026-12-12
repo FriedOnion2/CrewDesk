@@ -288,7 +288,7 @@ export class Hub implements HubApi, RunnerHost {
       if (r && this.store.getGroup(r.member.groupId)?.status === "active") this.armScheduledWake(w);
       else this.saveScheduledWake(w.memberId, null);
     }
-    if (this.opts.watchModels !== false) void this.watcher.start().catch(() => undefined);
+    if (this.opts.watchModels !== false) void this.watcher.start().then(() => this.refreshCli(), () => undefined);
   }
 
   async close(): Promise<void> {
@@ -2454,6 +2454,23 @@ export class Hub implements HubApi, RunnerHost {
 
   async refreshModels(providerId?: string): Promise<void> {
     await this.watcher.refresh(providerId);
+    await this.refreshCli(providerId);
+  }
+
+  /** 读模型列表时各家重新找了本机的 CLI：把用的是哪一份、什么版本放到「模型与接入」上 */
+  private async refreshCli(providerId?: string): Promise<void> {
+    const targets = this.watched.filter((a) => a.cliInfo && (!providerId || a.id === providerId));
+    let changed = false;
+    await Promise.all(
+      targets.map(async (a) => {
+        const info = await a.cliInfo!().catch(() => null);
+        const v = this.providerViews.get(a.id);
+        if (!v || JSON.stringify(v.cli ?? null) === JSON.stringify(info)) return;
+        v.cli = info ?? undefined;
+        changed = true;
+      }),
+    );
+    if (changed) this.emit({ type: "providers", providers: [...this.providerViews.values()] });
   }
 
   async addManualModel(providerId: string, model: { id: string; label?: string }): Promise<void> {

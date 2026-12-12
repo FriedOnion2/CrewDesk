@@ -4795,6 +4795,12 @@ input[type="radio"] {
   align-items: center;
   gap: 8px;
 }
+.prov-cli-path {
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .prov-api {
   display: flex;
   flex-wrap: wrap;

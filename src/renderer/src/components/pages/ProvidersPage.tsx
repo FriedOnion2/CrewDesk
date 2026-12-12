@@ -121,6 +121,22 @@ function ProviderBlock({ p, onEdit }: { p: ProviderView; onEdit: (p: ProviderVie
           <span className="mute">不经过本机 CLI，应用直接调用</span>
         </div>
       )}
+      {p.cli && (
+        <div className="prov-api prov-cli">
+          <span>
+            用的是 <b className="mono">{p.cli.version ? `v${p.cli.version}` : "版本未知"}</b>
+          </span>
+          <span className="mono prov-cli-path" title={p.cli.path}>
+            {p.cli.path}
+          </span>
+          <span className="mute">{p.cli.how}</span>
+          {p.cli.others.length > 0 && (
+            <span className="mute" title={p.cli.others.map((o) => `${o.version ? `v${o.version}` : "版本未知"}  ${o.path}（${o.how}）`).join("\n")}>
+              本机还有 {p.cli.others.map((o) => (o.version ? `v${o.version}` : "版本未知")).join("、")}，用的是最新的
+            </span>
+          )}
+        </div>
+      )}
       <div className="prov-conc">
         <div>
           <b>同时最多跑</b>
