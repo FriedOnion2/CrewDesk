@@ -1,3 +1,4 @@
+import { TeamButton } from "./TeamButton";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DispatchMode, GroupSnapshot, Topic } from "../../../shared/types.js";
 import { DISPATCH_LABEL, MAX_SPEC_CHARS } from "../../../shared/types.js";
@@ -316,6 +317,7 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
             <span className="btn-label">发起讨论</span>
           </button>
         )}
+        <TeamButton key={g.id} snap={snap} />
         <InboxButton snap={snap} />
         <SearchButton snap={snap} />
         <span className="vsep" />

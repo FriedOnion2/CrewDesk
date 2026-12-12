@@ -1,3 +1,4 @@
+import { planRoute } from "../../../shared/team.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AttachmentUpload, GroupSnapshot, Topic } from "../../../shared/types.js";
 import { ATTACHMENT_LIMITS, PERMISSION_LABEL } from "../../../shared/types.js";
@@ -66,6 +67,10 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const ta = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<PendingFile[]>([]);
+  const plan = snap.group.adaptive && !appendTo && !files.length && !text.startsWith("/")
+    ? planRoute(snap.group, topic, snap.members, text, new Set(snap.runtimes.filter((rt) => rt.paused).map((rt) => rt.memberId)))
+    : undefined;
+  const suggested = plan?.suggestedId && snap.members.find((m) => m.id === plan.suggestedId);
   const [dragging, setDragging] = useState(false);
   const fileSeq = useRef(0);
   const filesRef = useRef(files);
@@ -476,6 +481,11 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
         onDragLeave={onDragLeave}
         onDrop={onDrop}
       >
+        {plan && <div className="route-preview">
+          <span>{plan.label} · {snap.members.find((m) => m.id === plan.memberId)?.name} 接收</span>
+          {suggested && <button type="button" className="link-btn" title="该成员有写入权限，点击后改为直接点名"
+            onClick={() => { setText(`@${suggested.name} ${text}`); ta.current?.focus(); }}>改为 @{suggested.name}（可写）</button>}
+        </div>}
         {dragging && <div className="drop-hint">松开即可添加附件</div>}
         <PendingFiles files={files} onRemove={removeFile} />
         {appendEv && (

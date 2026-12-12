@@ -1,0 +1,68 @@
+import type { Group, Member, TeamNote, Topic, Usage, UsageBucket } from "./types.js";
+
+export const NOTE_KINDS = ["约定", "决策", "避坑", "进度"] as const;
+export const MEMORY_LIMIT = 1800;
+
+/** 群内只共享用户确认的条目。关联话题以外的原文不会随提示发送。 */
+export function memoryText(notes: TeamNote[] = [], topicId: string, query: string): string {
+  const lower = query.toLowerCase();
+  const lines: string[] = [];
+  let remaining = MEMORY_LIMIT;
+  const ranked = notes
+    .filter((n) => (!n.topicId || n.topicId === topicId) && (!n.keyword || lower.includes(n.keyword.toLowerCase())))
+    .sort((a, b) => Number(!!b.keyword) - Number(!!a.keyword) || Number(!!b.topicId) - Number(!!a.topicId) || b.updatedAt - a.updatedAt);
+  for (const n of ranked) {
+    const line = `- ${n.kind}${n.source ? " #" + n.source : ""} · ${n.text}`;
+    if (line.length > remaining) continue;
+    remaining -= line.length + 1;
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+export interface RoutePlan {
+  memberId: string;
+  label: string;
+  instruction: string;
+  suggestedId?: string;
+}
+
+/** 本地规则只改变用户没点名的公开话题。写入或含糊的要求仍由主持人判断。 */
+export function planRoute(group: Group, topic: Topic, members: Member[], text: string, paused: Set<string>): RoutePlan | undefined {
+  const host = group.hostMemberId;
+  if (!group.adaptive || group.frozen || !host || topic.memberIds || topic.discussionId || !text.trim() || /[@#]/.test(text)) return;
+  if (!members.some((m) => m.id === host && !m.removed)) return;
+  if (/实现|修复|改动|修改|重构|开发|部署|上线|删除|推送|提交|并行|分工|多[人位]|协作|写入|实装|交付|制作|build|deploy|implement|refactor|fix/i.test(text)) {
+    return { memberId: host, label: "主持人统筹", instruction: group.dispatchMode === "manual"
+      ? "用户亲手派活。给出可并行的分工、依赖和验收建议，等用户指派。"
+      : "先判断是否需要拆分。独立工作可并行，有先后顺序时用 create_task 的 dependsOn，关键交付指定 reviewer。遵守群派活方式，已经派出的任务不要重复 @。" };
+  }
+  const choice: [string, string] | undefined = /评审|审查|审阅|review/i.test(text) ? ["reviewer", "独立审阅"]
+    : /调研|查资料|对比|比较|research/i.test(text) ? ["researcher", "单人调研"]
+    : text.length <= 120 && /什么|为什么|怎么理解|解释|区别|[？?]$/.test(text.trim()) ? ["advisor", "单人答疑"] : undefined;
+  if (!choice) return;
+  const candidates = members.filter((m) => m.id !== host && !m.removed && !paused.has(m.id) && m.roleIds.includes(choice[0]));
+  const specialist = candidates.find((m) => m.permissionTier === "readonly");
+  if (!specialist) {
+    if (!candidates.length) return;
+    return { memberId: host, label: choice[1], suggestedId: candidates[0]!.id,
+      instruction: "优先直接解答。若需他人参与，请遵守派活方式，避免广播。" };
+  }
+  return { memberId: specialist.id, label: choice[1], instruction: "请只读处理，直接回答。需要改文件或派活时说明原因，交由主持人决定。" };
+}
+
+export const REASONS: Record<string, string> = {
+  message: "消息", task: "任务", review: "验收", host_task: "任务回报", host_collect: "汇总回复",
+  scheduled: "定时唤醒", discussion: "讨论", resume: "恢复", other: "其他",
+};
+
+export function addUsage(previous: UsageBucket | undefined, usage: Usage | undefined, promptChars: number): UsageBucket {
+  return {
+    turns: (previous?.turns ?? 0) + 1,
+    unknown: (previous?.unknown ?? 0) + Number(usage?.inputTokens == null || usage.outputTokens == null),
+    input: (previous?.input ?? 0) + (usage?.inputTokens ?? 0),
+    output: (previous?.output ?? 0) + (usage?.outputTokens ?? 0),
+    cached: (previous?.cached ?? 0) + (usage?.cachedInputTokens ?? 0),
+    promptChars: (previous?.promptChars ?? 0) + promptChars,
+  };
+}

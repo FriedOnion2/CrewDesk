@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { digestWithIds } from "../src/hub/context.js";
+import { addUsage, memoryText, MEMORY_LIMIT, planRoute } from "../src/shared/team.js";
+import type { GroupEvent, Member, Group, TeamNote, Topic } from "../src/shared/types.js";
+
+test("限量记忆按范围、命中词和时间排序，超长列表仍在预算内", () => {
+  const notes: TeamNote[] = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i), kind: "约定", text: "x".repeat(390) + i, updatedAt: i,
+  }));
+  notes.push({ id: "topic", text: "话题优先", kind: "进度", topicId: "a", updatedAt: 0 },
+    { id: "match", text: "精确命中", kind: "避坑", keyword: "API", updatedAt: 0 },
+    { id: "other", text: "私密", topicId: "b", kind: "决策", updatedAt: 100 });
+  const out = memoryText(notes, "a", "api");
+  assert.ok(out.length <= MEMORY_LIMIT);
+  assert.match(out, /^- 避坑 · 精确命中\n- 进度 · 话题优先/);
+  assert.doesNotMatch(out, /私密/);
+  assert.doesNotMatch(memoryText(notes, "a", ""), /精确命中/);
+  assert.equal(notes[0]!.id, "0");
+});
+
+test("缺失用量与缓存独立计算，不把缓存重复计入输入，也不从输入强行扣除", () => {
+  const b = addUsage(undefined, { inputTokens: 5, outputTokens: 2, cachedInputTokens: 30 }, 42);
+  assert.deepEqual(addUsage(b, undefined, 40), { input: 5, output: 2, cached: 30, turns: 2, unknown: 1, promptChars: 82 });
+  assert.equal(b.turns, 1);
+});
+
+test("分流矩阵：只有公开话题的未点名只读请求能离开主持人", () => {
+  const group = { adaptive: true, hostMemberId: "h", dispatchMode: "confirm" } as Group;
+  const topic = { memberIds: null } as Topic;
+  const host = { id: "h", roleIds: ["host"] } as Member;
+  for (const [text, role] of [["审查方案", "reviewer"], ["调研选型", "researcher"], ["这是什么？", "advisor"]] as const) {
+    for (const permissionTier of ["readonly", "workspace", "exec"] as const) {
+      const members = [host, { id: "x", roleIds: [role], permissionTier } as Member];
+      const plan = planRoute(group, topic, members, text, new Set());
+      assert.equal(plan?.memberId, permissionTier === "readonly" ? "x" : "h");
+      assert.equal(plan?.suggestedId, permissionTier === "readonly" ? undefined : "x");
+      assert.equal(planRoute(group, topic, members, text, new Set(["x"])), undefined);
+      assert.equal(planRoute(group, topic, members, text + "并修改", new Set())?.memberId, "h");
+      for (const [g, t, q] of [
+        [{ ...group, frozen: true }, topic, text], [{ ...group, adaptive: false }, topic, text],
+        [group, { ...topic, memberIds: ["x", "h"] }, text], [group, { ...topic, discussionId: "d" }, text],
+        [group, topic, "@人 " + text], [group, topic, "#1 " + text],
+      ] as const) assert.equal(planRoute(g, t as Topic, members, q, new Set()), undefined);
+    }
+  }
+});
+
+test("精简摘要：200 组混合事件中，只有非触发的自动批准记录可折叠", () => {
+  const base = { memberId: "m", topicId: "t", groupId: "g", hops: 0, rootId: null, createdAt: 0 };
+  for (let seed = 1; seed <= 200; seed++) {
+    const events: GroupEvent[] = Array.from({ length: 1 + seed % 85 }, (_, j) => {
+      const id = j + 1;
+      const k = (seed * 7 + j * 3) % 8;
+      if (k === 0) return { ...base, id, kind: "message", memberId: null, payload: { text: "用户", mentions: [] } };
+      if (k === 1) return { ...base, id, kind: "task_update", payload: { taskId: "T-1", status: "review" } };
+      return { ...base, id, kind: "approval", payload: { source: "cli", action: "检查", detail: "", auto: k >= 4,
+        decision: k === 2 ? undefined : k === 3 ? "deny" : "allow" } };
+    });
+    const must = [events[0]!, events.at(-1)!];
+    const original = digestWithIds(events, "self", () => "成员", must);
+    const compact = digestWithIds(events, "self", () => "成员", must, true);
+    for (const e of must) assert.ok(compact.ids.has(e.id));
+    for (const e of events) {
+      if (!original.ids.has(e.id) || compact.ids.has(e.id)) continue;
+      assert.ok(e.kind === "approval" && "auto" in e.payload && e.payload.auto && e.payload.decision === "allow");
+    }
+    assert.ok(compact.text.length <= original.text.length);
+  }
+});

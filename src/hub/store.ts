@@ -17,6 +17,7 @@ export interface MemberState {
   lastSeenByTopic?: Record<string, number>;
   /** 最近成功一轮真正送入摘要的编号。游标只标记扫描进度。 */
   lastShownByTopic?: Record<string, number[]>;
+  breakdown?: import("../shared/types.js").UsageBreakdown;
   usage: Usage;
   turns: number;
   /** 最近一天（本机日期）的用量 */

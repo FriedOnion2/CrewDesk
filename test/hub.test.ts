@@ -1370,3 +1370,71 @@ test("协作：交接带范围、进展、产物和验收人，不能把任务�
     await hub.close();
   }
 });
+
+test("团队协作：只读分流、暂停回退、点名优先、私聊和派活模式保持", async () => {
+  const { hub, group, adapter, idOf, topicId } = await setup(
+    [draft("Lead", { roleIds: ["host"] }), draft("Reader", { roleIds: ["reviewer"] }), draft("Writer", { roleIds: ["reviewer"], permissionTier: "exec" })],
+    { hostIndex: 0, dispatchMode: "confirm", useGit: false },
+  );
+  try {
+    const to = async (text: string, tid = topicId) => Object.keys(((await hub.sendMessage(group.id, tid, text)).payload as MessagePayload).delivery ?? {});
+    assert.deepEqual(await to("审查这个方案"), [idOf("Lead")]);
+    await hub.updateGroup(group.id, { adaptive: true });
+    assert.deepEqual(await to("审查这个方案"), [idOf("Reader")]);
+    assert.deepEqual(await to("@Writer 审查这个方案"), [idOf("Writer")]);
+    assert.deepEqual(await to("审查并修改"), [idOf("Lead")]);
+    assert.deepEqual(await to("审查这个方案", (await hub.privateTopic(idOf("Writer"))).id), [idOf("Writer")]);
+    await hub.pauseMember(idOf("Reader"), true);
+    assert.deepEqual(await to("审查这个方案"), [idOf("Lead")]);
+    assert.equal(hub.group(group.id).dispatchMode, "confirm");
+    await waitFor(() => adapter.promptsOf("Reader").length > 0, 5000, "只读分流");
+    assert.match(adapter.promptsOf("Reader")[0]!, /独立审阅/);
+  } finally { await hub.close(); }
+});
+
+test("团队协作：话题记忆按关键词带入，私聊不外传，撤回来源后移除", async () => {
+  const { hub, group, topicId, idOf, adapter } = await setup([draft("Reader")], { useGit: false });
+  try {
+    const privateId = (await hub.privateTopic(idOf("Reader"))).id;
+    const ev = await hub.sendMessage(group.id, privateId, "待确认");
+    const n = { id: "n1", kind: "约定" as const, text: "只在匹配时带入", updatedAt: 0, keyword: "复核", source: ev.id };
+    await assert.rejects(hub.updateGroup(group.id, { teamNotes: [n] }), /私聊/);
+    await assert.rejects(hub.updateGroup(group.id, { teamNotes: [{ ...n, topicId }] }), /范围/);
+    await hub.updateGroup(group.id, { teamNotes: [{ ...n, topicId: privateId }] });
+    const run = async (tid: string, text: string) => {
+      const count = adapter.promptsOf("Reader").length;
+      await hub.sendMessage(group.id, tid, "@Reader " + text);
+      await waitFor(() => adapter.promptsOf("Reader").length > count, 5000, "记忆注入");
+      return adapter.promptsOf("Reader").at(-1)!;
+    };
+    await waitFor(() => !!hub.store.getMemberState(idOf("Reader")).turns, 5000, "首次会话");
+    assert.doesNotMatch(await run(topicId, "复核"), /只在匹配时带入/);
+    assert.doesNotMatch(await run(privateId, "其他"), /只在匹配时带入/);
+    assert.match(await run(privateId, "复核"), /只在匹配时带入/);
+    await hub.recallMessage(ev.id);
+    assert.deepEqual(hub.group(group.id).teamNotes, []);
+    await assert.rejects(hub.updateGroup(group.id, { teamNotes: [{ ...n, topicId: privateId }] }), /撤回/);
+    assert.doesNotMatch(await run(privateId, "复核"), /只在匹配时带入/);
+  } finally { await hub.close(); }
+});
+
+test("团队协作：执行与验收轮次分别入账，旧累计不覆盖，任务合计可重读", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Maker", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "review", note: "产物一" }); });
+  adapter.scripts.set("Check", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "done", note: "通过" }); });
+  const { hub, group, idOf, topicId } = await setup([draft("Maker"), draft("Check")], { adapter, useGit: false });
+  try {
+    const t = await hub.createTask(group.id, { title: "用量核算", topicId, ownerId: idOf("Maker"), reviewerId: idOf("Check"), scopeGlobs: [], acceptance: "" });
+    await waitFor(() => hub.store.getMemberState(idOf("Check")).turns === 1, 5000, "完成验收");
+    for (const [name, key] of [["Maker", "task"], ["Check", "review"]] as const) {
+      const state = hub.store.getMemberState(idOf(name));
+      const b = state.breakdown!;
+      assert.deepEqual(b.reasons[key], b.tasks[t.id]);
+      assert.equal(b.tasks[t.id]!.input, 100);
+      assert.equal(b.tasks[t.id]!.output, 10);
+      assert.equal(b.tasks[t.id]!.promptChars, adapter.promptsOf(name)[0]!.length);
+      assert.equal(state.usage.inputTokens, 100);
+      assert.deepEqual((await hub.getSnapshot(group.id)).runtimes.find((m) => m.memberId === idOf(name))?.breakdown, b);
+    }
+  } finally { await hub.close(); }
+});

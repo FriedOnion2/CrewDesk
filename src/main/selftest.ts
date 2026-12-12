@@ -10,6 +10,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir: string): Promise<void> {
   mkdirSync(outDir, { recursive: true });
+  win.webContents.setBackgroundThrottling(false);
   const theme = process.env.AIWG_SELFTEST_THEME;
   if (theme === "light" || theme === "dark") nativeTheme.themeSource = theme;
   const log: unknown[] = [];
@@ -77,6 +78,35 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     });
     await sleep(800);
     await shot("3-group");
+
+    await click("团队协作");
+    await sleep(300);
+    await js("document.querySelector('.team-panel input[type=checkbox]')?.click()");
+    await sleep(300);
+    log.push({ step: "teamRouting", ok: await js<boolean>("!!document.querySelector('.team-panel input[type=checkbox]')?.checked") });
+    await click("团队记忆");
+    await sleep(200);
+    const memoryForm = await js<boolean>(`(() => {
+      const field = document.querySelector('textarea[aria-label="记忆正文"]');
+      if (!field) return false;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, '自检约定：交付时附验证步骤。');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await sleep(150);
+    await click("保存记忆");
+    await sleep(300);
+    const memorySaved = await js<boolean>("document.querySelector('.team-panel article')?.textContent.includes('附验证步骤') ?? false");
+    log.push({ step: "teamMemory", ok: memoryForm && memorySaved });
+    await sleep(900);
+    await shot("3-team");
+    await click("用量分析");
+    await sleep(300);
+    log.push({ step: "teamUsage", ok: await js<boolean>("!!document.querySelector('.team-table')") });
+    await sleep(900);
+    await shot("3-usage");
+    await esc();
+    await sleep(300);
 
     // 通过真实 IPC 建一张未派出的上游任务，确认新任务表单能选前置和验收人。
     await js(`window.aiwg.call('createTask', ${JSON.stringify(group.id)}, {

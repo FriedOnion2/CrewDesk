@@ -1,3 +1,4 @@
+import { NOTE_KINDS, planRoute } from "../shared/team.js";
 // Hub：群、成员、事件流的总管。界面只跟它说话（HubApi），成员经群聊 MCP 跟它说话（GroupBackend）。
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -724,6 +725,10 @@ export class Hub implements HubApi, RunnerHost {
       members,
       hostMemberId: group.hostMemberId,
     });
+    const plan = event.memberId === null && !mentioned.length && !p.appendTo && !p.attachments?.length && group.adaptive
+      ? planRoute(group, topic, members, p.text, new Set(members.filter((m) => this.runners.get(m.id)?.runtime.paused).map((m) => m.id)))
+      : undefined;
+    if (plan && decision.wake.length === 1 && decision.wake[0] === group.hostMemberId) decision.wake = [plan.memberId];
     const author = this.nameOf(event.memberId);
     const rootId = event.rootId ?? event.id;
     // 送达状态：叫醒的记「排队中」，跳数用完的记「没叫醒」
@@ -736,7 +741,7 @@ export class Hub implements HubApi, RunnerHost {
     }
     for (const id of decision.wake) {
       const directlyMentioned = mentioned.some((t) => t.memberIds.includes(id));
-      const reason =
+      const reason = plan ? `用户在 #${event.id} 发来请求。协作方式：${plan.label}。${plan.instruction}` :
         event.memberId === null
           ? directlyMentioned
             ? `用户在 #${event.id} 里 @ 了你，请回应`
@@ -1061,11 +1066,32 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
     const next: Group = { ...g, ...patch };
+    if (patch.teamNotes !== undefined) {
+      if (!Array.isArray(patch.teamNotes) || patch.teamNotes.length > 40) throw new Error("每群最多 40 条记忆");
+      const ids = new Set<string>();
+      next.teamNotes = patch.teamNotes.map((n) => {
+        if (!n.id || n.id.length > 80 || ids.has(n.id) || !NOTE_KINDS.includes(n.kind) || !n.text.trim() || n.text.length > 400 || (n.keyword?.length ?? 0) > 40)
+          throw new Error("记忆格式不正确，正文限 400 字，关键词限 40 字");
+        ids.add(n.id);
+        if (n.topicId !== undefined && this.store.getTopic(n.topicId)?.groupId !== groupId) throw new Error("记忆话题不属于本群");
+        if (n.source !== undefined) {
+          if (!Number.isSafeInteger(n.source) || n.source <= 0) throw new Error("来源消息编号无效");
+          const ev = this.store.getEvent(n.source);
+          if (!ev || ev.groupId !== groupId || ev.kind !== "message" || (ev.payload as MessagePayload).recalledAt ||
+              (n.topicId ? ev.topicId !== n.topicId : this.store.getTopic(ev.topicId)?.memberIds !== null))
+            throw new Error("来源须为可见范围内未撤回的本群消息，私聊来源不能跨话题共享");
+        }
+        const old = g.teamNotes?.find((item) => item.id === n.id);
+        const same = old && old.topicId === n.topicId && old.source === n.source && old.text === n.text &&
+          old.kind === n.kind && old.keyword === n.keyword;
+        return { ...n, text: n.text.trim(), keyword: n.keyword?.trim() || undefined, updatedAt: same ? old.updatedAt : Date.now() };
+      });
+    }
     if (patch.name !== undefined && !patch.name.trim()) throw new Error("群名不能为空");
     if (patch.worktreeCopy !== undefined) {
       next.worktreeCopy = patch.worktreeCopy.map((p) => p.trim().replace(/\\/g, "/")).filter(Boolean);
@@ -1143,7 +1169,7 @@ export class Hub implements HubApi, RunnerHost {
   async sendMessage(groupId: string, topicId: string, text: string, attachments: AttachmentUpload[] = []): Promise<GroupEvent> {
     const body = text.trim();
     if (!body && !attachments.length) throw new Error("消息不能为空");
-    if (!this.store.getTopic(topicId)) throw new Error("话题不存在");
+    if (this.store.getTopic(topicId)?.groupId !== groupId) throw new Error("话题不存在");
     const saved = this.saveAttachments(groupId, attachments);
     const payload: MessagePayload = { text: body, mentions: [], ...(saved.length ? { attachments: saved } : {}) };
     const ev = this.appendEvent({ groupId, topicId, memberId: null, kind: "message", payload, rootId: null, hops: 0 });
@@ -2013,6 +2039,11 @@ export class Hub implements HubApi, RunnerHost {
     const g = this.group(ev.groupId);
     // 先记成已撤回：之后谁再拿提示，看到的都是「已撤回」
     const recalled = this.patchEvent(ev.id, { ...p, recalledAt: Date.now() });
+    if (g.teamNotes?.some((n) => n.source === ev.id)) {
+      const next = { ...g, teamNotes: g.teamNotes.filter((n) => n.source !== ev.id) };
+      this.store.saveGroup(next);
+      this.emit({ type: "group", group: next });
+    }
     // 撤回的消息算进去：排队里如果只剩撤回过的消息在叫它，就整个丢掉
     const gone = (id: number) => id === ev.id || Boolean((this.store.getEvent(id)?.payload as MessagePayload | undefined)?.recalledAt);
     const stopped: string[] = [];

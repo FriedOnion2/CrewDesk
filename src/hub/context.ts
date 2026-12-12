@@ -87,7 +87,9 @@ export function digestWithIds(
   selfId: string,
   nameOf: (memberId: string | null) => string,
   mustShow: GroupEvent[] = [],
+  compact = false,
 ): { text: string; ids: Set<number> } {
+  const required = new Set(mustShow.map((e) => e.id));
   const rows = events
     .filter((e) => e.memberId !== selfId)
     .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
@@ -107,7 +109,20 @@ export function digestWithIds(
   for (const r of extra) ids.add(r.id);
   const omitted = rows.filter((r) => !ids.has(r.id)).length;
   if (kept.length === 0 && extra.length === 0) return { text: "（你上次发言后群里没有新消息）", ids };
+  // 仅折叠本来就在窗口内的自动批准记录，不挤掉消息，也不省略待批和拒绝。
+  let collapsed = 0;
+  if (compact) {
+    const auto = new Set(events.filter((e) => e.kind === "approval" && (e.payload as ApprovalPayload).auto &&
+      (e.payload as ApprovalPayload).decision === "allow" && !required.has(e.id)).map((e) => e.id));
+    const count = kept.filter((r) => auto.has(r.id)).length;
+    if (count >= 2) {
+      collapsed = count;
+      kept = kept.filter((r) => !auto.has(r.id));
+      for (const id of auto) ids.delete(id);
+    }
+  }
   const lines = [
+    ...(collapsed ? [`（已折叠 ${collapsed} 条自动批准记录，原文可用 read_history 查阅）`] : []),
     ...(omitted > 0 ? [`（更早还有 ${omitted} 条，需要时用 read_history 按序号查原文，或用 search_history 按关键词搜）`] : []),
     ...kept.map((r) => r.line),
     ...(extra.length ? ["（下面是叫醒你的消息或重要进展，上面放不下了单独列出）", ...extra.map((r) => r.line)] : []),
@@ -135,6 +150,7 @@ export interface WakeContext {
   member: Member;
   roleCard: string;
   spec: string;
+  memory?: string;
   digest: string;
   tasks: Task[];
   reason: string;
@@ -158,6 +174,7 @@ export function buildWakePrompt(c: WakeContext): string {
   const parts = [
     `[角色卡]\n${c.roleCard}`,
     `[SPEC.md]\n${specForPrompt(c.spec)}`,
+    ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
   ];
   if (c.tasks.length) {

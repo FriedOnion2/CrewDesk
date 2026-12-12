@@ -21,6 +21,30 @@ export interface Role {
   copiedFrom?: string;
 }
 
+export interface TeamNote {
+  id: string;
+  kind: (typeof import("./team.js").NOTE_KINDS)[number];
+  text: string;
+  topicId?: string;
+  source?: number;
+  keyword?: string;
+  updatedAt: number;
+}
+
+export interface UsageBucket {
+  turns: number;
+  unknown: number;
+  input: number;
+  output: number;
+  cached: number;
+  promptChars: number;
+}
+
+export interface UsageBreakdown {
+  reasons: Record<string, UsageBucket>;
+  tasks: Record<string, UsageBucket>;
+}
+
 /** 群 = 项目 */
 export interface Group {
   id: string;
@@ -46,6 +70,9 @@ export interface Group {
    */
   hostCollect?: boolean;
   coordinateWrites?: boolean;
+  adaptive?: boolean;
+  compactDigest?: boolean;
+  teamNotes?: TeamNote[];
   /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
    * false 时不建仓库：成员直接在项目目录里改，每轮结束列出改了哪些文件。旧数据没有这个字段，按 true 处理。
@@ -171,6 +198,7 @@ export interface MemberRuntime {
   /** 成员用 schedule_wake 约好的回来时间（毫秒时间戳）和要回来做什么 */
   wakeAt?: number;
   wakeNote?: string;
+  breakdown?: UsageBreakdown;
   /** 累计用量 */
   usage: Usage;
   turns: number;
@@ -647,7 +675,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

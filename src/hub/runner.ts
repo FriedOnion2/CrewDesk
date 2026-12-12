@@ -1,3 +1,4 @@
+import { addUsage, memoryText } from "../shared/team.js";
 // 一个成员的运行器：排队串行跑每次唤醒，管它的 CLI 会话、工作目录、这一轮的文字和兜底发言。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -65,6 +66,7 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 
 interface TurnCtx {
   req: WakeRequest;
+  promptChars: number;
   afterWork?: (() => void)[];
   posted: boolean;
   /** 最后一次 post_message 之后又干了活（调了自己的工具）：那最后的回答多半是新结果，要发到群里 */
@@ -216,6 +218,7 @@ export class MemberRunner {
       queued: 0,
       cwd: null,
       branch: null,
+      breakdown: this.state.breakdown,
       usage: this.state.usage,
       turns: this.state.turns,
       lastError: null,
@@ -448,12 +451,12 @@ export class MemberRunner {
       const overflow = events.length > 300 ? events.shift() : undefined;
       const triggers = triggersOf(req)
         .map((id) => this.host.store.getEvent(id))
-        .filter((e): e is GroupEvent => !!e);
+        .filter((e): e is GroupEvent => !!e && e.groupId === m.groupId && e.topicId === req.topicId);
       // 另一条主持人请求即使进入当前摘要，也不能因此吞掉它自己的排队唤醒。
       const relevant = events.filter((e) => !(e.kind === "message" && e.memberId && e.memberId === group.hostMemberId &&
         (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
-      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers]);
+      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest);
       const latest = this.host.store.latestEventId(m.groupId);
       const tasks = this.host.store
         .listTasks(m.groupId)
@@ -462,6 +465,8 @@ export class MemberRunner {
         member: m,
         roleCard: this.host.roleCard(m),
         spec: readSpec(group.rootDir),
+        memory: memoryText(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
+          e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n")),
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         reason: req.reason,
@@ -470,7 +475,7 @@ export class MemberRunner {
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false };
+      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       const limitMs = Math.max(1, group.turnTimeoutMin) * 60_000;
@@ -955,6 +960,12 @@ export class MemberRunner {
       }
       case "turn_end": {
         const u = ev.usage;
+        const stats = this.state.breakdown ??= { reasons: {}, tasks: {} };
+        const key = req?.review ? "review" : req?.kind ?? "other";
+        const chars = t?.promptChars ?? 0;
+        stats.reasons[key] = addUsage(stats.reasons[key], u, chars);
+        if (req?.taskId) stats.tasks[req.taskId] = addUsage(stats.tasks[req.taskId], u, chars);
+        this.runtime.breakdown = stats;
         if (u) {
           const acc = this.state.usage;
           acc.inputTokens = (acc.inputTokens ?? 0) + (u.inputTokens ?? 0);
