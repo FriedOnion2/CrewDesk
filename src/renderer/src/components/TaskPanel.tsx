@@ -22,6 +22,8 @@ async function cancel(t: Task, ownerName: string | undefined): Promise<void> {
 function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; activeTopicId: string | null }) {
   const topic = snap.topics.find((x) => x.id === t.topicId);
   const owner = t.ownerId ? snap.members.find((m) => m.id === t.ownerId) : undefined;
+  const deps = snap.tasks.filter((d) => t.dependsOn?.includes(d.id));
+  const waiting = deps.filter((d) => d.cancelled || d.proposed || d.status !== "done");
   const by = t.assignedBy === null ? "你" : memberName(snap.members, t.assignedBy);
   const tip = [t.acceptance && `验收：${t.acceptance}`, t.scopeGlobs.length > 0 && `范围：${t.scopeGlobs.join("、")}`, `派活：${by}`].filter(Boolean).join("\n");
   return (
@@ -30,7 +32,13 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
         <label className="task-status" title={`状态：${TASK_STATUS_LABEL[t.status]}（点击修改）`}>
           <TaskStatusIcon status={t.status} />
           {!t.proposed && (
-            <select aria-label="任务状态" value={t.status} onChange={(e) => fire("updateTask", t.id, { status: e.target.value as TaskStatus })}>
+            <select aria-label="任务状态" disabled={t.waitingForDeps} value={t.status} onChange={async (e) => {
+              const status = e.target.value as TaskStatus;
+              if (status === "done" && t.reviewerId && !(await confirmDialog({
+                title: "由你直接验收？", message: "将跳过成员验收，放行依赖此任务的后续任务。", okText: "确认完成",
+              }))) return;
+              fire("updateTask", t.id, { status });
+            }}>
               {TASK_STATUSES.map((s) => (
                 <option key={s} value={s}>
                   {TASK_STATUS_LABEL[s]}
@@ -61,6 +69,17 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
               </button>
             )}
           </div>
+          {deps.length > 0 && <div className="task-acc">
+            {t.waitingForDeps ? "等待" : "前置"}：{(t.waitingForDeps && waiting.length ? waiting : deps).map((d) => d.code + (d.cancelled ? "（已取消）" : "")).join("、")}
+            {t.waitingForDeps && !t.proposed && <button className="link-btn" onClick={async () => {
+              if (await confirmDialog({ title: "解除所有前置条件？", message: "任务将不再等待上游，未冻结时立即派出。", okText: "解除并派出" })) fire("updateTask", t.id, { dependsOn: [] });
+            }}>解除依赖</button>}
+          </div>}
+          {t.reviewerId && <div className="task-acc">验收人：{memberName(snap.members, t.reviewerId)}
+            {t.reviewRounds ? ` · 已退回 ${t.reviewRounds} 次` : ""}
+            {t.evidence && <details><summary>提交证据</summary>{t.evidence}</details>}
+            {t.feedback && <details open={t.status === "blocked"}><summary>验收反馈</summary>{t.feedback}</details>}
+          </div>}
           {t.acceptance && <div className="task-acc">验收：{t.acceptance}</div>}
         </div>
         {!t.proposed && t.status !== "done" && (
@@ -91,14 +110,18 @@ function NewTaskForm({ snap, topicId, onDone }: { snap: GroupSnapshot; topicId: 
   const [title, setTitle] = useState("");
   const [ownerId, setOwnerId] = useState("");
   const [acceptance, setAcceptance] = useState("");
+  const [dependsOn, setDeps] = useState<string[]>([]);
+  const [reviewer, setReviewer] = useState("");
   const [scope, setScope] = useState("");
   const [busy, setBusy] = useState(false);
-  const members = snap.members.filter((m) => !m.removed);
+  const topic = snap.topics.find((t) => t.id === topicId);
+  const members = snap.members.filter((m) => !m.removed && (!topic?.memberIds || topic.memberIds.includes(m.id)));
+  const candidates = snap.tasks.filter((t) => !t.cancelled && t.status !== "done");
   const submit = async () => {
     if (!title.trim()) return;
     setBusy(true);
     try {
-      const t = await hub("createTask", snap.group.id, { topicId, title: title.trim(), ownerId: ownerId || null, acceptance: acceptance.trim(), scopeGlobs: splitGlobs(scope) });
+      const t = await hub("createTask", snap.group.id, { topicId, title: title.trim(), ownerId: ownerId || null, acceptance: acceptance.trim(), scopeGlobs: splitGlobs(scope), dependsOn, reviewerId: reviewer || undefined });
       dispatch({ type: "hub", u: { type: "task", task: t } });
       onDone();
     } catch {
@@ -108,7 +131,7 @@ function NewTaskForm({ snap, topicId, onDone }: { snap: GroupSnapshot; topicId: 
   return (
     <div className="task-form" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onDone())}>
       <input placeholder="任务标题" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus onKeyDown={(e) => e.key === "Enter" && void submit()} />
-      <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)} aria-label="负责人">
+      <select value={ownerId} onChange={(e) => { setOwnerId(e.target.value); if (!e.target.value || reviewer === e.target.value) setReviewer(""); }} aria-label="负责人">
         <option value="">负责人：未指派</option>
         {members.map((m) => (
           <option key={m.id} value={m.id}>
@@ -118,6 +141,20 @@ function NewTaskForm({ snap, topicId, onDone }: { snap: GroupSnapshot; topicId: 
       </select>
       <textarea rows={2} placeholder="验收条件" value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
       <input className="mono" placeholder="负责范围 glob，逗号分隔" value={scope} onChange={(e) => setScope(e.target.value)} />
+      <select aria-label="独立验收人" value={reviewer} disabled={!ownerId} onChange={(e) => setReviewer(e.target.value)}>
+        <option value="">{ownerId ? "独立验收：不指定" : "先选负责人，再选验收人"}</option>
+        {members.filter((m) => m.id !== ownerId).map((m) => <option key={m.id} value={m.id}>验收人：{m.name}</option>)}
+      </select>
+      {reviewer && <span className="hint">提交证据后由验收人核对，未通过最多自动返工两次。</span>}
+      {candidates.length > 0 && <details>
+        <summary>前置任务（已选 {dependsOn.length}）</summary>
+        <div className="task-deps">
+          {candidates.map((t) => <label className="check" key={t.id}>
+            <input type="checkbox" checked={dependsOn.includes(t.id)} onChange={(e) => setDeps(e.target.checked ? [...dependsOn, t.id] : dependsOn.filter((id) => id !== t.id))} />
+            <span>{t.code} · {t.title}</span>
+          </label>)}
+        </div>
+      </details>}
       <div className="task-form-foot">
         <button className="btn xs" onClick={onDone}>
           取消

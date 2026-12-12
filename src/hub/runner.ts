@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
-import { changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type StreamView, type Task, type Topic } from "../shared/types.js";
+import { changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -33,6 +33,7 @@ export interface WakeRequest {
   kind?: "message" | "task" | "host_task" | "host_collect" | "scheduled" | "discussion" | "resume";
   /** 派活唤醒对应的任务：任务被取消时据此丢掉还没开跑的那次唤醒 */
   taskId?: string;
+  review?: boolean;
   /** 合并后的全部触发消息（含 triggerEventId） */
   triggerIds?: number[];
   /** 排队编号（Runner 分配，取消用） */
@@ -64,6 +65,7 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 
 interface TurnCtx {
   req: WakeRequest;
+  afterWork?: (() => void)[];
   posted: boolean;
   /** 最后一次 post_message 之后又干了活（调了自己的工具）：那最后的回答多半是新结果，要发到群里 */
   workAfterPost?: boolean;
@@ -95,6 +97,7 @@ interface TurnCtx {
 export interface RunnerHost {
   readonly store: Store;
   readonly mcpUrl: string;
+  readonly writes: import("./router.js").WriteCoordinator;
   adapterFor(providerId: string): ProviderAdapter | undefined;
   group(groupId: string): Group;
   topic(topicId: string): Topic | undefined;
@@ -260,6 +263,7 @@ export class MemberRunner {
     this.pumping = this.pump();
   }
 
+  private activeRequest?: WakeRequest;
   /** 正在跑的 pump：关软件时等它收尾（写工作日志、回执），再关数据库 */
   private pumping: Promise<void> = Promise.resolve();
 
@@ -273,12 +277,14 @@ export class MemberRunner {
         // 触发它的消息都已经在之前正常跑完的一轮里看过了（比如排队时它正好在跑，提示里已经带上）：不再跑一遍
         if (isPlainMessageWake(req) && triggersOf(req).every((t) => this.delivered.has(t))) continue;
         try {
+          this.activeRequest = req;
           await this.runTurn(req);
           if (this.resetAfterTurn) {
             this.resetAfterTurn = false;
             await this.disposeSession();
           }
         } finally {
+          this.activeRequest = undefined;
           // 「立即生效」把这一轮重排到了队首：等重跑完再通知
           if (!req.onDone || this.queue[0]?.onDone !== req.onDone) req.onDone?.();
         }
@@ -323,8 +329,11 @@ export class MemberRunner {
     return this.turn?.req.taskId === taskId;
   }
 
-  /** 正在跑的这一轮是不是在这个话题里 */
-  /** 正在跑的这一轮是在处理这条消息吗（它在这一轮的提示里） */
+  /** 只按具体事件判断，不用其他话题的唤醒序号推断已读。 */
+  hasReceived(eventId: number): boolean {
+    return this.delivered.has(eventId) || !!(this.activeRequest && triggersOf(this.activeRequest).includes(eventId)) || this.isHandling(eventId) || this.queue.some((q) => triggersOf(q).includes(eventId));
+  }
+
   isHandling(eventId: number): boolean {
     return !!this.turn && (this.turn.shown.has(eventId) || triggersOf(this.turn.req).includes(eventId));
   }
@@ -384,12 +393,34 @@ export class MemberRunner {
     // 同一个账号的额度是共享的：先排队拿名额
     this.runtime.state = "queued";
     this.host.emitRuntime(this);
-    const release = await this.host.acquireSlot(this.member.providerId);
+    const seq = this.stopSeq;
+    const m = this.member;
+    const g = this.host.group(m.groupId);
+    let unlock: (() => void) | undefined;
+    let release: (() => void) | undefined;
     try {
-      if (this.disposed || this.host.group(this.member.groupId).frozen) return 0;
+      // 等待期间可能有新任务改变负责范围。重新排队时先释放旧范围和接入名额。
+      while (true) {
+        const scope = g.useGit === false && g.coordinateWrites && isWriter(m) ? this.host.effectiveScope(m) : undefined;
+        if (scope) unlock = await this.host.writes.acquire(g.id, scope);
+        if (this.disposed || seq !== this.stopSeq) return 0;
+        release = await this.host.acquireSlot(m.providerId);
+        if (this.disposed || seq !== this.stopSeq || this.host.group(m.groupId).frozen) return 0;
+        if (!scope || JSON.stringify(scope) === JSON.stringify(this.host.effectiveScope(m))) break;
+        release();
+        unlock?.();
+        release = unlock = undefined;
+      }
+      if (req.kind === "host_collect" && triggersOf(req).every((id) => this.delivered.has(id))) return 0;
+      if (req.taskId) {
+        const task = this.host.store.getTask(req.taskId);
+        if (!task || task.cancelled || task.proposed || task.waitingForDeps || task.status === "done") return 0;
+        if (req.review ? task.reviewerId !== m.id || task.status !== "review" : task.ownerId !== m.id || (task.reviewerId && task.status === "review")) return 0;
+      }
       return await this.runTurnWithSlot(req, false, attempt);
     } finally {
-      release();
+      release?.();
+      unlock?.();
     }
   }
 
@@ -413,20 +444,25 @@ export class MemberRunner {
 
       // 已读位置按话题记：在 A 话题被叫醒，不该让 B 话题里没看过的消息被跳过
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
-      const events = this.host.store.listEvents(m.groupId, { topicId: req.topicId, afterId: seen, limit: 300 });
+      const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
+      const overflow = events.length > 300 ? events.shift() : undefined;
       const triggers = triggersOf(req)
         .map((id) => this.host.store.getEvent(id))
         .filter((e): e is GroupEvent => !!e);
-      const digest = digestWithIds(events, m.id, (id) => this.host.nameOf(id), triggers);
+      // 另一条主持人请求即使进入当前摘要，也不能因此吞掉它自己的排队唤醒。
+      const relevant = events.filter((e) => !(e.kind === "message" && e.memberId && e.memberId === group.hostMemberId &&
+        (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
+      const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
+      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers]);
       const latest = this.host.store.latestEventId(m.groupId);
       const tasks = this.host.store
         .listTasks(m.groupId)
-        .filter((t: Task) => t.ownerId === m.id && t.status !== "done" && !t.proposed && !t.cancelled);
+        .filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
       const prompt = buildWakePrompt({
         member: m,
         roleCard: this.host.roleCard(m),
         spec: readSpec(group.rootDir),
-        digest: digest.text,
+        digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         reason: req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
@@ -568,6 +604,7 @@ export class MemberRunner {
     if (t.ok) {
       // 正常跑完：推进已读位置，记下它看过哪些消息
       this.state.lastSeenEventId = Math.max(this.state.lastSeenEventId, t.seenUpTo);
+      this.state.lastShownByTopic = { ...this.state.lastShownByTopic, [t.req.topicId]: [...t.shown] };
       this.state.lastSeenByTopic = { ...(this.state.lastSeenByTopic ?? {}), [t.req.topicId]: t.seenUpTo };
       this.saveState();
       for (const id of t.shown) this.delivered.add(id);
@@ -590,7 +627,7 @@ export class MemberRunner {
       } else if ((!t.posted || (t.workAfterPost && !t.postedTexts.some((p) => sameReply(p, last)))) && !t.req.quiet) {
         // 没发过言；或者发过一句「我去查」之后又干了半天活：最后的回答是结果，代发到群里
         replied = true;
-        const ev = this.appendOwn("message", { text: last.trim(), mentions: [], fallback: true }, t.req);
+        const ev = this.appendOwn("message", { text: last.trim(), mentions: [], fallback: true, ...(triggersOf(t.req).length ? { replyTo: triggersOf(t.req) } : {}) }, t.req);
         // 有群工具的成员要叫人应该用 post_message；代发的回答里的 @ 多半是在叙述（SPEC #8）。
         // 没有群工具的（只聊天）只能这样叫人：跳过代码和引用照常算
         this.host.routeMessage(ev, [], this.session?.hasGroupTools === false ? "filtered" : "none");
@@ -649,6 +686,8 @@ export class MemberRunner {
     }
 
     this.turnScope = null;
+    // 工作区快照和 diff 卡都生成后再交给验收人或下一位负责人。
+    if (!this.disposed) for (const run of t.afterWork ?? []) run();
     if (this.requeueCurrent) {
       this.requeueCurrent = false;
       this.queue.unshift({

@@ -15,6 +15,8 @@ export interface MemberState {
   lastSeenEventId: number;
   /** 每个话题已经读到哪条事件 */
   lastSeenByTopic?: Record<string, number>;
+  /** 最近成功一轮真正送入摘要的编号。游标只标记扫描进度。 */
+  lastShownByTopic?: Record<string, number[]>;
   usage: Usage;
   turns: number;
   /** 最近一天（本机日期）的用量 */
@@ -307,6 +309,25 @@ export class Store {
       ORDER BY id
     `).all(groupId, groupId) as unknown as EventRow[];
     return rows.map(toEvent);
+  }
+
+  /** 从最新记录向前取摘要候选，工具调用和工作日志不占窗口。 */
+  wakeEvents(groupId: string, topicId: string, since: number, self: string): GroupEvent[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM events WHERE group_id = ? AND topic_id = ? AND id > ?
+        AND member_id IS NOT ? AND kind NOT IN ('tool_call','worklog')
+      ORDER BY id DESC LIMIT 301
+    `).all(groupId, topicId, since, self) as unknown as EventRow[];
+    return rows.reverse().map(toEvent);
+  }
+
+  /** 长时间离线也能取到最近的用户要求，不让几百条进度汇报把它挤掉。 */
+  earlierInstructions(groupId: string, topicId: string, since: number, through: number): GroupEvent[] {
+    const rows = this.db.prepare(`
+      SELECT * FROM events WHERE group_id = ? AND topic_id = ? AND id > ? AND id <= ?
+        AND member_id IS NULL AND kind = 'message' ORDER BY id DESC LIMIT 3
+    `).all(groupId, topicId, since, through) as unknown as EventRow[];
+    return rows.reverse().map(toEvent);
   }
 
   /** 按话题取事件。afterId/beforeId 互斥；带 beforeId 时取它之前最近的 limit 条，结果仍按 id 升序 */

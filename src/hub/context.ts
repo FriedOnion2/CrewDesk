@@ -95,17 +95,22 @@ export function digestWithIds(
   let kept = rows.slice(-MAX_DIGEST_EVENTS);
   while (kept.length > 1 && kept.map((r) => r.line).join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
   const ids = new Set(kept.map((r) => r.id));
-  const extra = mustShow
+  // 摘要预算之外，保留最近的用户指令、任务变动和讨论结论，避免被一串进度消息挤掉。
+  const priority = [
+    ...events.filter((e) => e.kind === "message" && !e.memberId).slice(-3),
+    ...events.filter((e) => e.kind === "task_update" || e.kind === "discussion").slice(-3),
+  ];
+  const extra = [...new Map([...priority, ...mustShow].map((e) => [e.id, e])).values()]
     .filter((e) => !ids.has(e.id))
     .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   for (const r of extra) ids.add(r.id);
-  const omitted = rows.length - kept.length;
+  const omitted = rows.filter((r) => !ids.has(r.id)).length;
   if (kept.length === 0 && extra.length === 0) return { text: "（你上次发言后群里没有新消息）", ids };
   const lines = [
     ...(omitted > 0 ? [`（更早还有 ${omitted} 条，需要时用 read_history 按序号查原文，或用 search_history 按关键词搜）`] : []),
     ...kept.map((r) => r.line),
-    ...(extra.length ? ["（下面是叫醒你的消息，上面放不下了单独列出）", ...extra.map((r) => r.line)] : []),
+    ...(extra.length ? ["（下面是叫醒你的消息或重要进展，上面放不下了单独列出）", ...extra.map((r) => r.line)] : []),
   ];
   return { text: lines.join("\n"), ids };
 }
@@ -160,7 +165,7 @@ export function buildWakePrompt(c: WakeContext): string {
       `[任务] 你负责的任务\n${c.tasks
         .map(
           (t) =>
-            `${t.code}（id ${t.id}）${t.title} · 状态 ${t.status}${t.acceptance ? `\n  验收条件：${t.acceptance}` : ""}${
+            `${t.code}（id ${t.id}）${t.title} · 状态 ${t.status}${t.reviewerId ? "（有独立验收人，完成后用 update_task 的 review 状态，note 写产物位置、验证步骤和结果）" : ""}${t.feedback ? `\n  上次验收：${t.feedback}` : ""}${t.acceptance ? `\n  验收条件：${t.acceptance}` : ""}${
               t.scopeGlobs.length ? `\n  负责范围：${t.scopeGlobs.join(", ")}` : ""
             }`,
         )

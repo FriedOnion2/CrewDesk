@@ -45,6 +45,7 @@ export interface Group {
    * 成员不用再回头 @ 主持人。每条消息链最多自动叫回 MAX_HOST_COLLECT_WAKES 次。旧数据没有这个字段，按开处理。
    */
   hostCollect?: boolean;
+  coordinateWrites?: boolean;
   /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
    * false 时不建仓库：成员直接在项目目录里改，每轮结束列出改了哪些文件。旧数据没有这个字段，按 true 处理。
@@ -218,6 +219,8 @@ export interface MessagePayload {
   text: string;
   /** Hub 解析出的 @ 目标名字（成员名、接入方式名或「所有人」），不是 id */
   mentions: string[];
+  /** 实际触发本轮的消息，合并唤醒时可以有多条。 */
+  replyTo?: number[];
   /** 成员这一轮没调用 post_message，Hub 用它的最终回答代发 */
   fallback?: boolean;
   /** 你在成员干活时插的话（已塞进它正在跑的这一轮） */
@@ -390,6 +393,12 @@ export interface Task {
   title: string;
   ownerId: string | null;
   status: TaskStatus;
+  dependsOn?: string[];
+  waitingForDeps?: boolean;
+  reviewerId?: string;
+  reviewRounds?: number;
+  evidence?: string;
+  feedback?: string;
   acceptance: string;
   scopeGlobs: string[];
   /** null 表示你派的 */
@@ -638,7 +647,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
@@ -729,8 +738,8 @@ export interface HubApi {
   decideApproval(eventId: number, decision: "allow" | "deny"): Promise<void>;
 
   // 任务与产物
-  createTask(groupId: string, input: { topicId: string; title: string; ownerId: string | null; acceptance: string; scopeGlobs: string[] }): Promise<Task>;
-  updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs">>): Promise<Task>;
+  createTask(groupId: string, input: { topicId: string; title: string; ownerId: string | null; acceptance: string; scopeGlobs: string[]; dependsOn?: string[]; reviewerId?: string }): Promise<Task>;
+  updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs" | "dependsOn">>): Promise<Task>;
   /** confirm 模式下确认或撤回主持人提议的任务 */
   confirmTask(taskId: string, accept: boolean): Promise<void>;
   /** 取消一个没做完的任务：负责人在做的话会收到通知停下 */

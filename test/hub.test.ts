@@ -1162,3 +1162,211 @@ test("成果栏：任务做完才出现，改回未完成就消失", async () =>
     await hub.close();
   }
 });
+
+test("协作：独立验收退回再通过，依赖任务只在全部完成后启动一次", async () => {
+  const adapter = new FakeAdapter();
+  const calls: string[] = [];
+  let reviews = 0;
+  adapter.scripts.set("Maker", async (c) => {
+    calls.push(await c.tool("update_task", { taskId: "T-2", status: "done", note: "产物 out.txt，检查成功" }));
+    calls.push(await c.tool("update_task", { taskId: "T-2", status: "done", note: "不能自己通过" }));
+  });
+  adapter.scripts.set("Check", async (c) => {
+    reviews++;
+    calls.push(await c.tool("update_task", { taskId: "T-2", status: reviews === 1 ? "blocked" : "done", note: reviews === 1 ? "缺少附件" : "复核通过" }));
+  });
+  const { hub, group, topicId, idOf } = await setup([draft("Maker"), draft("Check"), draft("Next")], { adapter, useGit: false });
+  try {
+    const input = { title: "准备", topicId, ownerId: null, acceptance: "", scopeGlobs: [] };
+    const a = await hub.createTask(group.id, input);
+    const b = await hub.createTask(group.id, { ...input, title: "产物", ownerId: idOf("Maker"), reviewerId: idOf("Check") });
+    const d = await hub.createTask(group.id, { ...input, title: "汇总", ownerId: idOf("Next"), dependsOn: [a.id, b.code] });
+    await waitFor(() => hub.store.getTask(b.id)?.status === "done", 8000, "验收完成");
+    assert.equal(reviews, 2);
+    assert.match(adapter.promptsOf("Maker")[1]!, /缺少附件/);
+    assert.match(adapter.promptsOf("Check")[0]!, /产物 out.txt/);
+    assert.ok(calls.some((x) => x.includes("只有指定验收人")));
+    assert.equal(hub.store.getTask(b.id)?.feedback, "复核通过");
+    assert.equal(hub.store.getTask(d.id)?.waitingForDeps, true);
+    assert.equal(adapter.promptsOf("Next").length, 0);
+    await hub.updateTask(a.id, { status: "done" });
+    await hub.updateTask(a.id, { status: "done" });
+    await waitFor(() => adapter.promptsOf("Next").length > 0, 5000, "下游");
+    assert.equal(adapter.promptsOf("Next").length, 1);
+    assert.equal(hub.store.getTask(d.id)?.waitingForDeps, false);
+    assert.match(adapter.promptsOf("Next")[0]!, /产物 out.txt/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：取消上游不自动派活，手动解除依赖才放行，拒绝无效依赖和自验", async () => {
+  const { hub, group, topicId, idOf, adapter } = await setup([draft("Maker")], { useGit: false });
+  try {
+    const input = { title: "任务", topicId, ownerId: idOf("Maker"), acceptance: "", scopeGlobs: [] };
+    await assert.rejects(hub.createTask(group.id, { ...input, reviewerId: input.ownerId }), /不同/);
+    await assert.rejects(hub.createTask(group.id, { ...input, dependsOn: ["T-88"] }), /不存在/);
+    const first = await hub.createTask(group.id, { ...input, ownerId: null });
+    const next = await hub.createTask(group.id, { ...input, dependsOn: [first.id] });
+    await hub.cancelTask(first.id);
+    assert.equal(hub.store.getTask(next.id)?.waitingForDeps, true);
+    await assert.rejects(hub.updateTask(next.id, { status: "done" }), /前置/);
+    assert.equal(adapter.promptsOf("Maker").length, 0);
+    await hub.updateTask(next.id, { dependsOn: [] });
+    await waitFor(() => adapter.promptsOf("Maker").length === 1, 4000, "人工放行");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：共享目录写入重叠要排队，不相交的成员可以同时工作", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  adapter.scripts.set("First", async () => { await gate; });
+  const writer = (name: string, scope: string) => draft(name, { permissionTier: "exec", scopeGlobs: [scope] });
+  const { hub, group, topicId } = await setup([writer("First", "src/**"), writer("Second", "./src/a.ts"), writer("Third", "docs/**")], { adapter, useGit: false, maxConcurrent: 3 });
+  try {
+    await hub.updateGroup(group.id, { coordinateWrites: true });
+    await hub.sendMessage(group.id, topicId, "@First 写代码");
+    await waitFor(() => adapter.promptsOf("First").length > 0, 5000, "第一位");
+    await hub.sendMessage(group.id, topicId, "@Second @Third 开始");
+    await waitFor(() => adapter.promptsOf("Third").length > 0, 5000, "并行");
+    assert.equal(adapter.promptsOf("Second").length, 0);
+    release();
+    await waitFor(() => adapter.promptsOf("Second").length > 0, 5000, "交还范围");
+  } finally {
+    release();
+    await hub.close();
+  }
+});
+
+test("协作：超过 300 条增量保留最新消息、用户指令和补读位置", async () => {
+  const { hub, group, topicId, adapter, idOf } = await setup([draft("Reader"), draft("Writer")], { useGit: false });
+  try {
+    for (let i = 0; i < 450; i++) {
+      hub.store.appendEvent({
+        groupId: group.id, topicId, memberId: i === 20 ? null : idOf("Writer"), kind: "message",
+        payload: { text: i === 20 ? "重要约束" : "进度" + i, mentions: [] }, hops: 0, rootId: null,
+      });
+    }
+    const ev = await hub.sendMessage(group.id, topicId, "@Reader 继续");
+    await waitFor(() => adapter.promptsOf("Reader").length > 0, 5000, "摘要");
+    const prompt = adapter.promptsOf("Reader")[0]!;
+    assert.match(prompt, /重要约束/);
+    assert.match(prompt, /进度449/);
+    assert.match(prompt, /nextSince/);
+    await waitFor(() => hub.store.listEvents(group.id, { kinds: ["message"], limit: 1 })[0]?.memberId === idOf("Reader"), 5000, "自动回复");
+    assert.deepEqual((hub.store.listEvents(group.id, { kinds: ["message"], limit: 1 })[0]!.payload as MessagePayload).replyTo, [ev.id]);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：主持人提议的前置任务完成后仍需用户确认下游", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Lead", async (c) => {
+    await c.tool("create_task", { title: "交付", owner: "Maker", reviewer: "Check", dependsOn: ["T-1"] });
+  });
+  const { hub, group, topicId, idOf } = await setup([draft("Lead"), draft("Maker"), draft("Check")], { adapter, hostIndex: 0, dispatchMode: "confirm", useGit: false });
+  try {
+    const first = await hub.createTask(group.id, { title: "前置", topicId, ownerId: null, acceptance: "", scopeGlobs: [] });
+    await hub.sendMessage(group.id, topicId, "派活");
+    await waitFor(() => hub.store.listTasks(group.id).length === 2, 5000, "提议");
+    const dep = hub.store.listTasks(group.id)[1]!;
+    assert.equal(dep.reviewerId, idOf("Check"));
+    assert.deepEqual(dep.dependsOn, [first.id]);
+    await hub.updateTask(first.id, { status: "done" });
+    assert.equal(hub.store.getTask(dep.id)?.proposed, true);
+    assert.equal(adapter.promptsOf("Maker").length, 0);
+    await hub.confirmTask(dep.id, true);
+    await waitFor(() => adapter.promptsOf("Maker").length === 1, 5000, "确认后派出");
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：独立验收连续三次退回后暂停，不会无限互相唤醒", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Maker", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "review", note: "结果文件" }); });
+  adapter.scripts.set("Check", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "blocked", note: "验证失败" }); });
+  const { hub, group, topicId, idOf, events } = await setup([draft("Maker"), draft("Check")], { adapter, useGit: false });
+  try {
+    const t = await hub.createTask(group.id, { title: "三次", topicId, ownerId: idOf("Maker"), reviewerId: idOf("Check"), acceptance: "", scopeGlobs: [] });
+    await waitFor(() => events.some((e) => e.kind === "system" && (e.payload as {text:string}).text.includes("暂停自动重试")), 8000, "返工上限");
+    assert.equal(hub.store.getTask(t.id)?.status, "blocked");
+    assert.equal(adapter.promptsOf("Maker").length, 3);
+    assert.equal(adapter.promptsOf("Check").length, 3);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：同话题两个独立请求分别关联，不能串到另一条消息", async () => {
+  const adapter = new FakeAdapter();
+  let asks = 0;
+  adapter.scripts.set("Lead", async (c) => {
+    if (asks < 2) await c.tool("post_message", { text: "@Maker 问题" + ++asks });
+  });
+  const { hub, group, topicId, idOf, events } = await setup([draft("Lead"), draft("Maker")], { adapter, hostIndex: 0, useGit: false, maxConcurrent: 2 });
+  try {
+    await hub.updateGroup(group.id, { hostCollect: false });
+    const ask = async (text: string) => {
+      await hub.sendMessage(group.id, topicId, text);
+      await waitFor(() => events.some((e) => e.memberId === idOf("Lead") && (e.payload as MessagePayload).text === "@Maker " + text), 4000, text);
+    };
+    const replies = () => events.filter((e) => e.kind === "message" && e.memberId === idOf("Maker"));
+    await hub.pauseMember(idOf("Maker"), true);
+    await ask("问题1");
+    await ask("问题2");
+    await hub.pauseMember(idOf("Maker"), false);
+    await waitFor(() => replies().length === 2, 5000, "两次答复");
+    const ids = events.filter((e) => e.kind === "message" && e.memberId === idOf("Lead")).map((e) => [e.id]);
+    assert.deepEqual(replies().map((e) => (e.payload as MessagePayload).replyTo), ids);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：急停期间不派出下游，解除后只放行未取消的任务", async () => {
+  const { hub, group, topicId, adapter, idOf } = await setup([draft("Maker")], { useGit: false });
+  try {
+    const input = { topicId, title: "前置", ownerId: null, acceptance: "", scopeGlobs: [] };
+    const first = await hub.createTask(group.id, input);
+    const dep = { ...input, title: "后续", ownerId: idOf("Maker"), dependsOn: [first.id] };
+    const second = await hub.createTask(group.id, dep);
+    const third = await hub.createTask(group.id, dep);
+    await hub.emergencyStop(group.id);
+    await hub.updateTask(first.id, { status: "done" });
+    await hub.cancelTask(third.id);
+    assert.equal(hub.store.getTask(second.id)?.waitingForDeps, true);
+    assert.equal(adapter.promptsOf("Maker").length, 0);
+    await hub.unfreeze(group.id);
+    await waitFor(() => adapter.promptsOf("Maker").length > 0, 4000, "解冻");
+    assert.equal(hub.store.getTask(second.id)?.waitingForDeps, false);
+    assert.equal(hub.store.getTask(third.id)?.cancelled, true);
+    assert.equal(adapter.promptsOf("Maker").length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("协作：交接带范围、进展、产物和验收人，不能把任务交给验收人", async () => {
+  const { hub, group, topicId, adapter, idOf } = await setup([draft("Maker"), draft("Check"), draft("Next")], { useGit: false });
+  try {
+    const fromId = idOf("Maker");
+    await hub.pauseMember(fromId, true);
+    const task = await hub.createTask(group.id, { title: "整理", topicId, ownerId: fromId, reviewerId: idOf("Check"), acceptance: "有清单", scopeGlobs: ["docs/**"] });
+    const base = { groupId: group.id, topicId, memberId: fromId, rootId: null, hops: 1 };
+    hub.store.appendEvent({ ...base, kind: "task_update", payload: { taskId: task.code, status: "doing", note: "整理了三份" } });
+    hub.store.appendEvent({ ...base, kind: "artifact", payload: { type: "file", path: "docs/summary.md", title: "清单草稿" } });
+    await assert.rejects(hub.handOff({ fromId, toId: idOf("Check") }), /不同/);
+    await hub.handOff({ fromId, toId: idOf("Next"), note: "继续核对" });
+    await waitFor(() => adapter.promptsOf("Next").length === 1, 4000, "交接");
+    const prompt = adapter.promptsOf("Next")[0]!;
+    for (const text of ["docs/**", "最新进展", "整理了三份", "清单草稿", "验收人：Check", "继续核对"]) assert.ok(prompt.includes(text), text);
+    assert.equal(hub.store.getTask(task.id)?.ownerId, idOf("Next"));
+  } finally {
+    await hub.close();
+  }
+});

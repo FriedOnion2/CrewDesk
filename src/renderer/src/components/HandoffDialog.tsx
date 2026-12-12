@@ -7,7 +7,7 @@ import { Modal } from "./common";
 
 export function HandoffDialog({ from, snap, onClose }: { from: Member; snap: GroupSnapshot; onClose: () => void }) {
   const others = snap.members.filter((m) => !m.removed && m.id !== from.id);
-  const open = snap.tasks.filter((t) => t.ownerId === from.id && t.status !== "done" && !t.proposed && !t.cancelled);
+  const open = snap.tasks.filter((t) => t.ownerId === from.id && t.status !== "done" && !t.proposed && !t.cancelled && !t.waitingForDeps && !(t.reviewerId && t.status === "review"));
   const [toId, setToId] = useState(others[0]?.id ?? "");
   const [picked, setPicked] = useState<Set<string>>(new Set(open.map((t) => t.id)));
   const [askFrom, setAskFrom] = useState(true);
@@ -26,7 +26,7 @@ export function HandoffDialog({ from, snap, onClose }: { from: Member; snap: Gro
       await hub("handOff", {
         fromId: from.id,
         toId: to.id,
-        taskIds: open.length ? [...picked] : undefined,
+        taskIds: [...picked],
         ...(askFrom ? { askFrom: true } : { note }),
       });
       toast(askFrom ? `已请 ${from.name} 写交接说明，写好就交给 ${to.name}` : `已交接给 ${to.name}`, "info");
@@ -38,7 +38,7 @@ export function HandoffDialog({ from, snap, onClose }: { from: Member; snap: Gro
     }
   };
 
-  const problem = !to ? "群里没有别的成员可以接手" : open.length > 0 && picked.size === 0 ? "至少选一个任务" : null;
+  const problem = open.some((t) => picked.has(t.id) && t.reviewerId === toId) ? "不能交给这个任务的验收人" : !to ? "群里没有别的成员可以接手" : open.length > 0 && picked.size === 0 ? "至少选一个任务" : null;
 
   return (
     <Modal

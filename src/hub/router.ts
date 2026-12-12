@@ -143,6 +143,36 @@ export function inScope(path: string, globs: string[]): boolean {
 export function scopesOverlap(a: string[], b: string[]): boolean {
   // 没声明范围就是整个仓库，和谁都重叠
   if (a.length === 0 || b.length === 0) return true;
-  const prefix = (g: string) => g.replace(/\\/g, "/").split(/[*?]/)[0]!.toLowerCase();
+  const prefix = (g: string) => g.replace(/\\/g, "/").replace(/^\.\//, "").split(/[*?]/)[0]!.toLowerCase();
   return a.some((x) => b.some((y) => prefix(x).startsWith(prefix(y)) || prefix(y).startsWith(prefix(x))));
+}
+
+/** 同组共享目录的写入轮次按范围排队。不能越过更早的冲突请求，以免大范围任务饿死。 */
+export class WriteCoordinator {
+  private entries: { groupId: string; scope: string[]; grant?: () => void }[] = [];
+
+  acquire(groupId: string, scope: string[]): Promise<() => void> {
+    return new Promise((resolve) => {
+      const entry = {
+        groupId, scope,
+        grant: () => resolve(() => {
+          const i = this.entries.indexOf(entry);
+          if (i < 0) return;
+          this.entries.splice(i, 1);
+          this.pump();
+        }),
+      };
+      this.entries.push(entry);
+      this.pump();
+    });
+  }
+
+  private pump(): void {
+    this.entries.forEach((entry, i) => {
+      if (!entry.grant || this.entries.slice(0, i).some((old) =>
+        old.groupId === entry.groupId && scopesOverlap(old.scope, entry.scope))) return;
+      entry.grant();
+      entry.grant = undefined;
+    });
+  }
 }

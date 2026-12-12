@@ -78,6 +78,37 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     await sleep(800);
     await shot("3-group");
 
+    // 通过真实 IPC 建一张未派出的上游任务，确认新任务表单能选前置和验收人。
+    await js(`window.aiwg.call('createTask', ${JSON.stringify(group.id)}, {
+      topicId: ${JSON.stringify(snap0.topics[0]!.id)}, title: '自检前置', ownerId: null, acceptance: '', scopeGlobs: []
+    })`);
+    await js("document.querySelectorAll('.rail-tabs button')[1]?.click()");
+    await sleep(300);
+    await click("新任务");
+    await sleep(300);
+    const form = await js<boolean>(`(() => {
+      const owner = document.querySelector('.task-form select[aria-label="负责人"]');
+      if (!owner) return false;
+      owner.selectedIndex = 1;
+      owner.dispatchEvent(new Event('change', {bubbles:true}));
+      return true;
+    })()`);
+    await sleep(200);
+    const ok = form && await js<boolean>(`(() => {
+      const reviewer = document.querySelector('.task-form select[aria-label="独立验收人"]');
+      const dep = document.querySelector('.task-deps input');
+      if (!reviewer || reviewer.disabled || reviewer.options.length !== 3 || !dep) return false;
+      reviewer.selectedIndex = 1;
+      reviewer.dispatchEvent(new Event('change', {bubbles:true}));
+      document.querySelector('.task-form summary').click();
+      dep.click();
+      return true;
+    })()`);
+    log.push({ step: "taskPlan", ok });
+    await sleep(300);
+    await shot("3-task-plan");
+    await js("document.querySelector('.rail-tabs button')?.click()");
+
     log.push({ step: "openDiscussionDialog", ok: await click("发起讨论") });
     await sleep(800);
     await shot("4-discussion-dialog");

@@ -3716,6 +3716,19 @@ input[type="radio"] {
   border-radius: var(--r);
   background: var(--surface);
 }
+.task-deps {
+  max-height: 150px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.task-form summary, .task-acc summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.task-acc details {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .task-form-foot {
   display: flex;
   justify-content: flex-end;

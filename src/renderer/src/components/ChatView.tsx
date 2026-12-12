@@ -58,6 +58,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
   const [hop, setHop] = useState(String(g.hopLimit));
   const [timeout, setTimeoutMin] = useState(String(g.turnTimeoutMin));
   const [wakeHost, setWakeHost] = useState(g.wakeHostOnTaskDone ?? false);
+  const [coordinate, setCoordinate] = useState(!!g.coordinateWrites);
   const [collect, setCollect] = useState(g.hostCollect !== false);
   const [autoApprove, setAutoApprove] = useState(g.autoApprove ?? false);
   const [notify, setNotify] = useState(g.notify !== false);
@@ -72,6 +73,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
     setHop(String(g.hopLimit));
     setTimeoutMin(String(g.turnTimeoutMin));
     setWakeHost(g.wakeHostOnTaskDone ?? false);
+    setCoordinate(!!g.coordinateWrites);
     setCollect(g.hostCollect !== false);
     setAutoApprove(g.autoApprove ?? false);
     setNotify(g.notify !== false);
@@ -93,7 +95,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey, true);
     };
-  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.hostCollect, g.autoApprove, g.notify, g.worktreeCopy, g.worktreeSetup]);
+  }, [open, g.hopLimit, g.turnTimeoutMin, g.wakeHostOnTaskDone, g.hostCollect, g.coordinateWrites, g.autoApprove, g.notify, g.worktreeCopy, g.worktreeSetup]);
 
   const hopN = Number(hop);
   const toN = Number(timeout);
@@ -118,6 +120,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
         turnTimeoutMin: toN,
         wakeHostOnTaskDone: wakeHost,
         hostCollect: collect,
+        coordinateWrites: coordinate,
         autoApprove,
         notify,
         ...(usesGit ? { worktreeCopy: copy.split(/[,，\s]+/).filter(Boolean), worktreeSetup: setup } : {}),
@@ -168,6 +171,14 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
               <em className="hint">成员不用再 @ 主持人，主持人自己接着推进；有人 30 分钟没回就先交已有的。每条消息链最多 6 次，你一说话就重新算。</em>
             </span>
           </label>
+          {g.useGit === false && (
+            <label className="check">
+              <input type="checkbox" checked={coordinate} onChange={(e) => setCoordinate(e.target.checked)} />
+              <span>协调共享目录写入
+                <em className="hint">从下一轮起，负责范围可能重叠的写入成员排队，未指定范围按整个目录算。只读成员照常并行。按声明范围协调，无法限制外部程序改文件。</em>
+              </span>
+            </label>
+          )}
           <label className={cx("check", autoApprove && "danger")}>
             <input type="checkbox" checked={autoApprove} disabled={g.frozen && !g.autoApprove} onChange={(e) => setAutoApprove(e.target.checked)} />
             <span>
