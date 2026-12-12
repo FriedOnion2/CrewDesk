@@ -11,6 +11,8 @@ export interface MemberState {
   cliSessionId: string | null;
   /** 会话是在哪种模式下建的（干净/继承），切换后旧会话不能续接 */
   sessionMode: string | null;
+  /** 除当前接入外，每个 CC Switch 配置只留一个续接指针，不复制会话内容。 */
+  parkedSessions?: Record<string, { id: string; config?: MemberState["config"] }>;
   /** 旧版的全群已读位置；新版按话题记在 lastSeenByTopic 里 */
   lastSeenEventId: number;
   /** 每个话题已经读到哪条事件 */
@@ -22,8 +24,8 @@ export interface MemberState {
   turns: number;
   /** 最近一天（本机日期）的用量 */
   daily?: { day: string; usage: Usage; turns: number };
-  /** 开这个会话时继承的本机配置文件的修改时间；warnedFor：已经为哪一版变化提醒过 */
-  config?: { stamp: Record<string, number>; warnedFor?: string };
+  /** 开这个会话时继承的本机配置文件的内容指纹；warnedFor：已经为哪一版变化提醒过 */
+  config?: { stamp: import("./personal-config.js").ConfigStamp; warnedFor?: string };
   /** 上一轮结束时的上下文占用；warned：已经提醒过快满了 */
   context?: { used: number; window?: number; warned?: boolean };
 }

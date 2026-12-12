@@ -101,6 +101,15 @@ export function cleanBaseUrl(raw: string): string {
   return u.replace(/\/+$/, "");
 }
 
+/** 识别时会试带 /v1 和不带 /v1 的同一根地址。切换站点或租户路径必须重新提供 Key。 */
+export function apiRoot(s: string): string {
+  return cleanBaseUrl(s).replace(/\/v1$/i, "");
+}
+
+export function sameApiRoot(a: string, b: string): boolean {
+  return apiRoot(a) === apiRoot(b);
+}
+
 /** 粘贴的连接信息里认出来的东西 */
 export interface ParsedConnection {
   baseUrl?: string;

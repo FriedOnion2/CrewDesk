@@ -3,7 +3,7 @@ import { useMemo, useState, type ClipboardEvent } from "react";
 import {
   API_DEFAULTS,
   API_KIND_LABEL,
-  cleanBaseUrl,
+  cleanBaseUrl, sameApiRoot,
   guessVendor,
   parseConnectionBlob,
   type ApiDetectResult,
@@ -60,6 +60,7 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
     }
     const got: string[] = [];
     if (p.baseUrl) {
+      if (!sameApiRoot(baseUrl, p.baseUrl)) { setApiKey(""); setToolSupport({}); }
       setBaseUrl(p.baseUrl);
       got.push("Base URL");
     }
@@ -163,12 +164,13 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
   };
 
   const shown = detected ? detected.models.filter((m) => !filter.trim() || `${m.id} ${m.label ?? ""}`.toLowerCase().includes(filter.trim().toLowerCase())) : [];
-  const canDetect = !!cleanBaseUrl(baseUrl) && (!!apiKey.trim() || !!editing) && !keyMasked;
+  const needsKey = !!api && !sameApiRoot(api.baseUrl, baseUrl);
+  const canDetect = !!cleanBaseUrl(baseUrl) && (!!apiKey.trim() || (!!editing && !needsKey)) && !keyMasked;
   const problem = !vendor.trim()
     ? "给这个接入起个名字"
     : !cleanBaseUrl(baseUrl)
       ? "填 Base URL"
-      : !editing && !apiKey.trim()
+      : needsKey && !apiKey.trim() ? "地址已变化，请重新填写对应站点的 API Key" : !editing && !apiKey.trim()
         ? "填 API Key"
         : keyMasked
           ? "Key 打了码，换成完整的"
@@ -191,7 +193,7 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
           <button className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={!!problem || saving} onClick={() => void save()}>
+          <button className="btn primary" disabled={!!problem || saving || testing || detecting} onClick={() => void save()}>
             {saving ? "保存中…" : editing ? "保存" : "导入"}
           </button>
         </>
@@ -203,6 +205,7 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
           <textarea
             rows={2}
             className="mono"
+            disabled={detecting || testing || saving}
             value={blob}
             placeholder={'{"_type":"newapi_channel_conn","key":"sk-…","url":"https://…"}　或　OPENAI_BASE_URL=…  OPENAI_API_KEY=…'}
             onChange={(e) => {
@@ -233,8 +236,9 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
             className={cx("mono", keyMasked && "invalid")}
             autoComplete="off"
             spellCheck={false}
+            disabled={detecting || testing || saving}
             value={apiKey}
-            placeholder={editing ? `已保存（${api?.keyHint}），不改就留空` : "sk-…"}
+            placeholder={editing && !needsKey ? `已保存（${api?.keyHint}），不改就留空` : "sk-…"}
             onChange={(e) => setApiKey(e.target.value)}
             onPaste={onPasteField}
           />
@@ -245,9 +249,12 @@ export function ApiImportModal({ editing, onClose }: { editing?: ProviderView; o
           <div className="row-gap nowrap">
             <input
               className="mono grow"
+              disabled={detecting || testing || saving}
               value={baseUrl}
               placeholder="https://api.example.com 或 https://api.example.com/v1"
               onChange={(e) => {
+                if (editing && baseUrl.trim() && !sameApiRoot(baseUrl, e.target.value)) { setApiKey(""); setToolSupport({}); }
+                setTest(null);
                 setBaseUrl(e.target.value);
                 setDetect(null);
               }}

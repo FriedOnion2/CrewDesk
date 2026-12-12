@@ -388,3 +388,44 @@ test("只有 API 模型、没有任何 CLI：API 成员当主持人，派活给�
     await llm.close();
   }
 });
+
+test("切换 API 地址时识别、测试和保存都不得复用旧 Key，换站不转发旧会话", async () => {
+  const old = new FakeLlm({ key: KEY, models: "none" });
+  const next = new FakeLlm({ key: "different-test-key", models: "none" });
+  await Promise.all([old.listen(), next.listen()]);
+  const { hub, group, view, topicId, events } = await setupHub(old, "openai", "readonly");
+  try {
+    const options = { id: view.id, baseUrl: next.base + "/v1", vendor: "切站", kind: "openai" as const, models: [{ id: "m-1" }] };
+    const probe = { providerId: view.id, baseUrl: options.baseUrl };
+    await assert.rejects(hub.detectApiProvider(probe), /地址已变化/);
+    await assert.rejects(hub.testApiProvider({ ...probe, kind: "openai", model: "m-1" }), /地址已变化/);
+    await assert.rejects(hub.saveApiProvider(options), /地址已变化/);
+    await assert.rejects(hub.detectApiProvider({ ...probe, baseUrl: old.base + "/tenant-b" }), /地址已变化/);
+    old.script.push({ text: "旧会话独有的回答" });
+    await hub.sendMessage(group.id, topicId, "@Api 旧会话独有的问题");
+    await waitFor(() => events.some((e) => e.memberId && e.kind === "message"));
+    await hub.saveApiProvider({ ...options, apiKey: "different-test-key" });
+    next.script.push({ text: "切换成功" });
+    await hub.sendMessage(group.id, topicId, "@Api 新站点");
+    await waitFor(() => next.chats.length > 0);
+    assert.doesNotMatch(JSON.stringify(next.chats[0]!.body.messages), /旧会话独有/);
+    assert.equal(old.chats.length, 1);
+  } finally { await hub.close(); await old.close(); await next.close(); }
+});
+
+test("换站时数据库和密钥文件版本不一致，重启后拒绝用错 Key", async () => {
+  const { ApiProviderStore } = await import("../src/hub/api-providers.js");
+  const { Store } = await import("../src/hub/store.js");
+  const file = join(tmp("api-stale-"), "keys.json");
+  const db = new Store(":memory:");
+  try {
+    const store = new ApiProviderStore(db, file, box);
+    const config = { id: "api-a", vendor: "a", baseUrl: "https://one.invalid/v1", kind: "openai" as const,
+      models: [], maxSteps: 3, maxOutputTokens: 100, toolSupport: {}, createdAt: 1 };
+    store.save(config, KEY);
+    const previous = readFileSync(file);
+    store.save({ ...config, baseUrl: "https://two.invalid/v1" }, "replacement");
+    writeFileSync(file, previous);
+    assert.throws(() => new ApiProviderStore(db, file, box).key(config.id), /地址不一致/);
+  } finally { db.close(); }
+});

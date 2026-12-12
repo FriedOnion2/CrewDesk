@@ -1,7 +1,8 @@
 // 导入的 API 接入：配置存 sqlite（不含 Key），Key 经注入的加密器（Electron safeStorage）加密后单独存一个文件。
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { ApiProviderConfig } from "../shared/api-providers.js";
+import { createHash } from "node:crypto";
+import { apiRoot, type ApiProviderConfig } from "../shared/api-providers.js";
 import type { Store } from "./store.js";
 
 /** 加解密器：主进程用 Electron 的 safeStorage；单测注入一个假的。Hub 本身不碰明文落盘。 */
@@ -14,6 +15,7 @@ export interface SecretBox {
 }
 
 const SETTING = "apiProviders";
+const binding = (url: string) => createHash("sha256").update(apiRoot(url)).digest("hex");
 
 export class ApiProviderStore {
   private readonly configs = new Map<string, ApiProviderConfig>();
@@ -44,6 +46,9 @@ export class ApiProviderStore {
 
   /** 取明文 Key（只在内存里用） */
   key(id: string): string {
+    // 密钥文件和 SQLite 无法一起原子提交。若上次换站时崩溃，拒绝把新 Key 交给旧地址。
+    const site = this.cipher["site:" + id];
+    if (site && site !== binding(this.configs.get(id)?.baseUrl ?? "")) throw new Error("密钥与接入地址不一致，请重新填写对应的 API Key");
     const cached = this.plain.get(id);
     if (cached !== undefined) return cached;
     const c = this.cipher[id];
@@ -66,12 +71,21 @@ export class ApiProviderStore {
   save(config: ApiProviderConfig, apiKey?: string): void {
     if (apiKey !== undefined) {
       if (!this.box || !this.box.available()) throw new Error("当前系统不能加密保存 API Key（没有可用的系统钥匙串），为了安全不保存明文");
-      this.cipher[config.id] = this.box.encrypt(apiKey);
-      this.plain.set(config.id, apiKey);
-      this.writeKeys();
+      const next = { ...this.cipher, [config.id]: this.box.encrypt(apiKey), ["site:" + config.id]: binding(config.baseUrl) };
+      this.writeKeys(next);
+      this.cipher = next;
+      this.plain.delete(config.id);
     }
+    const previous = this.configs.get(config.id);
     this.configs.set(config.id, config);
-    this.persist();
+    try {
+      this.persist();
+    } catch (error) {
+      if (previous) this.configs.set(config.id, previous);
+      else this.configs.delete(config.id);
+      throw error;
+    }
+    if (apiKey !== undefined) this.plain.set(config.id, apiKey);
   }
 
   remove(id: string): void {
@@ -79,6 +93,7 @@ export class ApiProviderStore {
     this.plain.delete(id);
     if (id in this.cipher) {
       delete this.cipher[id];
+      delete this.cipher["site:" + id];
       this.writeKeys();
     }
     this.persist();
@@ -88,10 +103,10 @@ export class ApiProviderStore {
     this.store.setSetting(SETTING, this.list());
   }
 
-  private writeKeys(): void {
+  private writeKeys(keys = this.cipher): void {
     mkdirSync(dirname(this.keysFile), { recursive: true });
     const tmp = `${this.keysFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.cipher, null, 2), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(keys, null, 2), { encoding: "utf8", mode: 0o600 });
     renameSync(tmp, this.keysFile);
   }
 }

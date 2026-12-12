@@ -59,7 +59,7 @@ import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
 import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost } from "./runner.js";
 import { Store } from "./store.js";
-import { personalConfigFiles } from "./personal-config.js";
+import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
 import { collectMilestones } from "../shared/milestones.js";
 import { ApiProviderStore, type SecretBox } from "./api-providers.js";
@@ -71,6 +71,7 @@ import {
   API_PROVIDER_PREFIX,
   cleanBaseUrl,
   isApiProviderId,
+  sameApiRoot,
   keyHint,
   type ApiDetectInput,
   type ApiDetectResult,
@@ -128,6 +129,7 @@ export interface HubOptions {
   acpProbeTimeoutMs?: number;
   /** 测试用：继承模式下成员会读哪些本机配置文件（默认按接入方式找 ~/.codex、~/.claude） */
   personalConfigFiles?: (providerId: string) => string[];
+  ccHome?: string;
 }
 
 /** 简单的计数信号量：先到先得 */
@@ -1946,6 +1948,14 @@ export class Hub implements HubApi, RunnerHost {
     this.system(m.groupId, undefined, `已给 ${m.name} 开新会话：之前的对话不再带着，下次叫醒时它靠群聊记录和 SPEC 接上`);
   }
 
+  sessionMode(m: Member): string {
+    const mode = m.inheritPersonalSetup ? "inherit" : "clean";
+    const api = this.apiStore.get(m.providerId);
+    if (api) return mode + ":api:" + specVersion(JSON.stringify([api.id, api.kind, api.baseUrl]));
+    const route = ccRoute(m.providerId, !!m.inheritPersonalSetup, this.opts.ccHome, this.personalConfigFiles(m));
+    return route ? mode + ":cc:" + route : mode;
+  }
+
   personalConfigFiles(m: Member): string[] {
     return (this.opts.personalConfigFiles ?? personalConfigFiles)(m.providerId);
   }
@@ -1979,7 +1989,7 @@ export class Hub implements HubApi, RunnerHost {
     const steered = r.isTurnIn(topicId) && (await r.steer(`用户插话（群消息 #${ev.id}）：${body}`));
     if (steered) return this.patchEvent(ev.id, { text: `@${m.name} ${body}`, mentions: [m.name], steered: true });
     // 塞不进去：当普通 @ 处理，排在它当前这一轮后面
-    if (r.busy && r.isTurnIn(topicId)) this.system(m.groupId, topicId, `${m.name} 的接入方式不支持插话，这句话排在它这一轮之后`);
+    if (r.busy && r.isTurnIn(topicId)) this.system(m.groupId, topicId, `${m.name} 这轮未接收插话，这句话排在它这一轮之后`);
     this.routeMessage(ev, [m.name]);
     return this.store.getEvent(ev.id) ?? ev;
   }
@@ -2815,13 +2825,17 @@ export class Hub implements HubApi, RunnerHost {
   }
 
   /** 识别和测试用的 Key：这次填的，或者编辑时存着的 */
-  private apiKeyFor(input: { apiKey?: string; providerId?: string }): string {
+  private apiKeyFor(input: { baseUrl: string; apiKey?: string; providerId?: string }): string {
     const k = input.apiKey?.trim();
     if (k) {
       if (k.includes("*")) throw new Error("这个 Key 看起来打了码（含 *），请填完整的 Key");
       return k;
     }
-    if (input.providerId && isApiProviderId(input.providerId)) return this.apiStore.key(input.providerId);
+    if (input.providerId && isApiProviderId(input.providerId)) {
+      const saved = this.apiStore.get(input.providerId);
+      if (!saved || !sameApiRoot(saved.baseUrl, input.baseUrl)) throw new Error("接入地址已变化，请重新填写对应站点的 API Key");
+      return this.apiStore.key(input.providerId);
+    }
     throw new Error("请填 API Key");
   }
 
@@ -2849,6 +2863,10 @@ export class Hub implements HubApi, RunnerHost {
     const key = input.apiKey?.trim() || undefined;
     if (key?.includes("*")) throw new Error("这个 Key 看起来打了码（含 *），请填完整的 Key");
     if (!prev && !key) throw new Error("请填 API Key");
+    if (prev && !sameApiRoot(prev.baseUrl, base) && !key) throw new Error("接入地址已变化，请重新填写对应站点的 API Key");
+    const changed = prev && (prev.kind !== input.kind || prev.baseUrl !== sdkBaseUrl(input.kind, base));
+    if (prev && (changed || key) && [...this.runners.values()].some((r) => r.member.providerId === prev.id && (r.busy || r.runtime.queued)))
+      throw new Error("该接入还有运行中或排队的任务，请结束后再更换站点或 Key");
     const id = prev?.id ?? `${API_PROVIDER_PREFIX}${randomUUID().slice(0, 8)}`;
     const clampInt = (v: number | undefined, lo: number, hi: number, d: number) => (v === undefined || !Number.isFinite(v) ? d : Math.max(lo, Math.min(hi, Math.round(v))));
     const config: ApiProviderConfig = {
@@ -2859,7 +2877,7 @@ export class Hub implements HubApi, RunnerHost {
       models: [...new Map(models.map((m) => [m.id, m])).values()],
       maxSteps: clampInt(input.maxSteps ?? prev?.maxSteps, 1, 200, API_DEFAULTS.maxSteps),
       maxOutputTokens: clampInt(input.maxOutputTokens ?? prev?.maxOutputTokens, 0, 200_000, input.kind === "anthropic" ? API_DEFAULTS.maxOutputTokens : 0),
-      toolSupport: { ...(prev?.toolSupport ?? {}), ...(input.toolSupport ?? {}) },
+      toolSupport: { ...(changed ? {} : prev?.toolSupport ?? {}), ...(input.toolSupport ?? {}) },
       createdAt: prev?.createdAt ?? Date.now(),
     };
     this.apiStore.save(config, key);

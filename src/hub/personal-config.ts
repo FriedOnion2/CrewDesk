@@ -1,6 +1,7 @@
 // 「带上我的插件、MCP 和技能」的成员会读你本机的全局配置。续用的旧会话里还是旧配置：
-// 记下开会话时这些文件的修改时间，之后变了就提醒「开新会话才生效」（SPEC 本机环境 · Astra 还在跑旧规则）。
-import { statSync } from "node:fs";
+// 记下开会话时这些文件的内容指纹，之后变了就提醒「开新会话才生效」（SPEC 本机环境 · Astra 还在跑旧规则）。
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -17,14 +18,14 @@ export function personalConfigFiles(providerId: string): string[] {
   return [];
 }
 
-/** 每个文件的修改时间（毫秒，不存在记 0） */
-export type ConfigStamp = Record<string, number>;
+/** 按内容识别，兼容旧版的数字时间戳 */
+export type ConfigStamp = Record<string, string | number>;
 
 export function configStamp(files: string[]): ConfigStamp {
   const out: ConfigStamp = {};
   for (const f of files) {
     try {
-      out[f] = Math.floor(statSync(f).mtimeMs);
+      out[f] = createHash("sha256").update(readFileSync(f)).digest("hex");
     } catch {
       out[f] = 0;
     }
@@ -41,4 +42,34 @@ export function changedConfigFiles(before: ConfigStamp, now: ConfigStamp): strin
 export function tildePath(p: string): string {
   const h = homedir();
   return p.startsWith(h) ? `~${p.slice(h.length).replace(/\\/g, "/")}` : p;
+}
+
+/** 只读 CC Switch 的选中项和 CLI 实际配置。返回不可逆指纹，路径、站名、密钥均不进运行日志。 */
+export function ccRoute(provider: string, inherit: boolean, home = homedir(), files = personalConfigFiles(provider)): string | undefined {
+  if (provider !== "codex" && !(provider === "claude" && inherit)) return;
+  const read = (path: string) => {
+    try { return readFileSync(path, "utf8").replace(/^\uFEFF/, ""); }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw e; }
+  };
+  try {
+    const source = read(join(home, ".cc-switch", "settings.json"));
+    if (source === undefined) return;
+    const settings = JSON.parse(source);
+    const id = settings[provider === "codex" ? "currentProviderCodex" : "currentProviderClaude"];
+    if (typeof id !== "string" || !id) return;
+    const raw = read(files[1]!);
+    let fields: unknown;
+    if (provider === "codex") {
+      // 只看接入相关字段，改 AGENTS、界面设置、推理强度不会误切会话。
+      fields = raw?.split(/\r?\n/).filter((line) =>
+        /^\s*(model_provider|openai_base_url|base_url|wire_api|env_key|experimental_bearer_token|requires_openai_auth|http_headers|env_http_headers)\s*=/.test(line));
+    } else {
+      const config = raw === undefined ? {} : JSON.parse(raw);
+      fields = [config.apiKeyHelper, Object.entries(config.env ?? {}).filter(([k]) =>
+        /^(ANTHROPIC_|CLAUDE_CODE_USE_)/.test(k)).sort(([a], [b]) => a.localeCompare(b))];
+    }
+    return createHash("sha256").update(JSON.stringify([provider, id, settings.enableLocalProxy, fields])).digest("hex");
+  } catch {
+    throw new Error("CC Switch 或 CLI 配置暂不可读，未发送。请等切换完成后再试");
+  }
 }

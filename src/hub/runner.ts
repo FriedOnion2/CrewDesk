@@ -42,6 +42,7 @@ export interface WakeRequest {
   seq?: number;
   /** 开跑前先做的事（交接时把上一位的分支合进来）；返回的话追加到唤醒原因后面。只跑一次 */
   beforeTurn?: () => Promise<string | undefined>;
+  boundMode?: string;
 }
 
 /** 一次唤醒的全部触发消息 */
@@ -126,6 +127,7 @@ export interface RunnerHost {
   contextWindowOf(providerId: string, model: string): number | undefined;
   /** 这位成员继承模式下会读的本机配置文件 */
   personalConfigFiles(m: Member): string[];
+  sessionMode(m: Member): string;
   /** 写代码成员的端口段起点；只读成员没有 */
   portBaseOf(m: Member): number | undefined;
   /** 新建的 worktree：复制 .env 一类文件、跑准备命令，在群里说一声 */
@@ -322,6 +324,7 @@ export class MemberRunner {
   async steer(text: string): Promise<boolean> {
     if (!this.turn || !this.session?.steer) return false;
     try {
+      if (this.host.sessionMode(this.member) !== this.state.sessionMode) return false;
       const block = coreBlock(coreRules(this.host.group(this.member.groupId).teamNotes, this.turn.req.topicId));
       await this.session.steer(block ? block + "\n\n" + text : text);
       return true;
@@ -438,7 +441,21 @@ export class MemberRunner {
       this.turnScope = this.host.effectiveScope(m);
       const ws = await this.ensureWorkspace(group);
       this.dirBefore = group.useGit === false && isWriter(m) ? await snapshotDir(group.rootDir).catch(() => null) : null;
-      resumed = await this.ensureSession(ws.cwd);
+      const mode = this.host.sessionMode(m);
+      if (req.boundMode && req.boundMode !== mode) throw new Error("重试期间接入已切换，未跨站重发，请重新唤醒");
+      req.boundMode = mode;
+      const prevMode = this.state.sessionMode;
+      if (prevMode?.includes(":cc:") && !mode.includes(":cc:") && prevMode.startsWith(mode + ":"))
+        throw new Error("CC Switch 选中项暂时不可用，未发送。若已停用，请开新会话");
+      if (mode.includes(":cc:") && mode !== prevMode) {
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        if (this.host.sessionMode(m) !== mode) throw new Error("CC Switch 正在切换，未发送，请稍后重新唤醒");
+      }
+      if (this.disposed || this.host.group(m.groupId).frozen) return 0;
+      resumed = await this.ensureSession(ws.cwd, mode);
+      if (prevMode && prevMode !== mode && mode.includes(":cc:")) {
+        this.system(m.name + " 已切换 CC Switch 配置，" + (resumed ? "尝试续接该配置的会话" : "使用独立新会话") + "。本轮仍带入群内规则、SPEC 和当前话题增量。", "info", req.topicId);
+      }
       const session = this.session!;
       this.checkPersonalConfig(req.topicId, true);
       if (req.beforeTurn) {
@@ -475,7 +492,9 @@ export class MemberRunner {
         member: m, roleCard, spec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
-        reason: req.reason,
+        reason: prevMode && prevMode !== mode
+          ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + req.reason
+          : req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
         workspaceNote: ws.note,
       });
@@ -486,11 +505,13 @@ export class MemberRunner {
       this.runtime.lastError = null;
       let span;
       try {
+        if (this.host.sessionMode(m) !== mode) throw new Error("准备期间接入已变化，请重新唤醒");
         span = verifyPrompt(prompt, core, roleCard, spec, !!group.requireFullSpec);
       } catch (error) {
         this.turn.failed = true;
         this.runtime.lastError = String(error);
         this.system(m.name + " 未发送：" + String(error), "error", req.topicId);
+        await this.disposeSession();
         return 0;
       }
       const receipt: PromptReceipt = {
@@ -533,6 +554,7 @@ export class MemberRunner {
         return this.runTurnWithSlot(req, true, attempt);
       }
       if (t) t.failed = true;
+      else this.host.markDelivery(triggersOf(req), m.id, "failed");
       // CLI 报厂商繁忙、还没开始干活：等一会儿自动重试（API 成员在请求层已经重试过，不再套一层）。
       // 已经动过手、但只读过东西（没发言、没改文件、没出卡片）也能安全重跑（SPEC P2-10）
       const delay = CLI_RETRY_DELAYS_MS[attempt];
@@ -839,10 +861,10 @@ export class MemberRunner {
   // ---------- 会话 ----------
 
   /** 建好会话；返回是否在续接旧会话 */
-  private async ensureSession(cwd: string): Promise<boolean> {
+  private async ensureSession(cwd: string, mode: string): Promise<boolean> {
     const m = this.member;
     const port = this.host.portBaseOf(m);
-    const key = [m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
+    const key = [mode, m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
     if (this.session && this.sessionKey === key) return false;
     await this.disposeSession();
     const adapter = this.host.adapterFor(m.providerId);
@@ -860,10 +882,28 @@ export class MemberRunner {
       inheritPersonalSetup: m.inheritPersonalSetup,
       ...(port !== undefined ? { env: portEnv(port) } : {}),
     };
-    const mode = m.inheritPersonalSetup ? "inherit" : "clean";
-    const resumeId = this.state.sessionMode === mode && this.state.cliSessionId ? this.state.cliSessionId : undefined;
+    // 在 start 可能同步发出 session 事件之前，先绑定站点，避免保存到旧站点名下。
+    const old = this.state.sessionMode;
+    if (old !== mode) {
+      const parked = this.state.parkedSessions ??= {};
+      if (old?.includes(":cc:") && this.state.cliSessionId) {
+        parked[old] = { id: this.state.cliSessionId, config: this.state.config };
+      }
+      const restore = parked[mode];
+      delete parked[mode];
+      for (const key of Object.keys(parked).slice(0, -8)) delete parked[key];
+      this.state.cliSessionId = restore?.id ?? null;
+      this.state.config = restore?.config;
+      this.state.sessionMode = mode;
+      this.state.context = undefined;
+      this.runtime.context = undefined;
+      this.lastPrompt = undefined;
+      this.saveState();
+    }
+    this.runtime.ccRoute = mode.includes(":cc:") ? mode.split(":").at(-1)!.slice(0, 8) : undefined;
+    const resumeId = this.state.cliSessionId ?? undefined;
     const session = adapter.createSession(spec, resumeId ? { resumeSessionId: resumeId } : {});
-    session.on((ev) => this.onAgentEvent(ev));
+    session.on((ev) => { if (this.session === session) this.onAgentEvent(ev); });
     this.session = session;
     this.sessionKey = key;
     try {
@@ -874,9 +914,9 @@ export class MemberRunner {
       // 续接失败就开新会话
       this.state.cliSessionId = null;
       this.saveState();
-      return this.ensureSession(cwd);
+      if (this.host.sessionMode(m) !== mode) throw new Error("续接期间接入已切换，已停止重试");
+      return this.ensureSession(cwd, mode);
     }
-    this.state.sessionMode = mode;
     // 新会话：记下这时候本机配置的样子，之后改了才知道要提醒
     if (!resumeId) {
       const files = m.inheritPersonalSetup ? this.host.personalConfigFiles(m) : [];
@@ -1077,6 +1117,9 @@ export class MemberRunner {
     this.lastPrompt = undefined;
     if (this.turn) await this.interrupt().catch(() => undefined);
     this.state.cliSessionId = null;
+    this.state.parkedSessions = undefined;
+    this.state.sessionMode = null;
+    this.runtime.ccRoute = undefined;
     this.state.context = undefined;
     this.runtime.context = undefined;
     this.state.config = undefined;

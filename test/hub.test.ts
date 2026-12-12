@@ -16,12 +16,13 @@ function draft(name: string, over: Partial<MemberDraft> = {}): MemberDraft {
   return { providerId: "fake", name, model: "fake-1", effort: "low", roleIds: ["advisor"], roleExtra: "", permissionTier: "readonly", ...over };
 }
 
-async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; maxConcurrent?: number; useGit?: boolean } = {}) {
+async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; ccHome?: string; maxConcurrent?: number; useGit?: boolean } = {}) {
   process.env.AIWG_WORKSPACES ??= tmp("awg-hub-ws-");
   const adapter = opts.adapter ?? new FakeAdapter();
   const hub = new Hub({
     dbPath: opts.dbPath ?? join(tmp("awg-hub-db-"), "hub.db"),
     adapters: [adapter],
+    ...(opts.ccHome ? { ccHome: opts.ccHome, personalConfigFiles: () => [join(opts.ccHome!, "rules.md"), join(opts.ccHome!, "config")] } : {}),
     modelsFile: join(tmp("awg-hub-models-"), "models.json"),
     watchModels: false,
     ...(opts.maxConcurrent ? { maxConcurrentPerProvider: opts.maxConcurrent } : {}),
@@ -1497,4 +1498,118 @@ test("核心规则人工审批同时限制 CLI 和群聊工具，只在指定话
     await hub.sendMessage(group.id, side.id, "@Worker 检查");
     await waitFor(() => approvals().filter((e) => (e.payload as ApprovalPayload).auto).length === 2, 5000, "其他话题正常自动审批");
   } finally { await hub.close(); }
+});
+
+for (const providerId of ["claude", "codex"]) {
+  test("CC Switch " + providerId + " 切站、返回、换密钥、损坏配置、重置", async () => {
+    const ccHome = tmp("cc-route-");
+    const dir = join(ccHome, ".cc-switch");
+    mkdirSync(dir);
+    const path = join(dir, "settings.json");
+    const select = (id: string, token = "private-secret") => {
+      writeFileSync(path, JSON.stringify({ currentProviderCodex: id, currentProviderClaude: id }));
+      writeFileSync(join(ccHome, "config"), providerId === "codex" ? 'model_provider = "proxy"\nexperimental_bearer_token = "' + token + '"' :
+        JSON.stringify({ env: { ANTHROPIC_AUTH_TOKEN: token } }));
+    };
+    const adapter = new FakeAdapter(providerId);
+    adapter.log.uniqueSessions = true;
+    select("official");
+    const { hub, group, topicId, idOf, events } = await setup([draft("Agent", { providerId, inheritPersonalSetup: true })], { adapter, useGit: false, ccHome });
+    const id = idOf("Agent");
+    const run = async () => {
+      const count = adapter.log.prompts.length;
+      await hub.sendMessage(group.id, topicId, "@Agent 继续 " + count);
+      await waitFor(() => hub.store.getMemberState(id).turns > count, 5000, "工作完成");
+      return hub.store.getMemberState(id).cliSessionId;
+    };
+    try {
+      assert.equal(await run(), "session-1");
+      writeFileSync(join(ccHome, "rules.md"), "new instructions");
+      assert.equal(await run(), "session-1");
+      assert.equal(adapter.log.starts.length, 1);
+      select("relay");
+      assert.equal(await run(), "session-2");
+      select("official");
+      assert.equal(await run(), "session-1");
+      select("relay");
+      assert.equal(await run(), "session-2");
+      select("relay", "replacement-secret");
+      assert.equal(await run(), "session-5");
+      assert.deepEqual(adapter.log.starts.map((x) => x.resume), [undefined, undefined, "session-1", "session-2", undefined]);
+      assert.doesNotMatch(JSON.stringify([events, hub.store.getMemberState(id)]), /private-secret|replacement-secret/);
+      writeFileSync(path, "{");
+      await hub.sendMessage(group.id, topicId, "@Agent 切换未完成");
+      await waitFor(() => events.some((e) => JSON.stringify(e.payload).includes("配置暂不可读")), 3000, "阻止发送");
+      assert.equal(adapter.log.prompts.length, 6);
+      await hub.resetMemberSession(id);
+      select("official");
+      assert.equal(await run(), "session-6");
+      assert.equal(adapter.log.starts.at(-1)?.resume, undefined);
+    } finally { await hub.close(); }
+  });
+}
+
+test("CC Switch 运行中切站，插话等原轮完成再由新站接收一次", async () => {
+  const ccHome = tmp("cc-switch-busy-");
+  const dir = join(ccHome, ".cc-switch");
+  mkdirSync(dir);
+  const select = (id: string) => writeFileSync(join(dir, "settings.json"), JSON.stringify({ currentProviderCodex: id }));
+  select("first");
+  const adapter = new FakeAdapter("codex");
+  let finish!: () => void;
+  const gate = new Promise<void>((resolve) => { finish = resolve; });
+  let steers = 0;
+  adapter.scripts.set("Agent", async (c) => {
+    await gate;
+    steers += c.steered.length;
+    c.say("已完成");
+  });
+  const { hub, group, idOf, topicId } = await setup([draft("Agent", { providerId: "codex" })], { ccHome, adapter, useGit: false });
+  try {
+    await hub.sendMessage(group.id, topicId, "@Agent 第一轮");
+    await waitFor(() => adapter.log.prompts.length === 1);
+    select("second");
+    await hub.steerMember(idOf("Agent"), topicId, "只交给下一站");
+    assert.equal(adapter.log.starts.length, 1);
+    finish();
+    await waitFor(() => hub.store.getMemberState(idOf("Agent")).turns === 2);
+    assert.equal(steers, 0);
+    assert.equal(adapter.log.starts.length, 2);
+    assert.equal(adapter.log.starts[1]?.resume, undefined);
+    assert.match(adapter.log.prompts[1]!.prompt, /只交给下一站/);
+  } finally { finish(); await hub.close(); }
+});
+
+test("CC Switch 重启后切回原配置续接原会话，配置被相同内容覆盖不误报", async () => {
+  const home = tmp("cc-restart-");
+  const dbPath = join(home, "hub.db");
+  const path = join(home, ".cc-switch", "settings.json");
+  const config = join(home, "config");
+  mkdirSync(join(home, ".cc-switch"));
+  const select = (id: string) => {
+    writeFileSync(path, JSON.stringify({ currentProviderCodex: id }));
+    writeFileSync(config, 'model_provider = "' + id + '"');
+  };
+  select("a");
+  const adapter = new FakeAdapter("codex");
+  adapter.log.uniqueSessions = true;
+  const { hub, group, topicId, idOf } = await setup([draft("Agent", { providerId: "codex", inheritPersonalSetup: true })], { adapter, useGit: false, ccHome: home, dbPath });
+  const id = idOf("Agent");
+  try {
+    for (const [index, route] of ["a", "b"].entries()) {
+      select(route);
+      await hub.sendMessage(group.id, topicId, "@Agent " + route);
+      await waitFor(() => hub.store.getMemberState(id).turns === index + 1);
+    }
+  } finally { await hub.close(); }
+  select("a");
+  const again = new Hub({ dbPath, adapters: [adapter], ccHome: home, personalConfigFiles: () => [join(home, "rules"), config],
+    modelsFile: join(home, "models.json"), watchModels: false });
+  await again.start();
+  try {
+    await again.sendMessage(group.id, topicId, "@Agent 回来");
+    await waitFor(() => again.store.getMemberState(id).turns === 3);
+    assert.equal(adapter.log.starts.at(-1)?.resume, "session-1");
+    assert.equal((await again.getSnapshot(group.id)).runtimes[0]?.configStale, undefined);
+  } finally { await again.close(); }
 });

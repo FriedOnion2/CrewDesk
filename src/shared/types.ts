@@ -224,6 +224,7 @@ export interface MemberRuntime {
   today?: { day: string; usage: Usage; turns: number };
   /** 继承的本机配置在开会话之后改过的文件（~ 开头）：要开新会话才生效 */
   configStale?: string[];
+  ccRoute?: string;
   lastError: string | null;
 }
 
