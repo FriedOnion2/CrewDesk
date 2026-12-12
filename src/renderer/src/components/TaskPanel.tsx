@@ -75,6 +75,7 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
               if (await confirmDialog({ title: "解除所有前置条件？", message: "任务将不再等待上游，未冻结时立即派出。", okText: "解除并派出" })) fire("updateTask", t.id, { dependsOn: [] });
             }}>解除依赖</button>}
           </div>}
+          {t.status === "review" && !t.reviewerId && !t.proposed && <div className="task-acc">未指定独立验收人</div>}
           {t.reviewerId && <div className="task-acc">验收人：{memberName(snap.members, t.reviewerId)}
             {t.reviewRounds ? ` · 已退回 ${t.reviewRounds} 次` : ""}
             {t.evidence && <details><summary>提交证据</summary>{t.evidence}</details>}
@@ -169,15 +170,25 @@ function NewTaskForm({ snap, topicId, onDone }: { snap: GroupSnapshot; topicId: 
 
 const ORDER: Record<TaskStatus, number> = { doing: 0, review: 1, blocked: 2, todo: 3, done: 4 };
 
+const progressLabels = { proposed: "待确认", waiting: "等前置", ...TASK_STATUS_LABEL };
+type Stage = keyof typeof progressLabels;
+function stage(t: Task): Stage {
+  return t.proposed ? "proposed" : t.waitingForDeps ? "waiting" : t.status;
+}
+
 export function TaskPanel({ snap }: { snap: GroupSnapshot }) {
   const activeTopicId = useApp((s) => s.activeTopicId);
   const [creating, setCreating] = useState(false);
   const [showDone, setShowDone] = useState(false);
+  const [filter, setFilter] = useState<Stage | null>(null);
   const tasks = snap.tasks
     .filter((t) => !t.cancelled)
     .sort((a, b) => Number(b.proposed) - Number(a.proposed) || ORDER[a.status] - ORDER[b.status] || a.createdAt - b.createdAt);
   const done = tasks.filter((t) => t.status === "done" && !t.proposed);
-  const visible = showDone ? tasks : tasks.filter((t) => t.status !== "done" || t.proposed);
+  const counts = new Map<Stage, number>();
+  for (const t of tasks) counts.set(stage(t), (counts.get(stage(t)) ?? 0) + 1);
+  const selected = filter && counts.has(filter) ? filter : null;
+  const visible = tasks.filter((t) => selected ? stage(t) === selected : showDone || stage(t) !== "done");
   return (
     <div className="rail-body tasks">
       <div className="rail-head">
@@ -189,6 +200,15 @@ export function TaskPanel({ snap }: { snap: GroupSnapshot }) {
           </button>
         )}
       </div>
+      {tasks.length > 0 && <div className="task-progress" aria-label="全群任务进度">
+        <span>全群已完成 {done.length} / {tasks.length}</span>
+        <progress aria-label="完成任务数" value={done.length} max={tasks.length} />
+        <div className="team-row">
+          {[...counts].map(([key, count]) => <button key={key} className="btn xs" aria-pressed={selected === key}
+            onClick={() => setFilter(selected === key ? null : key)}>{progressLabels[key]} {count}</button>)}
+          {selected && <button className="link-btn" onClick={() => setFilter(null)}>清除筛选</button>}
+        </div>
+      </div>}
       {creating && activeTopicId && <NewTaskForm snap={snap} topicId={activeTopicId} onDone={() => setCreating(false)} />}
       {tasks.length === 0 && !creating && (
         <div className="rail-empty">
@@ -198,7 +218,7 @@ export function TaskPanel({ snap }: { snap: GroupSnapshot }) {
       {visible.map((t) => (
         <TaskRow key={t.id} t={t} snap={snap} activeTopicId={activeTopicId} />
       ))}
-      {done.length > 0 && (
+      {!selected && done.length > 0 && (
         <button className="link-btn rail-more" onClick={() => setShowDone((v) => !v)}>
           {showDone ? "收起已完成" : `显示已完成（${done.length}）`}
         </button>

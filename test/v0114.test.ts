@@ -443,7 +443,7 @@ test("search_history：成员按关键词搜它在的话题；私聊和没拉它
   }
 });
 
-test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长时提示里说明截了多少", async () => {
+test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长仍逐字保留", async () => {
   const { writeFileSync, readFileSync } = await import("node:fs");
   const adapter = new FakeAdapter();
   adapter.scripts.set("Sol", async (c) => c.say("好"));
@@ -463,9 +463,7 @@ test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长�
   const { specForPrompt } = await import("../src/hub/context.js");
   const long = Array.from({ length: 900 }, (_, i) => `- 第 ${i} 行：一些说明文字`).join("\n");
   const out = specForPrompt(long);
-  assert.ok(out.length < long.length);
-  assert.match(out, new RegExp(`SPEC\\.md 共 ${long.length} 字，这里只放了前 \\d+ 字`));
-  assert.ok(!/第 \d+ 行：一些说明文$/.test(out.split("\n\n（")[0]!), "截在整行处");
+  assert.equal(out, long);
   assert.equal(specForPrompt("短的"), "短的");
 });
 

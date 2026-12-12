@@ -1,23 +1,44 @@
-import type { Group, Member, TeamNote, Topic, Usage, UsageBucket } from "./types.js";
+import type { Group, Member, NotePriority, TeamNote, Topic, Usage, UsageBucket } from "./types.js";
 
 export const NOTE_KINDS = ["约定", "决策", "避坑", "进度"] as const;
 export const MEMORY_LIMIT = 1800;
+export const PRIORITIES: Record<NotePriority, string> = {
+  P0: "核心规则 · 每轮完整带入",
+  P1: "项目规范 · 优先",
+  P2: "决策与约定 · 常规",
+  P3: "历史经验 · 余量",
+};
+
+export function coreRules(notes: TeamNote[] = [], topicId: string): TeamNote[] {
+  return notes.filter((n) => n.priority === "P0" && (!n.topicId || n.topicId === topicId));
+}
+
+export function coreBlock(rules: TeamNote[]): string {
+  if (!rules.length) return "";
+  const entries = rules.map((n, i) =>
+    `${i + 1}. ${n.manualApproval ? "【群匠审批须人工确认】" : ""}${n.text}`);
+  return ["[P0 核心规则] 遵守以下全部规则。不能扩大权限，遇到冲突先向用户确认。", ...entries].join("\n");
+}
 
 /** 群内只共享用户确认的条目。关联话题以外的原文不会随提示发送。 */
-export function memoryText(notes: TeamNote[] = [], topicId: string, query: string): string {
+export function selectMemory(notes: TeamNote[] = [], topicId: string, query: string) {
   const lower = query.toLowerCase();
   const lines: string[] = [];
   let remaining = MEMORY_LIMIT;
   const ranked = notes
-    .filter((n) => (!n.topicId || n.topicId === topicId) && (!n.keyword || lower.includes(n.keyword.toLowerCase())))
-    .sort((a, b) => Number(!!b.keyword) - Number(!!a.keyword) || Number(!!b.topicId) - Number(!!a.topicId) || b.updatedAt - a.updatedAt);
+    .filter((n) => n.priority !== "P0" && (!n.topicId || n.topicId === topicId) && (!n.keyword || lower.includes(n.keyword.toLowerCase())))
+    .sort((a, b) => (a.priority ?? "P2").localeCompare(b.priority ?? "P2") || Number(!!b.keyword) - Number(!!a.keyword) || Number(!!b.topicId) - Number(!!a.topicId) || b.updatedAt - a.updatedAt);
   for (const n of ranked) {
     const line = `- ${n.kind}${n.source ? " #" + n.source : ""} · ${n.text}`;
     if (line.length > remaining) continue;
     remaining -= line.length + 1;
     lines.push(line);
   }
-  return lines.join("\n");
+  return { text: lines.join("\n"), omitted: ranked.length - lines.length };
+}
+
+export function memoryText(notes: TeamNote[] = [], topicId: string, query: string): string {
+  return selectMemory(notes, topicId, query).text;
 }
 
 export interface RoutePlan {

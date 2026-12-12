@@ -1,6 +1,6 @@
-import { useState } from "react";
-import type { GroupSnapshot, TeamNote, UsageBucket } from "../../../shared/types.js";
-import { NOTE_KINDS, REASONS } from "../../../shared/team.js";
+import { useEffect, useState } from "react";
+import type { GroupSnapshot, PromptReceipt, TeamNote, UsageBucket } from "../../../shared/types.js";
+import { NOTE_KINDS, PRIORITIES, coreRules, REASONS } from "../../../shared/team.js";
 import { confirmDialog, fire, hub, jumpToRef } from "../actions";
 import { useApp } from "../store";
 import { fmtTokens, memberName } from "../util";
@@ -55,11 +55,14 @@ function UsageView({ snap }: { snap: GroupSnapshot }) {
 function MemoryView({ snap, close }: { snap: GroupSnapshot; close: () => void }) {
   const active = useApp((s) => s.activeTopicId);
   const notes = snap.group.teamNotes ?? [];
-  const blank = (): TeamNote => ({ id: "", topicId: active ?? undefined, kind: "约定", text: "", updatedAt: 0 });
+  const blank = (): TeamNote => ({ id: "", topicId: active ?? undefined, kind: "约定", priority: "P2", text: "", updatedAt: 0 });
   const [draft, set] = useState(blank);
   const [busy, setBusy] = useState(false);
   async function save(remove?: TeamNote) {
     if (remove && !(await confirmDialog({ title: "删除这条团队记忆？", message: "后续唤醒不再带入，已发给成员的历史内容仍会保留。", okText: "删除", danger: true }))) return;
+    const old = notes.find((n) => n.id === draft.id);
+    if (!remove && old?.priority === "P0" && (draft.priority !== "P0" || draft.topicId !== old.topicId || (old.manualApproval && !draft.manualApproval)) &&
+      !(await confirmDialog({ title: "更改核心规则？", message: "原范围可能不再受到这条规则保护。", okText: "确认更改", danger: true }))) return;
     setBusy(true);
     try {
       const next = notes.filter((n) => n.id !== (remove ?? draft).id);
@@ -69,7 +72,7 @@ function MemoryView({ snap, close }: { snap: GroupSnapshot; close: () => void })
     } catch { /* hub 已提示 */ } finally { setBusy(false); }
   }
   return <>
-    <p className="hint">只保存你确认的内容。默认限当前话题，填关键词后仅在唤醒原因或触发消息命中时带入。每轮最多 1,800 字，优先匹配词、当前话题和最近更新。</p>
+    <p className="hint">只保存你确认的内容。默认限当前话题，填关键词后仅在唤醒原因或触发消息命中时带入。P0 在适用范围内每轮完整带入。其余记忆按 P1 到 P3 共用 1,800 字。</p>
     <div className="team-editor">
       <select aria-label="记忆类型" value={draft.kind} onChange={(e) => set({ ...draft, kind: e.target.value as TeamNote["kind"] })}>
         {NOTE_KINDS.map((k) => <option key={k}>{k}</option>)}
@@ -78,7 +81,10 @@ function MemoryView({ snap, close }: { snap: GroupSnapshot; close: () => void })
         <option value="">整个群</option>
         {snap.topics.map((t) => <option key={t.id} value={t.id}>仅限 · {t.name}</option>)}
       </select>
-      <input aria-label="关键词" maxLength={40} placeholder="关键词（可选）" value={draft.keyword ?? ""} onChange={(e) => set({ ...draft, keyword: e.target.value })} />
+      <select aria-label="记忆优先级" value={draft.priority ?? "P2"} onChange={(e) => set({ ...draft, priority: e.target.value as TeamNote["priority"], keyword: e.target.value === "P0" ? undefined : draft.keyword, manualApproval: undefined })}>
+        {Object.entries(PRIORITIES).map(([k, v]) => <option key={k} value={k}>{k} · {v}</option>)}
+      </select>
+      {draft.priority === "P0" ? <label className="check"><input type="checkbox" checked={!!draft.manualApproval} onChange={(e) => set({ ...draft, manualApproval: e.target.checked })} />本范围内群匠审批须人工确认</label> : <input aria-label="关键词" maxLength={40} placeholder="关键词（可选）" value={draft.keyword ?? ""} onChange={(e) => set({ ...draft, keyword: e.target.value })} />}
       <input aria-label="来源消息编号" type="number" min={1} placeholder="来源消息编号（可选）" value={draft.source ?? ""} onChange={(e) => set({ ...draft, source: e.target.value ? Number(e.target.value) : undefined })} />
       <textarea aria-label="记忆正文" rows={3} maxLength={400} placeholder="例如：验收前先核对原始数据，保留单位和日期。" value={draft.text} onChange={(e) => set({ ...draft, text: e.target.value })} />
       <div className="team-row"><span className="hint">{notes.length} / 40 条 · {draft.text.length} / 400 字</span>
@@ -87,12 +93,47 @@ function MemoryView({ snap, close }: { snap: GroupSnapshot; close: () => void })
       </div>
     </div>
     {notes.map((n) => <article key={n.id}>
-      <div className="team-row"><b>{n.kind}</b><span className="hint">{n.topicId ? snap.topics.find((t) => t.id === n.topicId)?.name : "整个群"} · {new Date(n.updatedAt).toLocaleDateString()}{n.keyword && " · " + n.keyword}</span>
+      <div className="team-row"><b>{n.priority ?? "P2"} · {n.kind}{n.manualApproval && " · 人工审批"}</b><span className="hint">{n.topicId ? snap.topics.find((t) => t.id === n.topicId)?.name : "整个群"} · {new Date(n.updatedAt).toLocaleDateString()}{n.keyword && " · " + n.keyword}</span>
         {n.source && <button className="link-btn" onClick={() => { close(); void jumpToRef(n.source!); }}>#{n.source}</button>}
         <button className="link-btn" onClick={() => set(n)}>编辑</button>
         <button className="link-btn" disabled={busy} onClick={() => void save(n)}>删除</button>
       </div><p>{n.text}</p>
     </article>)}
+  </>;
+}
+
+function ContextView({ snap }: { snap: GroupSnapshot }) {
+  const active = useApp((s) => s.activeTopicId);
+  const members = snap.members.filter((m) => !m.removed);
+  const [id, choose] = useState(members[0]?.id ?? "");
+  const [receipt, show] = useState<PromptReceipt | null>(null);
+  const [refresh, reload] = useState(0);
+  const previous = receipt?.specStart === undefined ? "" :
+    receipt.prompt.slice(receipt.specStart, receipt.specStart + receipt.specChars);
+  const rules = coreRules(snap.group.teamNotes, active ?? "");
+  const recalls = snap.events.filter((e) => e.kind === "message" && "recalledAt" in e.payload && e.payload.recalledAt).map((e) => e.id).join(",");
+  useEffect(() => {
+    let live = true;
+    show(null);
+    if (id) void hub("lastPrompt", snap.group.id, id).then((r) => { if (live) show(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [id, refresh, snap.group.id, snap.group.teamNotes, recalls]);
+  return <>
+    <h3>当前话题 · 核心规则 {rules.length} 条</h3>
+    {rules.map((n) => <article key={n.id}><p>{n.manualApproval && "【人工审批】"}{n.text}</p></article>)}
+    <div className="team-row">
+      <select aria-label="预览成员" value={id} onChange={(e) => choose(e.target.value)}>
+        {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <button className="btn sm" onClick={() => reload(refresh + 1)}>刷新最近一次唤醒</button>
+    </div>
+    <p className="hint">预览缓存仅在内存中保存。显示群匠交给接入层的提示，不含厂商提示、历史和后续插话。已发出的内容无法收回。</p>
+    {receipt ? <>
+      <p>{snap.topics.find((t) => t.id === receipt.topicId)?.name} · {new Date(receipt.at).toLocaleString()} · {({ sending: "发送中", completed: "已完成", interrupted: "已中断", failed: "失败" })[receipt.status]}</p>
+      <p>P0 {receipt.coreCount} 条{receipt.manualApproval && " · 人工审批"} · SPEC {receipt.specChars} 字 · {receipt.specVersion.slice(0, 12)} · 预算略过普通记忆 {receipt.omittedNotes} 条</p>
+      {previous !== snap.spec && <p role="status">SPEC 已变化。下次唤醒将重新读取，当前轮不会自动重启。</p>}
+      <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "42vh", overflow: "auto" }}>{receipt.prompt}</pre>
+    </> : <p className="hint">暂无可预览的唤醒记录</p>}
   </>;
 }
 
@@ -103,14 +144,17 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
   return <>
     <button className="btn sm" aria-label="团队协作" title="团队协作、记忆与用量" onClick={() => setOpen(true)}><IUsers size={14} /><span className="btn-label">协作</span></button>
     {open && <Modal title="团队协作" wide className="team-panel" noAutoFocus onClose={() => setOpen(false)}>
-      <div className="team-tabs">{["协作方式", "团队记忆", "用量分析"].map((v) =>
+      <div className="team-tabs">{["协作方式", "团队记忆", "上下文", "用量分析"].map((v) =>
         <button className="btn sm" key={v} aria-pressed={tab === v} onClick={() => setTab(v)}>{v}</button>)}</div>
       {tab === "团队记忆" ? <MemoryView snap={snap} close={() => setOpen(false)} /> :
+        tab === "上下文" ? <ContextView key={g.id} snap={snap} /> :
         tab === "用量分析" ? <UsageView snap={snap} /> : <>
           <label className="check"><input type="checkbox" checked={!!g.adaptive} onChange={(e) => fire("updateGroup", g.id, { adaptive: e.target.checked })} />
             <span>按问题选择协作方式<em className="hint">有主持人的全员话题中，普通问题、调研和审阅优先交给匹配的只读成员。可写成员只作推荐。复杂任务交给主持人统筹。明确 @、带附件、追加、私聊和讨论沿用原规则。</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />
             <span>精简自动批准记录<em className="hint">增量摘要中两条以上自动通过的审批合并为条数提示。待批、拒绝、人工批准和本轮触发记录保留，原文仍可查询。</em></span></label>
+          <label className="check"><input type="checkbox" checked={!!g.requireFullSpec} onChange={(e) => fire("updateGroup", g.id, { requireFullSpec: e.target.checked })} />
+            <span>缺少 SPEC.md 时阻止唤醒<em className="hint">每次唤醒都重新读取全文。勾选后，文件缺失、为空或无法读取时停止发送并报错。</em></span></label>
           <p className="hint">设置按群保存，立即生效。不会更改成员权限、派活确认或审批设置。</p>
         </>}
     </Modal>}

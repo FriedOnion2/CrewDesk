@@ -1,5 +1,6 @@
 // 唤醒成员时喂给它什么：角色卡 + SPEC + 增量摘要 + 任务 + 这次为什么叫你。
-import { MAX_SPEC_CHARS } from "../shared/types.js";
+import { coreBlock } from "../shared/team.js";
+
 import type {
   ApprovalPayload,
   ArtifactPayload,
@@ -10,6 +11,7 @@ import type {
   SystemPayload,
   Task,
   TaskUpdatePayload,
+  TeamNote,
 } from "../shared/types.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 
@@ -151,6 +153,7 @@ export interface WakeContext {
   roleCard: string;
   spec: string;
   memory?: string;
+  core?: TeamNote[];
   digest: string;
   tasks: Task[];
   reason: string;
@@ -159,19 +162,13 @@ export interface WakeContext {
   workspaceNote: string;
 }
 
-/** SPEC 太长时只放前一段，并说清楚被截了多少、去哪看全文、该怎么改 */
 export function specForPrompt(spec: string): string {
-  const s = spec.trim();
-  if (!s) return "（还没有 SPEC）";
-  if (s.length <= MAX_SPEC_CHARS) return s;
-  // 截在整行处，别把一行切一半
-  const cut = s.lastIndexOf("\n", MAX_SPEC_CHARS);
-  const head = s.slice(0, cut > MAX_SPEC_CHARS / 2 ? cut : MAX_SPEC_CHARS);
-  return `${head}\n\n（SPEC.md 共 ${s.length} 字，这里只放了前 ${head.length} 字，后面的你这次看不到。需要时直接读项目根目录的 SPEC.md 全文。SPEC 是共享白板：只留现在有效的内容，控制在 ${MAX_SPEC_CHARS} 字以内；过时的和过程记录挪到别的文件，别往里追加流水账。）`;
+  return spec || "（还没有 SPEC）";
 }
 
 export function buildWakePrompt(c: WakeContext): string {
   const parts = [
+    ...(c.core?.length ? [coreBlock(c.core)] : []),
     `[角色卡]\n${c.roleCard}`,
     `[SPEC.md]\n${specForPrompt(c.spec)}`,
     ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
@@ -192,7 +189,20 @@ export function buildWakePrompt(c: WakeContext): string {
   parts.push(`[工作目录] ${c.workspaceNote}`);
   parts.push(`[这次叫你] ${c.reason}`);
   parts.push(
-    `[规则] 干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
+    `[规则] SPEC.md 和 P0 以本轮为准，历史旧版仅供追溯。干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
   );
   return parts.join("\n\n");
+}
+
+/** 检查最终交给接入层的文本。只按固定位置比对，聊天里出现相同文字不能蒙混过关。 */
+export function verifyPrompt(prompt: string, expected: TeamNote[], roleCard: string, spec: string, full: boolean) {
+  if (full && !spec.trim()) throw new Error("已要求完整 SPEC.md，但文件缺失、为空或无法读取");
+  const block = coreBlock(expected);
+  const prefix = [
+    ...(expected.length ? [block] : []),
+    `[角色卡]\n${roleCard}`,
+    `[SPEC.md]\n${spec || "（还没有 SPEC）"}`,
+  ].join("\n\n") + "\n\n";
+  if (!prompt.startsWith(prefix) || expected.some((n) => !block.includes(n.text))) throw new Error("核心规则、角色卡或 SPEC.md 校验不通过");
+  return spec ? { start: prefix.length - 2 - spec.length, length: spec.length } : undefined;
 }

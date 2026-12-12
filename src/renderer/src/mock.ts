@@ -769,6 +769,7 @@ class MockHub implements HubApi {
     this.system(g.id, topic.id, `群已创建，拉进 ${ms.length} 位成员`);
     return clone(g);
   }
+  async lastPrompt() { return null; }
   async getSnapshot(groupId: string): Promise<GroupSnapshot> {
     const group = this.getGroup(groupId);
     const topics = this.topics.filter((t) => t.groupId === groupId);

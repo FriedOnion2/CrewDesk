@@ -68,3 +68,29 @@ test("精简摘要：200 组混合事件中，只有非触发的自动批准记�
     assert.ok(compact.text.length <= original.text.length);
   }
 });
+
+test("SPEC 精确去重只修改请求视图，版本变化、伪造标题和用户插话不会丢失", async () => {
+  const { buildWakePrompt, verifyPrompt } = await import("../src/hub/context.js");
+  const { compactSpecs } = await import("../src/adapters/api/neutral.js");
+  const core: TeamNote[] = [{ id: "1", kind: "约定", updatedAt: 1, text: "必须保留", priority: "P0" }];
+  const create = (spec: string) => {
+    const text = buildWakePrompt({ core, member: { providerId: "fake" } as Member, roleCard: "角色", spec, digest: "必须保留", tasks: [], reason: "检查", topicName: "主线", workspaceNote: "" });
+    const specSpan = verifyPrompt(text, core, "角色", spec, true);
+    assert.throws(() => verifyPrompt(text.replace("必须保留", ""), core, "角色", spec, true));
+    assert.throws(() => verifyPrompt(text.replace(spec, spec.slice(0, -1)), core, "角色", spec, true));
+    return { role: "user" as const, turnStart: true, text, specSpan };
+  };
+  const spec = "🧅".repeat(10000) + "\r\n[增量]\n尾部重要  ";
+  const a = create(spec);
+  const b = create(spec + "改");
+  const steer = { role: "user" as const, text: "[SPEC.md]\n" + spec };
+  const history = [a, b, steer, a];
+  const view = compactSpecs(history);
+  assert.equal(view[3], a);
+  assert.equal(view[1], b);
+  assert.equal(view[2], steer);
+  assert.ok(view[0]!.role === "user" && view[0]!.text.length < a.text.length);
+  assert.equal((view[0] as typeof a).text.replace(/（此版本.*?。）/, spec), a.text);
+  assert.equal(compactSpecs([a, b])[0], a);
+  assert.equal(history[0], a);
+});

@@ -21,7 +21,24 @@ export interface Role {
   copiedFrom?: string;
 }
 
+export type NotePriority = "P0" | "P1" | "P2" | "P3";
+
+export interface PromptReceipt {
+  topicId: string;
+  at: number;
+  status: "sending" | "completed" | "failed" | "interrupted";
+  prompt: string;
+  coreCount: number;
+  specChars: number;
+  specVersion: string;
+  specStart?: number;
+  omittedNotes: number;
+  manualApproval: boolean;
+}
+
 export interface TeamNote {
+  priority?: NotePriority;
+  manualApproval?: boolean;
   id: string;
   kind: (typeof import("./team.js").NOTE_KINDS)[number];
   text: string;
@@ -72,6 +89,7 @@ export interface Group {
   coordinateWrites?: boolean;
   adaptive?: boolean;
   compactDigest?: boolean;
+  requireFullSpec?: boolean;
   teamNotes?: TeamNote[];
   /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
@@ -358,8 +376,8 @@ export interface ArtifactPayload {
 /** 每位写代码成员分到的端口个数 */
 export const PORT_BLOCK = 10;
 /** 主持人 @ 成员后自动把回复交回给主持人，每条消息链最多几次（防止没人发话时一直转下去） */
-/** 每次叫醒成员时 SPEC.md 最多注入这么多字，超出的部分成员看不到（要自己去读文件） */
-export const MAX_SPEC_CHARS = 8_000;
+/** SPEC 全文长度提醒阈值，不截断 */
+export const MAX_SPEC_CHARS = 12_000;
 export const MAX_HOST_COLLECT_WAKES = 6;
 /** schedule_wake 最远能约多久以后（分钟） */
 export const MAX_SCHEDULE_WAKE_MIN = 720;
@@ -668,6 +686,7 @@ export interface HubApi {
   listGroups(): Promise<Group[]>;
   createGroup(input: CreateGroupInput): Promise<Group>;
   getSnapshot(groupId: string): Promise<GroupSnapshot>;
+  lastPrompt(groupId: string, memberId: string): Promise<PromptReceipt | null>;
   /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
   loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
   /** 搜群记录：按关键词（或 #序号）和发言人找，新的在前 */
@@ -675,7 +694,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

@@ -86,6 +86,12 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     log.push({ step: "teamRouting", ok: await js<boolean>("!!document.querySelector('.team-panel input[type=checkbox]')?.checked") });
     await click("团队记忆");
     await sleep(200);
+    await js(`(() => {
+      const priority = document.querySelector('select[aria-label="记忆优先级"]');
+      priority.value = "P0";
+      priority.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+    await sleep(150);
     const memoryForm = await js<boolean>(`(() => {
       const field = document.querySelector('textarea[aria-label="记忆正文"]');
       if (!field) return false;
@@ -100,6 +106,9 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     log.push({ step: "teamMemory", ok: memoryForm && memorySaved });
     await sleep(900);
     await shot("3-team");
+    await click("上下文");
+    await sleep(300);
+    log.push({ step: "teamContext", ok: await js<boolean>("document.querySelector('.team-panel article')?.textContent.includes('附验证步骤') ?? false") });
     await click("用量分析");
     await sleep(300);
     log.push({ step: "teamUsage", ok: await js<boolean>("!!document.querySelector('.team-table')") });
@@ -114,6 +123,9 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     })`);
     await js("document.querySelectorAll('.rail-tabs button')[1]?.click()");
     await sleep(300);
+    await js("document.querySelector('.task-progress button')?.click()");
+    await sleep(150);
+    log.push({ step: "taskProgress", ok: await js<boolean>("!!document.querySelector('.task-progress button[aria-pressed=true]') && document.querySelector('.task-progress progress')?.max === 1") });
     await click("新任务");
     await sleep(300);
     const form = await js<boolean>(`(() => {

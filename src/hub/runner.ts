@@ -1,11 +1,12 @@
-import { addUsage, memoryText } from "../shared/team.js";
+import { addUsage, coreRules, coreBlock, selectMemory } from "../shared/team.js";
 // 一个成员的运行器：排队串行跑每次唤醒，管它的 CLI 会话、工作目录、这一轮的文字和兜底发言。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
-import { changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic } from "../shared/types.js";
+import { createHash } from "node:crypto";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
-import { buildWakePrompt, digestWithIds } from "./context.js";
+import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import type { MemberState, Store } from "./store.js";
 import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
@@ -174,6 +175,7 @@ export function branchFor(m: Member): string {
 }
 
 export class MemberRunner {
+  lastPrompt?: PromptReceipt;
   member: Member;
   readonly token: string;
   readonly runtime: MemberRuntime;
@@ -320,7 +322,8 @@ export class MemberRunner {
   async steer(text: string): Promise<boolean> {
     if (!this.turn || !this.session?.steer) return false;
     try {
-      await this.session.steer(text);
+      const block = coreBlock(coreRules(this.host.group(this.member.groupId).teamNotes, this.turn.req.topicId));
+      await this.session.steer(block ? block + "\n\n" + text : text);
       return true;
     } catch {
       return false;
@@ -429,7 +432,7 @@ export class MemberRunner {
 
   private async runTurnWithSlot(req: WakeRequest, retried: boolean, attempt: number): Promise<number> {
     const m = this.member;
-    const group = this.host.group(m.groupId);
+    let group = this.host.group(m.groupId);
     let resumed = false;
     try {
       this.turnScope = this.host.effectiveScope(m);
@@ -445,6 +448,8 @@ export class MemberRunner {
         if (extra) req.reason = `${req.reason}\n\n${extra}`;
       }
 
+      group = this.host.group(m.groupId);
+      if (this.disposed || group.frozen) return 0;
       // 已读位置按话题记：在 A 话题被叫醒，不该让 B 话题里没看过的消息被跳过
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
       const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
@@ -461,12 +466,13 @@ export class MemberRunner {
       const tasks = this.host.store
         .listTasks(m.groupId)
         .filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
+      const roleCard = this.host.roleCard(m);
+      const spec = readSpec(group.rootDir);
+      const core = coreRules(group.teamNotes, req.topicId);
+      const memory = selectMemory(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
+          e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n"));
       const prompt = buildWakePrompt({
-        member: m,
-        roleCard: this.host.roleCard(m),
-        spec: readSpec(group.rootDir),
-        memory: memoryText(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
-          e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n")),
+        member: m, roleCard, spec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         reason: req.reason,
@@ -478,6 +484,21 @@ export class MemberRunner {
       this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
+      let span;
+      try {
+        span = verifyPrompt(prompt, core, roleCard, spec, !!group.requireFullSpec);
+      } catch (error) {
+        this.turn.failed = true;
+        this.runtime.lastError = String(error);
+        this.system(m.name + " 未发送：" + String(error), "error", req.topicId);
+        return 0;
+      }
+      const receipt: PromptReceipt = {
+        topicId: req.topicId, at: Date.now(), status: "sending", prompt, coreCount: core.length,
+        specChars: spec.length, specStart: span?.start, specVersion: specVersion(spec), omittedNotes: memory.omitted,
+        manualApproval: core.some((n) => n.manualApproval),
+      };
+      this.lastPrompt = receipt;
       const limitMs = Math.max(1, group.turnTimeoutMin) * 60_000;
       this.turnTimer = setTimeout(() => {
         if (!this.turn) return;
@@ -485,7 +506,13 @@ export class MemberRunner {
         this.system(`${m.name} 这一轮超过 ${group.turnTimeoutMin} 分钟，已自动打断`, "warn", req.topicId);
         void session.interrupt().catch(() => undefined);
       }, limitMs);
-      await session.sendTurn(prompt);
+      try {
+        await session.sendTurn(prompt, span);
+        receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
+      } catch (error) {
+        receipt.status = "failed";
+        throw error;
+      }
       const t = this.turn as TurnCtx | undefined;
       if (t && !t.interrupted && !t.timedOut && !this.requeueCurrent) t.ok = true;
       return 0;
@@ -1047,6 +1074,7 @@ export class MemberRunner {
 
   /** 开新会话：丢掉旧会话 id 和上下文记录；正在跑的这一轮先打断 */
   async resetSession(): Promise<void> {
+    this.lastPrompt = undefined;
     if (this.turn) await this.interrupt().catch(() => undefined);
     this.state.cliSessionId = null;
     this.state.context = undefined;
@@ -1083,6 +1111,7 @@ export class MemberRunner {
    * 离群或归档时先把改动提交到分支再收起 worktree。
    */
   async dispose(opts: { keepWriterWorktree: boolean }): Promise<void> {
+    this.lastPrompt = undefined;
     this.disposed = true;
     await this.stop();
     await this.disposeSession();
@@ -1132,6 +1161,10 @@ export class MemberRunner {
       if (this.queue.length && !this.running) this.pumping = this.pump();
     }
   }
+}
+
+export function specVersion(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 export function readSpec(rootDir: string): string {

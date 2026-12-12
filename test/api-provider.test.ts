@@ -134,6 +134,28 @@ test("测试连接：支持工具 / 带 tools 被拒就判为只聊天 / Key 错
 });
 
 for (const kind of ["openai", "anthropic"] as const) {
+  test(kind + " 请求去重保留最后一次 SPEC 全文，改版时保留原始历史", async () => {
+    const llm = new FakeLlm({ key: KEY, models: "none" });
+    await llm.listen();
+    const { hub, root, group, topicId, events } = await setupHub(llm, kind, "readonly");
+    try {
+      const body = "约定".repeat(6200);
+      for (const [i, tag] of ["甲", "甲", "乙"].entries()) {
+        writeFileSync(join(root, "SPEC.md"), body + tag);
+        llm.script.push({ text: "已收到" + i });
+        await hub.sendMessage(group.id, topicId, "@Api 核对" + i);
+        await waitFor(() => events.some((e) => e.kind === "message" && (e.payload as MessagePayload).text === "已收到" + i), 5000, "回复");
+        const msgs = llm.chats.at(-1)!.body.messages as unknown[];
+        assert.ok(JSON.stringify(msgs.at(-1)).includes(body + tag));
+        assert.equal(JSON.stringify(msgs).split(body + "甲").length - 1, i === 2 ? 2 : 1);
+        assert.equal(JSON.stringify(msgs).includes("全文逐字相同"), i === 1);
+      }
+    } finally {
+      await hub.close();
+      await llm.close();
+    }
+  });
+
   test(`一整轮工具循环（${kind}）：读文件 → post_message → 写文件被只读档拒绝；用量含缓存；Key 不落明文`, async () => {
     const llm = new FakeLlm({ key: KEY, models: "none" });
     await llm.listen();

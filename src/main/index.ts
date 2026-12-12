@@ -21,6 +21,7 @@ const METHODS = [
   "listGroups",
   "createGroup",
   "getSnapshot",
+  "lastPrompt",
   "loadEarlier",
   "searchEvents",
   "updateGroup",

@@ -1438,3 +1438,63 @@ test("团队协作：执行与验收轮次分别入账，旧累计不覆盖，�
     }
   } finally { await hub.close(); }
 });
+
+test("核心规则独立于记忆预算，SPEC 同长度更新、缺失拦截与撤回", async () => {
+  const { hub, group, topicId, idOf, adapter, events } = await setup([draft("Reader")], { useGit: false });
+  const id = idOf("Reader");
+  const path = join(group.rootDir, "SPEC.md");
+  const note = { id: "first", text: "不可省略", priority: "P0", kind: "约定", updatedAt: 0 } as const;
+  try {
+    const side = await hub.createTopic(group.id, "其他", null);
+    await assert.rejects(hub.updateGroup(group.id, { teamNotes: [{ ...note, keyword: "x" }] }));
+    await hub.updateGroup(group.id, { requireFullSpec: true, teamNotes: [
+      note, { ...note, id: "side", text: "其他话题专用", topicId: side.id },
+      ...Array.from({ length: 16 }, (_, i) => ({ ...note, id: String(i), priority: i < 8 ? "P0" as const : "P3" as const, text: String(i) + "甲".repeat(380) })),
+    ] });
+    const base = "  原文\r\n" + "长".repeat(18000);
+    for (const suffix of ["甲", "乙"]) {
+      const spec = base + suffix + "\n  ";
+      writeFileSync(path, spec);
+      const ev = await hub.sendMessage(group.id, topicId, "@Reader 检查");
+      await waitFor(() => adapter.promptsOf("Reader").length === (suffix === "甲" ? 1 : 2), 5000, "收到新版");
+      const r = (await hub.lastPrompt(group.id, id))!;
+      assert.equal(r.prompt, adapter.promptsOf("Reader").at(-1));
+      assert.ok(r.prompt.includes(spec));
+      assert.equal(r.coreCount, 9);
+      assert.ok(r.omittedNotes > 0);
+      assert.ok(r.prompt.includes(note.text) && !r.prompt.includes("其他话题专用"));
+      assert.equal(await hub.lastPrompt("other", id), null);
+      await hub.recallMessage(ev.id);
+      assert.equal(await hub.lastPrompt(group.id, id), null);
+    }
+    rmSync(path);
+    await hub.sendMessage(group.id, topicId, "@Reader 空文件");
+    await waitFor(() => events.some((e) => e.kind === "system" && JSON.stringify(e.payload).includes("未发送")), 5000, "明确报错");
+    assert.equal(adapter.promptsOf("Reader").length, 2);
+  } finally { await hub.close(); }
+});
+
+test("核心规则人工审批同时限制 CLI 和群聊工具，只在指定话题生效", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Worker", async (c) => {
+    await c.cliApproval("Bash");
+    await c.tool("request_approval", { action: "检查", reason: "测试" });
+  });
+  const { hub, group, topicId, events } = await setup([draft("Worker", { permissionTier: "workspace" })], { adapter, useGit: false });
+  const approvals = () => events.filter((e) => e.kind === "approval");
+  try {
+    const side = await hub.createTopic(group.id, "其他", null);
+    await hub.updateGroup(group.id, { autoApprove: true, teamNotes: [
+      { id: "p", text: "用户确认", topicId, priority: "P0", manualApproval: true, kind: "约定", updatedAt: 0 },
+    ] });
+    await hub.sendMessage(group.id, topicId, "@Worker 检查");
+    for (let i = 1; i <= 2; i++) {
+      await waitFor(() => approvals().length >= i, 5000, "等待审批");
+      const ev = approvals()[i - 1]!;
+      assert.ok(!(ev.payload as ApprovalPayload).auto);
+      await hub.decideApproval(ev.id, "deny");
+    }
+    await hub.sendMessage(group.id, side.id, "@Worker 检查");
+    await waitFor(() => approvals().filter((e) => (e.payload as ApprovalPayload).auto).length === 2, 5000, "其他话题正常自动审批");
+  } finally { await hub.close(); }
+});

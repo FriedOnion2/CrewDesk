@@ -1,3 +1,4 @@
+import { compactSpecs } from "./neutral.js";
 // API 成员的会话：应用自己跑工具循环（流式输出 → 工具调用 → 执行 → 回填结果），不经过任何 CLI。
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -94,13 +95,13 @@ export class ApiSession extends BaseSession {
     this.emit({ kind: "status", state: "idle" });
   }
 
-  async sendTurn(text: string): Promise<void> {
+  async sendTurn(text: string, specSpan?: { start: number; length: number }): Promise<void> {
     const done = this.beginTurn();
     this.aborted = false;
     this.steers = [];
     this.turnCtrl = new AbortController();
     this.emit({ kind: "status", state: "running" });
-    void this.runTurn(text);
+    void this.runTurn(text, specSpan);
     return done;
   }
 
@@ -134,7 +135,7 @@ export class ApiSession extends BaseSession {
 
   // ---------------- 一轮 ----------------
 
-  private async runTurn(text: string): Promise<void> {
+  private async runTurn(text: string, specSpan?: { start: number; length: number }): Promise<void> {
     const cfg = this.deps.config();
     const m = this.member;
     const chatOnly = cfg.toolSupport[m.model] === "no";
@@ -148,7 +149,7 @@ export class ApiSession extends BaseSession {
     const signal = this.turnCtrl!.signal;
     const ctx: ToolCtx = { member: m, host: this.deps.host, signal, approve: (action, detail) => this.approve(action, detail) };
     let stopReason = "end_turn";
-    this.history.push({ role: "user", text, turnStart: true });
+    this.history.push({ role: "user", text, turnStart: true, specSpan });
     try {
       for (let step = 0; ; step++) {
         if (this.aborted) {
@@ -309,8 +310,9 @@ export class ApiSession extends BaseSession {
     if (this.forceCompact) budget = Math.floor(budget / 2);
     this.forceCompact = false;
     budget = Math.max(budget, 2000);
-    const total = () => this.history.reduce((n, msg) => n + messageTokens(msg), 0);
-    if (total() <= budget) return this.history;
+    const view = compactSpecs(this.history);
+    const total = () => view.reduce((n, msg) => n + messageTokens(msg), 0);
+    if (total() <= budget) return view;
 
     let shrunk = 0;
     const toolIdx = this.history.flatMap((msg, i) => (msg.role === "tool" ? [i] : []));
@@ -330,11 +332,16 @@ export class ApiSession extends BaseSession {
       const cut = starts.find((i) => i > 0);
       if (cut === undefined || cut >= this.lastTurnStart()) break;
       this.history.splice(0, cut);
+      if (view !== this.history) view.splice(0, cut);
       dropped++;
     }
     if (dropped) {
       const first = this.history[0];
-      if (first?.role === "user") this.history[0] = { ...first, text: `（更早的对话已省略以节省上下文）\n\n${first.text}` };
+      if (first?.role === "user") {
+        const notice = "（更早的对话已省略以节省上下文）\n\n";
+        this.history[0] = { ...first, text: notice + first.text,
+          specSpan: first.specSpan && { ...first.specSpan, start: first.specSpan.start + notice.length } };
+      }
     }
     // 当前这一轮本身就太长：把这一轮里较早的工具结果也截短
     if (total() > budget) {
@@ -355,7 +362,7 @@ export class ApiSession extends BaseSession {
         text: `上下文快满了：${[dropped ? `省略了更早的 ${dropped} 轮对话` : "", shrunk ? `截短了 ${shrunk} 个工具结果` : ""].filter(Boolean).join("，")}`,
       });
     }
-    return this.history;
+    return compactSpecs(this.history);
   }
 
   private lastTurnStart(): number {

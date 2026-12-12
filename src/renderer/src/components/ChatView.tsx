@@ -108,7 +108,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
       const ok = await confirmDialog({
         title: "打开「全部审批自动通过」？",
         message:
-          "打开后，写代码成员要跑的命令、联网、你装的外部工具，以及它们用 request_approval 申请的事，都由 Hub 直接批准，不再等你点。成员可能删文件、装依赖、改工作目录以外的东西。每次自动通过都会在群里留一条记录；只读成员的请求仍然等你点；急停会立刻关掉它。只在你信任这些成员、项目有备份时打开。",
+          "打开后，写代码成员要跑的命令、联网、你装的外部工具，以及它们用 request_approval 申请的事，除 P0 要求人工确认的范围外，都由 Hub 直接批准。成员可能删文件、装依赖、改工作目录以外的东西。每次自动通过都会在群里留一条记录；只读成员的请求仍然等你点；急停会立刻关掉它。只在你信任这些成员、项目有备份时打开。",
         okText: "我了解，打开",
         danger: true,
       });
@@ -185,7 +185,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
             <span>
               全部审批自动通过（危险）
               <em className="hint">
-                管的是成员自己的权限请求（命令、联网、外部工具）和它们的 request_approval，每次留记录；只读成员不放行；急停时自动关掉。「派活方式」里的派活确认是另一回事，不受影响。
+                管的是成员自己的权限请求（命令、联网、外部工具）和它们的 request_approval，每次留记录；P0 要求人工确认时仍需审批；只读成员不放行；急停时自动关掉。「派活方式」里的派活确认是另一回事，不受影响。
               </em>
             </span>
           </label>
@@ -279,7 +279,7 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
           )}
           {g.autoApprove && !g.frozen && (
             <Badge tone="warn" title="写代码成员的审批由 Hub 自动通过，群设置里可以关掉；急停也会关掉">
-              审批自动通过
+              审批自动通过{g.teamNotes?.some((n) => n.manualApproval) && "（P0 除外）"}
             </Badge>
           )}
         </div>
@@ -518,7 +518,7 @@ function fmtChars(n: number): string {
 function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
   const [open, setOpen] = useState(false);
   const specLines = spec ? spec.split("\n").length : 0;
-  const specChars = spec.trim().length;
+  const specChars = spec.length;
   const tooLong = specChars > MAX_SPEC_CHARS;
   const goalLine = goal.split("\n")[0] ?? "";
   return (
@@ -529,7 +529,7 @@ function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
         <span className="pin-goal">{goalLine || "建群时没写目标"}</span>
         <span
           className={cx("pin-spec mono", tooLong && "over")}
-          title={tooLong ? `SPEC.md 有 ${specChars} 字，每次叫醒成员只注入前 ${MAX_SPEC_CHARS} 字，后面的成员看不到。让成员把过时内容挪到别的文件。` : `每次叫醒成员都会注入 SPEC.md（最多 ${MAX_SPEC_CHARS} 字）`}
+          title={tooLong ? "每轮带入全文，过长可能超出模型上下文" : "每次唤醒重新读取 SPEC.md 全文"}
         >
           SPEC.md{specLines ? ` · ${specLines} 行 · ${fmtChars(specChars)}` : " · 暂无"}
           {tooLong && " · 超长"}

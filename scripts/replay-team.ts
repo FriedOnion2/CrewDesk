@@ -1,7 +1,10 @@
 // 本地只读回放。只输出汇总，不启动 Hub、模型、MCP 或项目工作区。
 import { DatabaseSync } from "node:sqlite";
 import { Store } from "../src/hub/store.js";
-import { digestWithIds } from "../src/hub/context.js";
+import { compactSpecs, type NeutralMessage } from "../src/adapters/api/neutral.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildWakePrompt, verifyPrompt, digestWithIds } from "../src/hub/context.js";
 import { planRoute } from "../src/shared/team.js";
 import type { ApprovalPayload, MessagePayload } from "../src/shared/types.js";
 
@@ -27,11 +30,13 @@ const group = s.listGroups()[0]!;
 const members = s.listMembers(group.id);
 const topics = s.listTopics(group.id);
 const name = (id: string | null) => members.find((m) => m.id === id)?.name ?? "用户";
-const result = { latest: s.latestEventId(group.id), topics: topics.length, members: members.length,
+const spec = readFileSync(join(root, "SPEC.md"), "utf8");
+const result = { specChars: spec.length, specCopies: 0, savedChars: 0, latest: s.latestEventId(group.id), topics: topics.length, members: members.length,
   events: 0, messages: 0, user: 0, suggested: 0, direct: 0, host: 0, samples: 0, reduced: 0, before: 0, after: 0 };
 for (const topic of topics) {
   const all = s.listEvents(group.id, { topicId: topic.id, limit: -1 });
   result.events += all.length;
+  const turns = new Map<string, NeutralMessage[]>();
   const seen = new Map<string, number>();
   const history: typeof all = [];
   for (const e of all) {
@@ -65,6 +70,24 @@ for (const topic of topics) {
         if (!normal.ids.has(x.id) || compact.ids.has(x.id)) continue;
         const approval = x.payload as ApprovalPayload;
         if (x.kind !== "approval" || !approval.auto || approval.decision !== "allow") throw new Error("误删摘要");
+      }
+      const member = members.find((m) => m.id === id);
+      if (member) {
+        const core = [{ id: "test", kind: "约定" as const, text: "回放校验", updatedAt: 0 }];
+        const text = buildWakePrompt({ member, core, roleCard: "回放", spec, tasks: [], topicName: topic.name, workspaceNote: "", reason: "", digest: compact.text });
+        const span = verifyPrompt(text, core, "回放", spec, true)!;
+        if (text.slice(span.start, span.start + span.length) !== spec) throw new Error("全文不符");
+        const batch = turns.get(id) ?? [];
+        batch.push({ role: "user", turnStart: true, text, specSpan: span });
+        turns.set(id, batch);
+        if (batch.length === 10) {
+          const view = compactSpecs(batch);
+          if (view.at(-1) !== batch.at(-1)) throw new Error("当前版本被修改");
+          const chars = (xs: NeutralMessage[]) => xs.reduce((n, m) => n + (m.role === "user" ? m.text.length : 0), 0);
+          result.savedChars += chars(batch) - chars(view);
+          result.specCopies += batch.length;
+          batch.length = 0;
+        }
       }
       result.samples++;
       result.before += normal.text.length;

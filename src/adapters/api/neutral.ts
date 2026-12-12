@@ -15,7 +15,7 @@ export interface ToolResult {
 
 export type NeutralMessage =
   /** turnStart：一轮的开头（Hub 的唤醒提示），截断上下文时按轮丢 */
-  | { role: "user"; text: string; turnStart?: boolean }
+  | { role: "user"; text: string; turnStart?: boolean; specSpan?: { start: number; length: number } }
   | { role: "assistant"; text: string; toolCalls: ToolCall[] }
   | { role: "tool"; results: ToolResult[] };
 
@@ -85,4 +85,21 @@ export function parseArgs(raw: string): Record<string, unknown> {
   } catch {
     return { [BAD_ARGS]: raw };
   }
+}
+
+/** 只引用本轮仍完整存在的完全相同的 SPEC。范围由 Hub 提供，绝不解析用户输入里的标题。 */
+export function compactSpecs(history: NeutralMessage[]): NeutralMessage[] {
+  const index = history.findLastIndex((m) => m.role === "user" && !!m.turnStart);
+  const current = history[index];
+  if (current?.role !== "user" || !current.specSpan) return history;
+  const { start, length } = current.specSpan;
+  if (length < 128 || start < 0 || start + length > current.text.length) return history;
+  const spec = current.text.slice(start, start + length);
+  return history.map((m, i) => {
+    if (i >= index || m.role !== "user" || !m.turnStart || m.specSpan?.length !== length) return m;
+    const offset = m.specSpan.start;
+    if (offset < 0 || m.text.slice(offset, offset + length) !== spec) return m;
+    return { role: "user", turnStart: true, text: m.text.slice(0, offset) +
+      "（此版本与最后一次唤醒的 SPEC.md 全文逐字相同，见该轮。）" + m.text.slice(offset + length) };
+  });
 }

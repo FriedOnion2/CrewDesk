@@ -1,7 +1,7 @@
-import { NOTE_KINDS, planRoute } from "../shared/team.js";
+import { NOTE_KINDS, PRIORITIES, coreRules, planRoute } from "../shared/team.js";
 // Hub：群、成员、事件流的总管。界面只跟它说话（HubApi），成员经群聊 MCP 跟它说话（GroupBackend）。
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { groupRules } from "../core/base-session.js";
 import type { ProviderAdapter } from "../core/types.js";
@@ -57,7 +57,7 @@ import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
-import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, type RunnerHost } from "./runner.js";
+import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost } from "./runner.js";
 import { Store } from "./store.js";
 import { personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -307,23 +307,18 @@ export class Hub implements HubApi, RunnerHost {
     this.specTimer.unref?.();
   }
 
-  /** 各群 SPEC.md 上次看到的修改时间和大小 */
+  /** 各群 SPEC.md 最近一次内容指纹 */
   private specSeen = new Map<string, string>();
   private specTimer: ReturnType<typeof setInterval> | undefined;
 
   private checkSpecs(): void {
     for (const g of this.store.listGroups()) {
       if (g.status !== "active") continue;
-      let sig = "";
-      try {
-        const st = statSync(join(g.rootDir, "SPEC.md"));
-        sig = `${st.mtimeMs}:${st.size}`;
-      } catch {
-        sig = "none";
-      }
-      const prev = this.specSeen.get(g.id);
+      const spec = readSpec(g.rootDir);
+      const sig = specVersion(spec);
+      if (this.specSeen.get(g.id) === sig) continue;
       this.specSeen.set(g.id, sig);
-      if (prev !== undefined && prev !== sig) this.emit({ type: "spec", groupId: g.id, spec: readSpec(g.rootDir) });
+      this.emit({ type: "spec", groupId: g.id, spec });
     }
   }
 
@@ -654,6 +649,7 @@ export class Hub implements HubApi, RunnerHost {
     if (!g.autoApprove || g.frozen || m.permissionTier === "readonly") return;
     const ev = this.store.getEvent(eventId);
     if (!ev || ev.kind !== "approval") return;
+    if (coreRules(g.teamNotes, ev.topicId).some((n) => n.manualApproval)) return;
     const p = ev.payload as ApprovalPayload;
     if (p.decision) return;
     try {
@@ -1027,6 +1023,8 @@ export class Hub implements HubApi, RunnerHost {
       .flatMap((t) => this.store.listEvents(groupId, { topicId: t.id, limit: SNAPSHOT_EVENTS_PER_TOPIC }))
       .sort((a, b) => a.id - b.id);
     const members = this.store.listMembers(groupId);
+    const spec = readSpec(group.rootDir);
+    this.specSeen.set(groupId, specVersion(spec));
     return {
       group,
       topics,
@@ -1038,7 +1036,7 @@ export class Hub implements HubApi, RunnerHost {
       tasks: this.store.listTasks(groupId),
       discussions: this.store.listDiscussions(groupId),
       events,
-      spec: readSpec(group.rootDir),
+      spec,
     };
   }
 
@@ -1063,13 +1061,25 @@ export class Hub implements HubApi, RunnerHost {
     return hits;
   }
 
+  async lastPrompt(groupId: string, memberId: string) {
+    const m = this.member(memberId);
+    if (m.groupId !== groupId || m.removed) return null;
+    return this.runners.get(memberId)?.lastPrompt ?? null;
+  }
+
+  private clearPrompts(groupId: string) {
+    for (const r of this.runners.values()) if (r.member.groupId === groupId) r.lastPrompt = undefined;
+  }
+
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
+    if (patch.autoApprove && g.frozen) throw new Error("群冻结中，先解除冻结再打开自动通过");
+    if ("requireFullSpec" in patch && typeof patch.requireFullSpec !== "boolean") throw new Error("SPEC 设置无效");
     const next: Group = { ...g, ...patch };
     if (patch.teamNotes !== undefined) {
       if (!Array.isArray(patch.teamNotes) || patch.teamNotes.length > 40) throw new Error("每群最多 40 条记忆");
@@ -1077,6 +1087,9 @@ export class Hub implements HubApi, RunnerHost {
       next.teamNotes = patch.teamNotes.map((n) => {
         if (!n.id || n.id.length > 80 || ids.has(n.id) || !NOTE_KINDS.includes(n.kind) || !n.text.trim() || n.text.length > 400 || (n.keyword?.length ?? 0) > 40)
           throw new Error("记忆格式不正确，正文限 400 字，关键词限 40 字");
+        if ((n.priority !== undefined && (typeof n.priority !== "string" || !Object.hasOwn(PRIORITIES, n.priority))) ||
+            (n.manualApproval !== undefined && typeof n.manualApproval !== "boolean") ||
+            (n.priority === "P0" ? !!n.keyword : !!n.manualApproval)) throw new Error("记忆优先级或审批设置无效");
         ids.add(n.id);
         if (n.topicId !== undefined && this.store.getTopic(n.topicId)?.groupId !== groupId) throw new Error("记忆话题不属于本群");
         if (n.source !== undefined) {
@@ -1088,7 +1101,7 @@ export class Hub implements HubApi, RunnerHost {
         }
         const old = g.teamNotes?.find((item) => item.id === n.id);
         const same = old && old.topicId === n.topicId && old.source === n.source && old.text === n.text &&
-          old.kind === n.kind && old.keyword === n.keyword;
+          old.kind === n.kind && old.keyword === n.keyword && old.priority === n.priority && old.manualApproval === n.manualApproval;
         return { ...n, text: n.text.trim(), keyword: n.keyword?.trim() || undefined, updatedAt: same ? old.updatedAt : Date.now() };
       });
     }
@@ -1103,18 +1116,18 @@ export class Hub implements HubApi, RunnerHost {
     if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
     this.store.saveGroup(next);
+    if (patch.teamNotes) this.clearPrompts(groupId);
     if (patch.dispatchMode && patch.dispatchMode !== g.dispatchMode) this.system(groupId, undefined, `派活方式改为「${DISPATCH_LABEL[patch.dispatchMode]}」`);
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== g.hostMemberId) {
       this.system(groupId, undefined, patch.hostMemberId ? `主持人改为 ${this.nameOf(patch.hostMemberId)}` : "群里暂时没有主持人");
     }
     if (patch.hopLimit !== undefined && next.hopLimit !== g.hopLimit) this.system(groupId, undefined, `AI 互相 @ 的跳数上限改为 ${next.hopLimit}`);
     if (patch.autoApprove !== undefined && Boolean(patch.autoApprove) !== Boolean(g.autoApprove)) {
-      if (patch.autoApprove && g.frozen) throw new Error("群冻结中，先解除冻结再打开自动通过");
       this.system(
         groupId,
         undefined,
         patch.autoApprove
-          ? "已打开「全部审批自动通过」：写代码成员的命令、联网、外部工具和 request_approval 都由 Hub 直接批准，每次在群里留一条记录；只读成员的请求仍然等你点。急停会自动关掉它。"
+          ? "已打开「全部审批自动通过」：写代码成员的命令、联网、外部工具和 request_approval 除 P0 要求人工确认的范围外都由 Hub 直接批准，每次在群里留一条记录；只读成员的请求仍然等你点。急停会自动关掉它。"
           : "已关闭「全部审批自动通过」，之后的审批照常等你点",
         patch.autoApprove ? "warn" : "info",
       );
@@ -2039,6 +2052,7 @@ export class Hub implements HubApi, RunnerHost {
     const g = this.group(ev.groupId);
     // 先记成已撤回：之后谁再拿提示，看到的都是「已撤回」
     const recalled = this.patchEvent(ev.id, { ...p, recalledAt: Date.now() });
+    this.clearPrompts(g.id);
     if (g.teamNotes?.some((n) => n.source === ev.id)) {
       const next = { ...g, teamNotes: g.teamNotes.filter((n) => n.source !== ev.id) };
       this.store.saveGroup(next);
@@ -2672,7 +2686,9 @@ export class Hub implements HubApi, RunnerHost {
     const entry = `### ${today} ·${clip(d.question, 80)}\n\n${d.conclusion.trim()}\n`;
     writeFileSync(path, appendDecision(old, entry), "utf8");
     this.saveDiscussion({ ...d, adoptedAt: Date.now() });
-    this.emit({ type: "spec", groupId: g.id, spec: readSpec(g.rootDir) });
+    const spec = readSpec(g.rootDir);
+    this.specSeen.set(g.id, specVersion(spec));
+    this.emit({ type: "spec", groupId: g.id, spec });
     if (g.useGit === false) {
       this.system(g.id, d.parentTopicId, `已把讨论「${clip(d.question, 40)}」的结论写进 SPEC.md 的「决议」一节`);
       return;
