@@ -708,7 +708,7 @@ export class Hub implements HubApi, RunnerHost {
     const toUser = event.memberId !== null && !p.toUser && (mentionsUser(p.text, explicitMentions) || !!p.options?.length);
     if (names.join("|") !== p.mentions.join("|") || toUser) this.patchEvent(event.id, { ...p, mentions: names, ...(toUser ? { toUser: true } : {}) });
     if (toUser) this.notify(event, `${this.nameOf(event.memberId)} @了你`, p.text, true);
-    if (event.memberId === null) this.ackUserMentions(event.groupId, event.topicId, event.id);
+    if (event.memberId === null) this.ackUserMentions(event, p.text, mentioned.filter((t) => t.memberIds.length === 1).map((t) => t.memberIds[0]!));
     // 你发话了：成员自己约回来的次数重新算
     if (event.memberId === null) for (const m of members) this.selfWakes.delete(m.id);
     else this.noteReply(event);
@@ -1503,13 +1503,30 @@ export class Hub implements HubApi, RunnerHost {
     }
   }
 
-  /** 你在一个话题里发了话：这个话题里之前 @ 你的都算你看过了 */
-  private ackUserMentions(groupId: string, topicId: string, beforeId: number): void {
-    const now = Date.now();
-    for (const e of this.store.listEvents(groupId, { topicId, kinds: ["message"], beforeId, limit: 300 })) {
-      const p = e.payload as MessagePayload;
-      if (p.toUser && !p.userAckAt) this.patchEvent(e.id, { ...p, userAckAt: now });
+  /**
+   * 你在话题里回了话：只消掉你回的那条 @你，别的照样留着。
+   * 写了 #编号就消那几条；没写编号但 @ 了成员，消那位成员最近一条；都没有就消这个话题里最近的一条。
+   */
+  private ackUserMentions(reply: GroupEvent, text: string, mentionedIds: string[]): void {
+    const pending = this.store
+      .listEvents(reply.groupId, { topicId: reply.topicId, kinds: ["message"], beforeId: reply.id, limit: 300 })
+      .filter((e) => {
+        const p = e.payload as MessagePayload;
+        return p.toUser && !p.userAckAt && !p.recalledAt;
+      });
+    if (!pending.length) return;
+    const refs = new Set([...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
+    let hit = pending.filter((e) => refs.has(e.id));
+    if (!hit.length) {
+      if (mentionedIds.length) {
+        for (const id of new Set(mentionedIds)) {
+          const last = pending.filter((e) => e.memberId === id).pop();
+          if (last) hit.push(last);
+        }
+      } else hit = [pending[pending.length - 1]!];
     }
+    const now = Date.now();
+    for (const e of hit) this.patchEvent(e.id, { ...(e.payload as MessagePayload), userAckAt: now });
   }
 
   async listInbox(groupId: string): Promise<InboxItem[]> {

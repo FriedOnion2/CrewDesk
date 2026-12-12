@@ -545,3 +545,30 @@ test("@你 带选项：点选项就在原话题回一句 @ 回成员并叫醒它
     await hub.close();
   }
 });
+
+test("@你：回一条只消一条——点回复只消那条；直接回话只消最近一条", async () => {
+  const adapter = new FakeAdapter();
+  let turns = 0;
+  adapter.scripts.set("Sol", async (c) => {
+    turns++;
+    if (turns === 1) {
+      await c.tool("post_message", { text: "问题一：要不要先跑？", mentions: ["用户"] });
+      await c.tool("post_message", { text: "问题二：版本用哪个？", mentions: ["用户"] });
+      await c.tool("post_message", { text: "问题三：要备份吗？", mentions: ["用户"] });
+    } else c.say("[不发言]");
+  });
+  const { hub, group, topicId, events } = await setup([draft("Sol")], adapter);
+  const asks = () => events.filter((e) => e.kind === "message" && (e.payload as MessagePayload).toUser);
+  const pending = async () => (await hub.listInbox(group.id)).filter((i) => i.kind === "mention").map((i) => i.eventId).sort();
+  try {
+    await hub.sendMessage(group.id, topicId, "@Sol 开始吧");
+    await waitFor(() => asks().length === 3, 5000, "三个问题");
+    const [q1, q2, q3] = asks().map((e) => e.id);
+    await hub.answerUser(q1!, "先跑");
+    assert.deepEqual(await pending(), [q2, q3], "回了问题一，二和三还在");
+    await hub.sendMessage(group.id, topicId, "备份一下");
+    assert.deepEqual(await pending(), [q2], "直接回话只消最近一条");
+  } finally {
+    await hub.close();
+  }
+});
