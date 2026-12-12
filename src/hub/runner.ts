@@ -334,8 +334,21 @@ export class MemberRunner {
   }
 
   /** 正在跑的这一轮是不是这个任务的派活唤醒 */
+  /** 这个任务的验收是不是已经在跑或排着队 */
+  hasReviewWake(taskId: string): boolean {
+    const hit = (q: WakeRequest | undefined) => !!q?.review && q.taskId === taskId;
+    return hit(this.turn?.req) || this.queue.some(hit);
+  }
+
   isTurnForTask(taskId: string): boolean {
     return this.turn?.req.taskId === taskId;
+  }
+
+  /** 在这个话题里，它在某条消息之后已经看过群聊：跑完过一轮、正在跑、或排着一轮（开跑时会看到） */
+  sawTopicAfter(topicId: string, eventId: number): boolean {
+    if ((this.state.lastSeenByTopic?.[topicId] ?? 0) > eventId) return true;
+    if (this.turn && this.turn.req.topicId === topicId && this.turn.seenUpTo > eventId) return true;
+    return this.queue.some((q) => q.topicId === topicId);
   }
 
   /** 只按具体事件判断，不用其他话题的唤醒序号推断已读。 */
@@ -624,7 +637,14 @@ export class MemberRunner {
         this.state.config = { stamp: now };
         this.saveState();
       }
-      const changed = changedConfigFiles(this.state.config.stamp, now);
+      const stamp = this.state.config.stamp;
+      const legacy = Object.keys(now).filter((f) => typeof stamp[f] === "number" && stamp[f] !== 0 && typeof now[f] === "string");
+      if (legacy.length) {
+        // 旧版记的是修改时间、新版记内容指纹，两者没法比：升级后从现在开始算，别误报「改过」
+        for (const f of legacy) stamp[f] = now[f]!;
+        this.saveState();
+      }
+      const changed = changedConfigFiles(stamp, now);
       this.runtime.configStale = changed.length ? changed.map(tildePath) : undefined;
       const sig = changed.map((f) => `${f}:${now[f]}`).join("|");
       if (changed.length && announce && this.state.config.warnedFor !== sig) {
@@ -883,7 +903,12 @@ export class MemberRunner {
       ...(port !== undefined ? { env: portEnv(port) } : {}),
     };
     // 在 start 可能同步发出 session 事件之前，先绑定站点，避免保存到旧站点名下。
-    const old = this.state.sessionMode;
+    let old = this.state.sessionMode;
+    if ((old === "inherit" || old === "clean") && mode.startsWith(`${old}:api:`)) {
+      // 旧版只记 inherit / clean。API 成员的会话本来就属于这个接入，升级时直接认回来，不丢上下文。
+      this.state.sessionMode = old = mode;
+      this.saveState();
+    }
     if (old !== mode) {
       const parked = this.state.parkedSessions ??= {};
       if (old?.includes(":cc:") && this.state.cliSessionId) {

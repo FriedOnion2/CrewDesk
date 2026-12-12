@@ -18,7 +18,7 @@ export function personalConfigFiles(providerId: string): string[] {
   return [];
 }
 
-/** 按内容识别，兼容旧版的数字时间戳 */
+/** 按内容识别（sha256）。旧版存的是修改时间（数字），升级后由 runner 换成当时的指纹；0 表示文件不存在 */
 export type ConfigStamp = Record<string, string | number>;
 
 export function configStamp(files: string[]): ConfigStamp {

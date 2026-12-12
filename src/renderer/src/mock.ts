@@ -1186,6 +1186,7 @@ class MockHub implements HubApi {
     if (!t) throw new Error("任务不存在");
     const statusChanged = patch.status !== undefined && patch.status !== t.status;
     Object.assign(t, patch, { updatedAt: Date.now() });
+    if (patch.reviewerId === null) delete t.reviewerId;
     this.emit({ type: "task", task: t });
     if (statusChanged) this.addEvent(t.groupId, t.topicId, null, "task_update", { taskId: t.id, status: t.status });
     return clone(t);

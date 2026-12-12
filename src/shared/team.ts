@@ -48,6 +48,9 @@ export interface RoutePlan {
   suggestedId?: string;
 }
 
+/** 看起来要动手的请求：命中就不分流给只读成员 */
+const ACTION = /改|加上|添加|增加|删|去掉|换成|换个|调整|调成|装上|安装|配置|运行|执行|跑一|重跑|生成|画|写|新建|创建|建一个|更新|升级|合并|下载|上传|发版|发布|弄|搞|帮我|帮忙|给我|麻烦|处理一下|安排/;
+
 /** 本地规则只改变用户没点名的公开话题。写入或含糊的要求仍由主持人判断。 */
 export function planRoute(group: Group, topic: Topic, members: Member[], text: string, paused: Set<string>): RoutePlan | undefined {
   const host = group.hostMemberId;
@@ -58,18 +61,23 @@ export function planRoute(group: Group, topic: Topic, members: Member[], text: s
       ? "用户亲手派活。给出可并行的分工、依赖和验收建议，等用户指派。"
       : "先判断是否需要拆分。独立工作可并行，有先后顺序时用 create_task 的 dependsOn，关键交付指定 reviewer。遵守群派活方式，已经派出的任务不要重复 @。" };
   }
+  // 要动手的请求（改、加、删、跑、装、帮我…）不分给只读成员，照原样交给主持人；宁可多交主持人，不让活落空
+  if (ACTION.test(text)) return;
   const choice: [string, string] | undefined = /评审|审查|审阅|review/i.test(text) ? ["reviewer", "独立审阅"]
     : /调研|查资料|对比|比较|research/i.test(text) ? ["researcher", "单人调研"]
-    : text.length <= 120 && /什么|为什么|怎么理解|解释|区别|[？?]$/.test(text.trim()) ? ["advisor", "单人答疑"] : undefined;
+    : text.trim().length <= 80 && /什么|为什么|怎么理解|是不是|有没有|解释|区别|啥意思/.test(text) ? ["advisor", "单人答疑"] : undefined;
   if (!choice) return;
   const candidates = members.filter((m) => m.id !== host && !m.removed && !paused.has(m.id) && m.roleIds.includes(choice[0]));
   const specialist = candidates.find((m) => m.permissionTier === "readonly");
+  const hostName = members.find((m) => m.id === host)?.name ?? "主持人";
   if (!specialist) {
     if (!candidates.length) return;
-    return { memberId: host, label: choice[1], suggestedId: candidates[0]!.id,
-      instruction: "优先直接解答。若需他人参与，请遵守派活方式，避免广播。" };
+    const helper = candidates[0]!;
+    return { memberId: host, label: choice[1], suggestedId: helper.id,
+      instruction: `优先直接解答。需要别人参与时可以请 ${helper.name ?? "对应成员"}（${choice[1]}），遵守派活方式，避免广播。` };
   }
-  return { memberId: specialist.id, label: choice[1], instruction: "请只读处理，直接回答。需要改文件或派活时说明原因，交由主持人决定。" };
+  return { memberId: specialist.id, label: choice[1],
+    instruction: `请只读处理，直接回答。发现需要改文件、跑命令或派活时，在 post_message 里 @${hostName} 说明原因，由主持人决定。` };
 }
 
 export const REASONS: Record<string, string> = {

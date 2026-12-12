@@ -94,3 +94,21 @@ test("SPEC 精确去重只修改请求视图，版本变化、伪造标题和用
   assert.equal(compactSpecs([a, b])[0], a);
   assert.equal(history[0], a);
 });
+
+test("分流：要动手的问句不交给只读成员；只读成员被告知找主持人；建议的成员写进主持人提示", () => {
+  const group = { adaptive: true, hostMemberId: "h", dispatchMode: "confirm" } as Group;
+  const topic = { memberIds: null } as Topic;
+  const host = { id: "h", name: "Lead", roleIds: ["host"] } as Member;
+  const ro = { id: "x", name: "Sage", roleIds: ["advisor"], permissionTier: "readonly" } as Member;
+  const members = [host, ro];
+  for (const text of ["能把首页按钮改成蓝色吗？", "帮我看看为什么跑不起来", "可以加一个导出按钮吗？", "给我写个脚本是什么难度？"])
+    assert.equal(planRoute(group, topic, members, text, new Set()), undefined, text);
+  const plan = planRoute(group, topic, members, "样本内百分位秩啥意思", new Set());
+  assert.equal(plan?.memberId, "x");
+  assert.match(plan!.instruction, /@Lead/);
+  assert.equal(planRoute(group, topic, members, "这样行吗？", new Set()), undefined, "光有问号不算答疑");
+  const writer = { ...ro, permissionTier: "workspace" } as Member;
+  const hostPlan = planRoute(group, topic, [host, writer], "这个指标是什么意思", new Set());
+  assert.equal(hostPlan?.memberId, "h");
+  assert.match(hostPlan!.instruction, /Sage/);
+});

@@ -13,6 +13,7 @@ import {
   MAX_HOST_COLLECT_WAKES,
   MAX_SCHEDULE_WAKE_MIN,
   MAX_SELF_WAKES,
+  MAX_SPEC_CHARS,
   DISPATCH_LABEL,
   ATTACHMENT_LIMITS,
   type Attachment,
@@ -179,6 +180,10 @@ export function mentionsUser(text: string, explicit: string[] = []): boolean {
 }
 /** 多久看一眼各群的 SPEC.md 变没变 */
 const SPEC_POLL_MS = 3_000;
+/** SPEC 超长时自动派的压缩任务标题（也用来认出之前派过的） */
+export const SPEC_COMPACT_TITLE = "压缩 SPEC.md";
+/** 上一个压缩任务建了不到这么久，就不再派新的（压完还超长也不会连着派） */
+const SPEC_COMPACT_COOLDOWN_MS = 24 * 3600_000;
 
 interface ReplyCollect {
   hostId: string;
@@ -303,6 +308,8 @@ export class Hub implements HubApi, RunnerHost {
       if (r && this.store.getGroup(r.member.groupId)?.status === "active") this.armScheduledWake(w);
       else this.saveScheduledWake(w.memberId, null);
     }
+    // 上次关软件时可能有任务刚做完 / 刚交验收，还没来得及放行下游或叫验收人
+    for (const g of this.store.listGroups()) this.resumeTaskFlow(g.id);
     if (this.opts.watchModels !== false) void this.watcher.start().then(() => this.refreshCli(), () => undefined);
     // 成员直接改 SPEC.md（不经过 Hub）：每隔几秒看一眼文件变没变，变了就推给界面
     this.specTimer = setInterval(() => this.checkSpecs(), SPEC_POLL_MS);
@@ -312,12 +319,67 @@ export class Hub implements HubApi, RunnerHost {
   /** 各群 SPEC.md 最近一次内容指纹 */
   private specSeen = new Map<string, string>();
   private specTimer: ReturnType<typeof setInterval> | undefined;
+  /** 各群 SPEC.md 上次检查长度时的内容指纹（每个版本只看一次） */
+  private specSized = new Map<string, string>();
+  /** 没人能接压缩任务时已经提醒过的群（本次运行只提醒一次） */
+  private specCompactWarned = new Set<string>();
+
+  /**
+   * SPEC.md 超过 8000 字：派一个「压缩 SPEC.md」任务给主持人；主持人不能写就派给第一个能写、没暂停的成员。
+   * 同一时间只有一个；上一个建了不到一天不再派（压完还超长也不会连着派）。冻结时不派，解冻后 SPEC 再变时再看。
+   */
+  private maybeCompactSpec(g: Group, spec: string): void {
+    if (spec.length <= MAX_SPEC_CHARS || g.frozen) return;
+    const now = Date.now();
+    const prev = this.store.listTasks(g.id).filter((t) => t.title.startsWith(SPEC_COMPACT_TITLE));
+    if (prev.some((t) => !t.cancelled && t.status !== "done")) return;
+    if (prev.some((t) => now - t.createdAt < SPEC_COMPACT_COOLDOWN_MS)) return;
+    const pick = (id: string | null | undefined): Member | undefined => {
+      const r = id ? this.runners.get(id) : undefined;
+      return r && !r.paused && r.member.permissionTier !== "readonly" ? r.member : undefined;
+    };
+    const owner = pick(g.hostMemberId) ?? this.store.listMembers(g.id).map((m) => pick(m.id)).find((m) => m !== undefined);
+    const topicId = this.mainTopic(g.id).id;
+    const size = `${spec.length.toLocaleString("en-US")} 字`;
+    if (!owner) {
+      if (this.specCompactWarned.has(g.id)) return;
+      this.specCompactWarned.add(g.id);
+      this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，但群里没有能改文件的成员可以压缩它；每次唤醒仍会带上全文`, "warn");
+      return;
+    }
+    const task: Task = {
+      id: randomUUID(),
+      groupId: g.id,
+      topicId,
+      code: this.nextTaskCode(g.id),
+      title: SPEC_COMPACT_TITLE,
+      ownerId: owner.id,
+      status: "todo",
+      acceptance:
+        `SPEC.md 现在 ${size}，压到 8,000 字以内。保留：目标、仍然有效的决议和约定（带上来源 #编号）、用户确认过的事、关键路径和验收标准。` +
+        "已完成的进度、过时的内容和大段细节移到 SPEC-归档.md 末尾（没有就新建），SPEC.md 里留一行指向它；不要直接删掉用户的原话，不改其他文件。" +
+        "做完用 update_task 标 done，note 写压缩前后的字数。",
+      scopeGlobs: ["SPEC.md", "SPEC-归档.md"],
+      assignedBy: null,
+      proposed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.store.saveTask(task);
+    this.emit({ type: "task", task });
+    const ev = this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，已派 ${task.code}「${SPEC_COMPACT_TITLE}」给 ${owner.name}`);
+    this.wakeTaskOwner(task, "SPEC.md 太长了，每次唤醒都要带全文", ev.id, 1);
+  }
 
   private checkSpecs(): void {
     for (const g of this.store.listGroups()) {
       if (g.status !== "active") continue;
       const spec = readSpec(g.rootDir);
       const sig = specVersion(spec);
+      if (this.specSized.get(g.id) !== sig) {
+        this.specSized.set(g.id, sig);
+        this.maybeCompactSpec(g, spec);
+      }
       if (this.specSeen.get(g.id) === sig) continue;
       this.specSeen.set(g.id, sig);
       this.emit({ type: "spec", groupId: g.id, spec });
@@ -519,6 +581,8 @@ export class Hub implements HubApi, RunnerHost {
     if (!host) return;
     const unseen = c.replies.filter((id) => !host.hasReceived(id));
     if (c.replies.length && !unseen.length) return;
+    // 没人回话、主持人在这个话题里后来又被叫醒过（比如你插了话）：它已经看到了，不再多叫一轮
+    if (!c.replies.length && host.sawTopicAfter(c.topicId, askId)) return;
     const used = this.hostCollectWakes.get(c.rootId) ?? 0;
     if (used >= MAX_HOST_COLLECT_WAKES) {
       this.system(g.id, c.topicId, `成员回复了主持人 #${askId}，但这条消息链已经自动叫回主持人 ${MAX_HOST_COLLECT_WAKES} 次，先停在这里；你说句话它就接着推进`);
@@ -1337,7 +1401,7 @@ export class Hub implements HubApi, RunnerHost {
     const g = this.group(from.groupId);
     if (g.frozen) throw new Error("群已急停，先解除再交接");
     const tasks = this.handoffTasks(from, input.taskIds);
-    for (const t of tasks) this.taskPlan(g.id, t.topicId, to.id, [], t.reviewerId);
+    for (const t of tasks) this.taskPlan(g.id, t.topicId, to.id, [], this.liveReviewer(t));
     const topicId = tasks[0]?.topicId ?? this.mainTopic(g.id).id;
     if (input.askFrom) {
       const r = this.runners.get(from.id);
@@ -1369,11 +1433,12 @@ export class Hub implements HubApi, RunnerHost {
     const g = this.group(from.groupId);
     const now = Date.now();
     for (const t of tasks) {
-      if (t.waitingForDeps || (t.reviewerId && t.status === "review")) throw new Error(`${t.code} 正等待前置任务或验收，请先交接其他任务`);
-      this.taskPlan(g.id, t.topicId, to.id, [], t.reviewerId);
+      if (t.waitingForDeps || (this.liveReviewer(t) && t.status === "review")) throw new Error(`${t.code} 正等待前置任务或验收，请先交接其他任务`);
+      this.taskPlan(g.id, t.topicId, to.id, [], this.liveReviewer(t));
     }
     for (const t of tasks) {
       const next: Task = { ...t, ownerId: to.id, updatedAt: now };
+      if (!this.liveReviewer(t)) delete next.reviewerId;
       this.store.saveTask(next);
       this.emit({ type: "task", task: next });
     }
@@ -2140,7 +2205,22 @@ export class Hub implements HubApi, RunnerHost {
     this.store.saveGroup({ ...g, frozen: false });
     this.emit({ type: "group", group: { ...g, frozen: false } });
     this.system(groupId, undefined, "已解除冻结，成员可以被唤醒了");
+    this.resumeTaskFlow(groupId);
+  }
+
+  /**
+   * 解冻或软件重启后接上任务流程：前置已完成的放行；提交了验收、验收人却没在跑也没排队的，重新叫验收人。
+   * （急停清空了排队、软件关掉时收尾的 afterWork 也跑不到，这两种情况都会卡住）
+   */
+  private resumeTaskFlow(groupId: string): void {
+    const g = this.store.getGroup(groupId);
+    if (!g || g.status !== "active" || g.frozen) return;
     this.releaseReady(groupId);
+    for (const t of this.store.listTasks(groupId)) {
+      if (t.status !== "review" || !t.reviewerId || t.cancelled || t.proposed) continue;
+      if (this.runners.get(t.reviewerId)?.hasReviewWake(t.id)) continue;
+      this.wakeReviewer(t);
+    }
   }
 
   async decideApproval(eventId: number, decision: "allow" | "deny"): Promise<void> {
@@ -2166,6 +2246,14 @@ export class Hub implements HubApi, RunnerHost {
   private nextTaskCode(groupId: string): string {
     const n = this.store.listTasks(groupId).reduce((max, t) => Math.max(max, Number(t.code.replace(/\D/g, "")) || 0), 0);
     return `T-${n + 1}`;
+  }
+
+  /** 任务的验收人还在群里、也在任务的话题里时返回它；离群或被移出话题返回 undefined */
+  private liveReviewer(t: Task): string | undefined {
+    if (!t.reviewerId) return undefined;
+    const m = this.store.getMember(t.reviewerId);
+    const topic = this.store.getTopic(t.topicId);
+    return m && !m.removed && (!topic?.memberIds || topic.memberIds.includes(m.id)) ? m.id : undefined;
   }
 
   /** 只引用已存在的任务，依赖边永远指向更早的节点，不会成环。 */
@@ -2335,10 +2423,21 @@ export class Hub implements HubApi, RunnerHost {
     if (t.cancelled || t.proposed) throw new Error("已取消或待确认的任务不能改派或更改进度");
     if (patch.dependsOn && patch.dependsOn.length) throw new Error("只能解除已有前置条件，新依赖请在建任务时指定");
     if (t.waitingForDeps && patch.status && patch.status !== "todo") throw new Error("前置任务还没完成");
-    const next: Task = { ...t, ...patch, updatedAt: Date.now() };
+    const { reviewerId: reviewerPatch, ...rest } = patch;
+    const next: Task = { ...t, ...rest, updatedAt: Date.now() };
     if (t.status === "blocked" && patch.status && patch.status !== "blocked" && (t.reviewRounds ?? 0) > 2) next.reviewRounds = 0;
-    if (patch.ownerId !== undefined && t.reviewerId && t.status === "review") throw new Error("验收中不能改派，请先结束验收");
-    if (patch.ownerId !== undefined) this.taskPlan(t.groupId, t.topicId, next.ownerId, [], t.reviewerId);
+    const live = this.liveReviewer(t);
+    if (patch.ownerId !== undefined && live && t.status === "review") throw new Error("验收中不能改派，请先结束验收");
+    if (reviewerPatch !== undefined && t.reviewerId && this.runners.get(t.reviewerId)?.hasReviewWake(t.id)) throw new Error("验收人正在核对，等它这一轮结束再换");
+    if (reviewerPatch) {
+      if (!next.ownerId) throw new Error("先指派负责人，再选验收人");
+      next.reviewerId = this.taskPlan(t.groupId, t.topicId, next.ownerId, [], reviewerPatch).reviewerId;
+      if (next.reviewerId !== t.reviewerId) next.reviewRounds = 0;
+    } else if (reviewerPatch === null || (patch.ownerId !== undefined && !live)) {
+      // 不再指定，或者验收人已经离群 / 不在话题里：改派时顺手去掉
+      delete next.reviewerId;
+    }
+    if (patch.ownerId !== undefined) this.taskPlan(t.groupId, t.topicId, next.ownerId, [], next.ownerId ? next.reviewerId : undefined);
     this.store.saveTask(next);
     this.emit({ type: "task", task: next });
     if (patch.status && patch.status !== t.status) {
@@ -2353,7 +2452,12 @@ export class Hub implements HubApi, RunnerHost {
       });
     }
     if (next.status === "done" || patch.dependsOn) this.releaseReady(t.groupId);
-    if (next.reviewerId && next.status === "review" && t.status !== "review") this.wakeReviewer(next);
+    if (reviewerPatch !== undefined && next.reviewerId !== t.reviewerId) {
+      this.system(t.groupId, t.topicId, next.reviewerId
+        ? `${next.code} 验收人改为 ${this.nameOf(next.reviewerId)}`
+        : `${next.code} 不再指定验收人${next.status === "review" ? "，请你在任务卡上直接验收" : "，负责人做完即算完成"}`);
+    }
+    if (next.reviewerId && next.status === "review" && (t.status !== "review" || next.reviewerId !== t.reviewerId)) this.wakeReviewer(next);
     if (patch.ownerId !== undefined && patch.ownerId !== t.ownerId && next.ownerId) {
       const ev = this.system(t.groupId, t.topicId, `${next.code} 改派给 ${this.nameOf(next.ownerId)}`);
       this.applyTaskScope(next);

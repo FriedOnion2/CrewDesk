@@ -467,6 +467,38 @@ test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长�
   assert.equal(specForPrompt("短的"), "短的");
 });
 
+test("SPEC 超过 8000 字：自动派「压缩 SPEC.md」给能写的成员；同一时间只派一个，做完一天内不再派", async () => {
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Sol", async (c) => c.say("[不发言]"));
+  adapter.scripts.set("Mia", async (c) => c.say("[不发言]"));
+  // Sol 是主持人但只读，压缩任务应落到能写的 Mia
+  const { hub, group, idOf, sysTexts } = await setup([draft("Sol", { roleIds: ["host"] }), draft("Mia", { permissionTier: "workspace" })], adapter, undefined, 0);
+  const path = join(group.rootDir, "SPEC.md");
+  const long = Array.from({ length: 700 }, (_, i) => `- 第 ${i} 条：一些已经过时的进度说明`).join("\n");
+  const compactTasks = () => (hub as unknown as { store: { listTasks(id: string): import("../src/shared/types.js").Task[] } }).store.listTasks(group.id).filter((t) => t.title === "压缩 SPEC.md");
+  try {
+    writeFileSync(path, readFileSync(path, "utf8") + "\n" + long + "\n");
+    await waitFor(() => compactTasks().length === 1, 8000, "派了压缩任务");
+    const t = compactTasks()[0]!;
+    assert.equal(t.ownerId, idOf("Mia"));
+    assert.ok(t.acceptance.includes("8,000 字以内"));
+    assert.ok(sysTexts().some((x) => x.includes("超过 8,000 字") && x.includes("Mia")));
+    await waitFor(() => adapter.promptsOf("Mia").some((x) => x.includes("压缩 SPEC.md")), 5000, "叫醒了 Mia");
+    // 还没做完时 SPEC 又变长：不再派第二个
+    writeFileSync(path, readFileSync(path, "utf8") + "- 再加一行\n");
+    await new Promise((r) => setTimeout(r, 4000));
+    assert.equal(compactTasks().length, 1);
+    // 做完了但还是超长：一天内不再派
+    await hub.updateTask(t.id, { status: "done" });
+    writeFileSync(path, readFileSync(path, "utf8") + "- 又加一行\n");
+    await new Promise((r) => setTimeout(r, 4000));
+    assert.equal(compactTasks().length, 1);
+  } finally {
+    await hub.close();
+  }
+});
+
 test("@你：成员 @用户 的话进「等你处理」并提醒；你在话题里回话或点知道了就消掉", async () => {
   const adapter = new FakeAdapter();
   let turns = 0;
@@ -567,6 +599,35 @@ test("@你：回一条只消一条——点回复只消那条；直接回话只�
     await hub.sendMessage(group.id, topicId, "备份一下");
     assert.deepEqual(await pending(), [q2], "直接回话只消最近一条");
   } finally {
+    await hub.close();
+  }
+});
+
+test("主持人 @ 的成员没回话、你中途又跟主持人说过话：不再多叫主持人一轮", async () => {
+  const adapter = new FakeAdapter();
+  let hostTurns = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  adapter.scripts.set("Lead", async (c) => {
+    hostTurns++;
+    if (hostTurns === 1) await c.tool("post_message", { text: "Sol 看一下日志", mentions: ["Sol"] });
+    else c.say("[不发言]");
+  });
+  adapter.scripts.set("Sol", async (c) => {
+    await gate;
+    c.say("[不发言]");
+  });
+  const { hub, group, topicId } = await setup([draft("Lead", { roleIds: ["host"] }), draft("Sol")], adapter, undefined, 0);
+  try {
+    await hub.sendMessage(group.id, topicId, "开始吧");
+    await waitFor(() => adapter.promptsOf("Sol").length === 1, 5000, "Sol 开工");
+    await hub.sendMessage(group.id, topicId, "顺便说一下，今天先不发版");
+    await waitFor(() => hostTurns === 2, 5000, "主持人看到插话");
+    release();
+    await new Promise((r) => setTimeout(r, 800));
+    assert.equal(hostTurns, 2, "Sol 没回话、主持人已经看过：不再叫回");
+  } finally {
+    release();
     await hub.close();
   }
 });

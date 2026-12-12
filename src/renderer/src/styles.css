@@ -6348,3 +6348,21 @@ button.queue.on {
 .task-progress progress { width: 100%; height: 6px; accent-color: var(--accent); }
 .task-progress .team-row { gap: 5px; }
 .task-progress [aria-pressed=true] { background: var(--accent); color: white; }
+
+/* 任务卡上的验收人：可以换人或不再指定 */
+.task-reviewer select {
+  display: inline-block;
+  width: auto;
+  max-width: 160px;
+  height: 20px;
+  min-height: 0;
+  line-height: 18px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 2px;
+  margin-left: 2px;
+}
+.task-reviewer.gone select { color: var(--warn); }

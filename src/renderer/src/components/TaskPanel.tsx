@@ -19,6 +19,35 @@ async function cancel(t: Task, ownerName: string | undefined): Promise<void> {
   if (ok) fire("cancelTask", t.id);
 }
 
+/** 任务卡上的验收人：没做完时能换人或不再指定；验收人离群会标出来 */
+function ReviewerPick({ t, snap }: { t: Task; snap: GroupSnapshot }) {
+  const topic = snap.topics.find((x) => x.id === t.topicId);
+  const inTopic = (id: string) => !topic?.memberIds || topic.memberIds.includes(id);
+  const current = snap.members.find((m) => m.id === t.reviewerId);
+  const gone = !current || current.removed || !inTopic(current.id);
+  const name = memberName(snap.members, t.reviewerId!) + (gone ? "（已不在话题里）" : "");
+  if (t.proposed || t.cancelled || t.status === "done" || !t.ownerId) return <>验收人：{name}</>;
+  const candidates = snap.members.filter((m) => !m.removed && m.id !== t.ownerId && inTopic(m.id));
+  const change = async (v: string) => {
+    if (!v && !(await confirmDialog({
+      title: `${t.code} 不再指定验收人？`,
+      message: t.status === "review" ? "这个任务正等验收，之后由你在任务卡上直接改状态。" : "负责人做完就算完成，不再经过独立验收。",
+      okText: "不再指定",
+    }))) return;
+    fire("updateTask", t.id, { reviewerId: v || null });
+  };
+  return (
+    <label className={cx("task-reviewer", gone && "gone")}>
+      验收人：
+      <select aria-label="验收人" value={t.reviewerId} onChange={(e) => void change(e.target.value)}>
+        {gone && <option value={t.reviewerId}>{name}</option>}
+        {candidates.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+        <option value="">不再指定</option>
+      </select>
+    </label>
+  );
+}
+
 function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; activeTopicId: string | null }) {
   const topic = snap.topics.find((x) => x.id === t.topicId);
   const owner = t.ownerId ? snap.members.find((m) => m.id === t.ownerId) : undefined;
@@ -76,7 +105,7 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
             }}>解除依赖</button>}
           </div>}
           {t.status === "review" && !t.reviewerId && !t.proposed && <div className="task-acc">未指定独立验收人</div>}
-          {t.reviewerId && <div className="task-acc">验收人：{memberName(snap.members, t.reviewerId)}
+          {t.reviewerId && <div className="task-acc"><ReviewerPick t={t} snap={snap} />
             {t.reviewRounds ? ` · 已退回 ${t.reviewRounds} 次` : ""}
             {t.evidence && <details><summary>提交证据</summary>{t.evidence}</details>}
             {t.feedback && <details open={t.status === "blocked"}><summary>验收反馈</summary>{t.feedback}</details>}

@@ -1613,3 +1613,121 @@ test("CC Switch 重启后切回原配置续接原会话，配置被相同内容�
     assert.equal((await again.getSnapshot(group.id)).runtimes[0]?.configStale, undefined);
   } finally { await again.close(); }
 });
+
+test("升级：旧版 API 成员的会话（只记 inherit / clean）认回来续接，不清上下文", async () => {
+  const adapter = new FakeAdapter();
+  const { hub, group, topicId, idOf } = await setup([draft("Agent")], { adapter, useGit: false });
+  const id = idOf("Agent");
+  try {
+    await hub.sendMessage(group.id, topicId, "@Agent 第一轮");
+    await waitFor(() => hub.store.getMemberState(id).turns === 1);
+    const before = hub.store.getMemberState(id);
+    const legacy = before.sessionMode!;
+    assert.ok(legacy === "clean" || legacy === "inherit");
+    const sessionId = before.cliSessionId;
+    assert.ok(sessionId);
+    // 升级后同一个成员被认成 API 接入：模式多了 :api: 后缀
+    (hub as unknown as { sessionMode: () => string }).sessionMode = () => legacy + ":api:abc123";
+    await hub.sendMessage(group.id, topicId, "@Agent 第二轮");
+    await waitFor(() => hub.store.getMemberState(id).turns === 2);
+    assert.equal(adapter.log.starts.at(-1)?.resume, sessionId, "续接原会话");
+    assert.equal(hub.store.getMemberState(id).sessionMode, legacy + ":api:abc123");
+  } finally { await hub.close(); }
+});
+
+test("升级：旧版记的配置修改时间不当成「改过」，之后真改了照常提醒", async () => {
+  const ccHome = tmp("awg-legacy-stamp-");
+  const rules = join(ccHome, "rules.md");
+  writeFileSync(rules, "规则 v1");
+  const adapter = new FakeAdapter();
+  const { hub, group, topicId, idOf, events } = await setup([draft("Agent", { inheritPersonalSetup: true })], { adapter, useGit: false, ccHome });
+  const id = idOf("Agent");
+  const warns = () => events.filter((e) => e.kind === "system" && /本机配置在它开会话以后改过/.test((e.payload as { text: string }).text));
+  try {
+    await hub.sendMessage(group.id, topicId, "@Agent 第一轮");
+    await waitFor(() => hub.store.getMemberState(id).turns === 1);
+    const s = hub.store.getMemberState(id);
+    assert.equal(typeof s.config?.stamp[rules], "string");
+    // 模拟旧版留下的数字时间戳
+    s.config!.stamp[rules] = 1_700_000_000_000;
+    hub.store.saveMemberState(s);
+    (hub as unknown as { runners: Map<string, { state: typeof s }> }).runners.get(id)!.state = s;
+    await hub.sendMessage(group.id, topicId, "@Agent 第二轮");
+    await waitFor(() => hub.store.getMemberState(id).turns === 2);
+    assert.equal(warns().length, 0, "升级不误报");
+    assert.equal(typeof hub.store.getMemberState(id).config?.stamp[rules], "string", "换成了指纹");
+    writeFileSync(rules, "规则 v2");
+    await hub.sendMessage(group.id, topicId, "@Agent 第三轮");
+    await waitFor(() => hub.store.getMemberState(id).turns === 3);
+    assert.equal(warns().length, 1, "真改了照常提醒");
+  } finally { await hub.close(); }
+});
+
+test("协作：交了验收后急停，解冻时重新叫验收人，任务不会卡在待验收", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Maker", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "review", note: "产物 out.txt" }); });
+  adapter.scripts.set("Check", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "done", note: "核对通过" }); });
+  const { hub, group, topicId, idOf } = await setup([draft("Maker"), draft("Check")], { adapter, useGit: false });
+  try {
+    await hub.pauseMember(idOf("Check"), true);
+    const t = await hub.createTask(group.id, { title: "产物", topicId, ownerId: idOf("Maker"), reviewerId: idOf("Check"), acceptance: "", scopeGlobs: [] });
+    await waitFor(() => hub.store.getTask(t.id)?.status === "review", 5000, "交验收");
+    await hub.emergencyStop(group.id);
+    await hub.pauseMember(idOf("Check"), false);
+    assert.equal(adapter.promptsOf("Check").length, 0);
+    await hub.unfreeze(group.id);
+    await waitFor(() => hub.store.getTask(t.id)?.status === "done", 5000, "解冻后验收");
+    assert.equal(adapter.promptsOf("Check").length, 1);
+  } finally { await hub.close(); }
+});
+
+test("协作：软件重启后放行前置已完成的任务、叫回待验收的验收人", async () => {
+  const dbPath = join(tmp("awg-resume-db-"), "hub.db");
+  const adapter = new FakeAdapter();
+  const { hub, group, topicId, idOf } = await setup([draft("Maker"), draft("Check"), draft("Next")], { adapter, useGit: false, dbPath });
+  const input = { topicId, title: "前置", ownerId: null, acceptance: "", scopeGlobs: [] };
+  await hub.pauseMember(idOf("Maker"), true);
+  const first = await hub.createTask(group.id, input);
+  const second = await hub.createTask(group.id, { ...input, title: "后续", ownerId: idOf("Next"), dependsOn: [first.id] });
+  const reviewed = await hub.createTask(group.id, { ...input, title: "验收中", ownerId: idOf("Maker"), reviewerId: idOf("Check") });
+  // 模拟关软件前一刻：上游刚标完成、负责人刚交验收，收尾还没跑
+  hub.store.saveTask({ ...hub.store.getTask(first.id)!, status: "done" });
+  hub.store.saveTask({ ...hub.store.getTask(reviewed.id)!, status: "review", evidence: "清单在 docs/" });
+  await hub.close();
+  const again = new Hub({ dbPath, adapters: [adapter], modelsFile: join(tmp("awg-resume-m-"), "m.json"), watchModels: false });
+  await again.start();
+  try {
+    await waitFor(() => adapter.promptsOf("Next").length === 1, 5000, "放行下游");
+    assert.equal(again.store.getTask(second.id)?.waitingForDeps, false);
+    await waitFor(() => adapter.promptsOf("Check").length === 1, 5000, "叫回验收人");
+    assert.match(adapter.promptsOf("Check")[0]!, /清单在 docs\//);
+  } finally { await again.close(); }
+});
+
+test("协作：验收人离群后任务能改派、交接、清负责人，也能换或不再指定验收人", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("Check2", async (c) => { await c.tool("update_task", { taskId: "T-1", status: "done", note: "新验收人通过" }); });
+  const { hub, group, topicId, idOf } = await setup([draft("Maker"), draft("Check"), draft("Next"), draft("Check2")], { adapter, useGit: false });
+  try {
+    await hub.pauseMember(idOf("Maker"), true);
+    await hub.pauseMember(idOf("Next"), true);
+    const t = await hub.createTask(group.id, { title: "产物", topicId, ownerId: idOf("Maker"), reviewerId: idOf("Check"), acceptance: "", scopeGlobs: [] });
+    await hub.removeMember(idOf("Check"));
+    // 原来会报「请选择与负责人不同的验收人」
+    await hub.handOff({ fromId: idOf("Maker"), toId: idOf("Next") });
+    assert.equal(hub.store.getTask(t.id)?.ownerId, idOf("Next"));
+    assert.equal(hub.store.getTask(t.id)?.reviewerId, undefined, "离群的验收人顺手去掉");
+    const u = await hub.createTask(group.id, { title: "另一件", topicId, ownerId: idOf("Maker"), reviewerId: idOf("Next"), acceptance: "", scopeGlobs: [] });
+    await hub.updateTask(u.id, { ownerId: null });
+    assert.equal(hub.store.getTask(u.id)?.ownerId, null, "有验收人也能清负责人");
+    await assert.rejects(hub.updateTask(u.id, { reviewerId: idOf("Check2") }), /先指派负责人/);
+    // 换验收人：任务正等验收时叫新验收人
+    hub.store.saveTask({ ...hub.store.getTask(t.id)!, status: "review", reviewerId: idOf("Maker") });
+    await hub.updateTask(t.id, { reviewerId: idOf("Check2") });
+    await waitFor(() => hub.store.getTask(t.id)?.status === "done", 5000, "新验收人通过");
+    // 不再指定
+    await hub.updateTask(u.id, { ownerId: idOf("Maker") });
+    await hub.updateTask(u.id, { reviewerId: null });
+    assert.equal(hub.store.getTask(u.id)?.reviewerId, undefined);
+  } finally { await hub.close(); }
+});

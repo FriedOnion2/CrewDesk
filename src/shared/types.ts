@@ -378,7 +378,7 @@ export interface ArtifactPayload {
 export const PORT_BLOCK = 10;
 /** 主持人 @ 成员后自动把回复交回给主持人，每条消息链最多几次（防止没人发话时一直转下去） */
 /** SPEC 全文长度提醒阈值，不截断 */
-export const MAX_SPEC_CHARS = 12_000;
+export const MAX_SPEC_CHARS = 8_000;
 export const MAX_HOST_COLLECT_WAKES = 6;
 /** schedule_wake 最远能约多久以后（分钟） */
 export const MAX_SCHEDULE_WAKE_MIN = 720;
@@ -787,7 +787,8 @@ export interface HubApi {
 
   // 任务与产物
   createTask(groupId: string, input: { topicId: string; title: string; ownerId: string | null; acceptance: string; scopeGlobs: string[]; dependsOn?: string[]; reviewerId?: string }): Promise<Task>;
-  updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs" | "dependsOn">>): Promise<Task>;
+  /** reviewerId：换验收人；null 表示不再指定（之后由你直接验收） */
+  updateTask(taskId: string, patch: Partial<Pick<Task, "title" | "ownerId" | "status" | "acceptance" | "scopeGlobs" | "dependsOn">> & { reviewerId?: string | null }): Promise<Task>;
   /** confirm 模式下确认或撤回主持人提议的任务 */
   confirmTask(taskId: string, accept: boolean): Promise<void>;
   /** 取消一个没做完的任务：负责人在做的话会收到通知停下 */
