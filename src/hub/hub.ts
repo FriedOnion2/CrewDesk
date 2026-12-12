@@ -1,6 +1,6 @@
 // Hub：群、成员、事件流的总管。界面只跟它说话（HubApi），成员经群聊 MCP 跟它说话（GroupBackend）。
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { groupRules } from "../core/base-session.js";
 import type { ProviderAdapter } from "../core/types.js";
@@ -162,6 +162,8 @@ const MAX_HOST_TASK_WAKES = 3;
 
 /** 主持人 @ 了成员后最多等多久就把已有的回复交给它（有人一直没回时） */
 const COLLECT_MAX_WAIT_MS = 30 * 60_000;
+/** 多久看一眼各群的 SPEC.md 变没变 */
+const SPEC_POLL_MS = 3_000;
 
 interface ReplyCollect {
   hostId: string;
@@ -289,10 +291,34 @@ export class Hub implements HubApi, RunnerHost {
       else this.saveScheduledWake(w.memberId, null);
     }
     if (this.opts.watchModels !== false) void this.watcher.start().then(() => this.refreshCli(), () => undefined);
+    // 成员直接改 SPEC.md（不经过 Hub）：每隔几秒看一眼文件变没变，变了就推给界面
+    this.specTimer = setInterval(() => this.checkSpecs(), SPEC_POLL_MS);
+    this.specTimer.unref?.();
+  }
+
+  /** 各群 SPEC.md 上次看到的修改时间和大小 */
+  private specSeen = new Map<string, string>();
+  private specTimer: ReturnType<typeof setInterval> | undefined;
+
+  private checkSpecs(): void {
+    for (const g of this.store.listGroups()) {
+      if (g.status !== "active") continue;
+      let sig = "";
+      try {
+        const st = statSync(join(g.rootDir, "SPEC.md"));
+        sig = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        sig = "none";
+      }
+      const prev = this.specSeen.get(g.id);
+      this.specSeen.set(g.id, sig);
+      if (prev !== undefined && prev !== sig) this.emit({ type: "spec", groupId: g.id, spec: readSpec(g.rootDir) });
+    }
   }
 
   async close(): Promise<void> {
     this.watcher.stop();
+    if (this.specTimer) clearInterval(this.specTimer);
     for (const t of this.wakeTimers.values()) clearTimeout(t);
     this.wakeTimers.clear();
     for (const c of this.collects.values()) clearTimeout(c.timer);

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DispatchMode, GroupSnapshot, Topic } from "../../../shared/types.js";
-import { DISPATCH_LABEL } from "../../../shared/types.js";
+import { DISPATCH_LABEL, MAX_SPEC_CHARS } from "../../../shared/types.js";
 import { confirmDialog, fire, hub } from "../actions";
 import { dispatch, useApp } from "../store";
 import { cx, initials, memberColor, shortPath } from "../util";
@@ -498,9 +498,15 @@ function TopicDialog({ snap, onClose }: { snap: GroupSnapshot; onClose: () => vo
   );
 }
 
+function fmtChars(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k 字` : `${n} 字`;
+}
+
 function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
   const [open, setOpen] = useState(false);
   const specLines = spec ? spec.split("\n").length : 0;
+  const specChars = spec.trim().length;
+  const tooLong = specChars > MAX_SPEC_CHARS;
   const goalLine = goal.split("\n")[0] ?? "";
   return (
     <div className={cx("pin", open && "open")}>
@@ -508,7 +514,13 @@ function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
         <IPin size={14} />
         <span className="pin-label">目标</span>
         <span className="pin-goal">{goalLine || "建群时没写目标"}</span>
-        <span className="pin-spec mono">SPEC.md{specLines ? ` · ${specLines} 行` : " · 暂无"}</span>
+        <span
+          className={cx("pin-spec mono", tooLong && "over")}
+          title={tooLong ? `SPEC.md 有 ${specChars} 字，每次叫醒成员只注入前 ${MAX_SPEC_CHARS} 字，后面的成员看不到。让成员把过时内容挪到别的文件。` : `每次叫醒成员都会注入 SPEC.md（最多 ${MAX_SPEC_CHARS} 字）`}
+        >
+          SPEC.md{specLines ? ` · ${specLines} 行 · ${fmtChars(specChars)}` : " · 暂无"}
+          {tooLong && " · 超长"}
+        </span>
         <IChevronDown size={14} className="pin-chev" />
       </button>
       {open && (

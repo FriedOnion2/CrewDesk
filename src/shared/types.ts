@@ -317,6 +317,8 @@ export interface ArtifactPayload {
 /** 每位写代码成员分到的端口个数 */
 export const PORT_BLOCK = 10;
 /** 主持人 @ 成员后自动把回复交回给主持人，每条消息链最多几次（防止没人发话时一直转下去） */
+/** 每次叫醒成员时 SPEC.md 最多注入这么多字，超出的部分成员看不到（要自己去读文件） */
+export const MAX_SPEC_CHARS = 8_000;
 export const MAX_HOST_COLLECT_WAKES = 6;
 /** schedule_wake 最远能约多久以后（分钟） */
 export const MAX_SCHEDULE_WAKE_MIN = 720;

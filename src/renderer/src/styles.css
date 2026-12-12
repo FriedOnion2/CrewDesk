@@ -1721,6 +1721,10 @@ input[type="radio"] {
   flex: none;
   font-size: 11px;
 }
+.pin-spec.over {
+  color: var(--warn);
+  font-weight: 600;
+}
 .pin-chev {
   transition: transform 0.15s;
 }

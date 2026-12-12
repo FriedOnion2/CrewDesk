@@ -1,4 +1,5 @@
 // 唤醒成员时喂给它什么：角色卡 + SPEC + 增量摘要 + 任务 + 这次为什么叫你。
+import { MAX_SPEC_CHARS } from "../shared/types.js";
 import type {
   ApprovalPayload,
   ArtifactPayload,
@@ -15,7 +16,6 @@ import { isApiProviderId } from "../shared/api-providers.js";
 const MAX_DIGEST_EVENTS = 40;
 const MAX_DIGEST_CHARS = 12_000;
 const MAX_EVENT_CHARS = 800;
-const MAX_SPEC_CHARS = 8_000;
 
 export function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -137,10 +137,21 @@ export interface WakeContext {
   workspaceNote: string;
 }
 
+/** SPEC 太长时只放前一段，并说清楚被截了多少、去哪看全文、该怎么改 */
+export function specForPrompt(spec: string): string {
+  const s = spec.trim();
+  if (!s) return "（还没有 SPEC）";
+  if (s.length <= MAX_SPEC_CHARS) return s;
+  // 截在整行处，别把一行切一半
+  const cut = s.lastIndexOf("\n", MAX_SPEC_CHARS);
+  const head = s.slice(0, cut > MAX_SPEC_CHARS / 2 ? cut : MAX_SPEC_CHARS);
+  return `${head}\n\n（SPEC.md 共 ${s.length} 字，这里只放了前 ${head.length} 字，后面的你这次看不到。需要时直接读项目根目录的 SPEC.md 全文。SPEC 是共享白板：只留现在有效的内容，控制在 ${MAX_SPEC_CHARS} 字以内；过时的和过程记录挪到别的文件，别往里追加流水账。）`;
+}
+
 export function buildWakePrompt(c: WakeContext): string {
   const parts = [
     `[角色卡]\n${c.roleCard}`,
-    `[SPEC.md]\n${c.spec.trim() ? clip(c.spec.trim(), MAX_SPEC_CHARS) : "（还没有 SPEC）"}`,
+    `[SPEC.md]\n${specForPrompt(c.spec)}`,
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
   ];
   if (c.tasks.length) {
