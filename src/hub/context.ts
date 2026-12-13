@@ -18,6 +18,10 @@ import { isApiProviderId } from "../shared/api-providers.js";
 const MAX_DIGEST_EVENTS = 40;
 const MAX_DIGEST_CHARS = 12_000;
 const MAX_EVENT_CHARS = 800;
+/** 叫醒你的那几条消息在提示里放多长：基本就是全文 */
+export const TRIGGER_EVENT_CHARS = 4_000;
+/** read_history 一条消息最多返回多长：成员主动要看全文 */
+export const FULL_EVENT_CHARS = 20_000;
 
 export function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -29,8 +33,8 @@ function clip(s: string, n: number): string {
   return s.length <= n ? s : `${s.slice(0, n)}…（截断，共 ${s.length} 字）`;
 }
 
-/** 一条事件在增量摘要里的一行；不适合放进摘要的返回 null */
-export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string): string | null {
+/** 一条事件在增量摘要里的一行；不适合放进摘要的返回 null。maxChars：消息正文最多放多长 */
+export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string, maxChars = MAX_EVENT_CHARS): string | null {
   const who = e.memberId === null ? (e.kind === "system" ? "系统" : "用户") : nameOf(e.memberId);
   switch (e.kind) {
     case "message": {
@@ -38,7 +42,13 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
       if (p.recalledAt) return `#${e.id} ${who}：（这条已撤回，别按它做）`;
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
       const opts = p.options?.length ? `\n  给用户的选项：${p.options.map((o, i) => `${i + 1}. ${o}`).join("；")}${p.userReply ? `\n  用户回：${clip(p.userReply, 200)}` : "（用户还没回）"}` : "";
-      return `#${e.id} ${who}：${p.text ? clip(p.text, MAX_EVENT_CHARS) : "（只发了附件）"}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
+      // 截短的消息说清楚怎么看全文：read_history 返回全文
+      const body = !p.text
+        ? "（只发了附件）"
+        : p.text.length <= maxChars
+          ? p.text
+          : `${p.text.slice(0, maxChars)}…（截断，共 ${p.text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1)）`;
+      return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }
     case "artifact": {
       const p = e.payload as ArtifactPayload;
@@ -94,7 +104,7 @@ export function digestWithIds(
   const required = new Set(mustShow.map((e) => e.id));
   const rows = events
     .filter((e) => e.memberId !== selfId)
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, required.has(e.id) ? TRIGGER_EVENT_CHARS : MAX_EVENT_CHARS) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   let kept = rows.slice(-MAX_DIGEST_EVENTS);
   while (kept.length > 1 && kept.map((r) => r.line).join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
@@ -106,7 +116,7 @@ export function digestWithIds(
   ];
   const extra = [...new Map([...priority, ...mustShow].map((e) => [e.id, e])).values()]
     .filter((e) => !ids.has(e.id))
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf) }))
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, required.has(e.id) ? TRIGGER_EVENT_CHARS : MAX_EVENT_CHARS) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   for (const r of extra) ids.add(r.id);
   const omitted = rows.filter((r) => !ids.has(r.id)).length;

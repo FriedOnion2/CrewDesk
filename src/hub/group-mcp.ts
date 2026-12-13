@@ -303,7 +303,7 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "read_history",
     description:
-      "按序号读取群里的记录（你所在话题）。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
+      "按序号读取群里的记录（你所在话题）。消息返回全文：提示里被截短的消息，用 since=序号-1、limit=1 看原文。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
     shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional() },
     run: (b, who, { since, limit, includeMeta }: { since?: number; limit?: number; includeMeta?: boolean }) =>
       b.readHistory(who, since, limit ?? 20, includeMeta ?? false).then((items) => JSON.stringify(items)),

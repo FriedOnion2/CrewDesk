@@ -499,6 +499,36 @@ test("SPEC 超过 8000 字：自动派「压缩 SPEC.md」给能写的成员；�
   }
 });
 
+test("长消息：叫醒你的给全文；别人的截短，read_history 能读到全文", async () => {
+  const adapter = new FakeAdapter();
+  const longSol = "Sol 的长评审：" + "乙".repeat(1500) + "【Sol 结尾】";
+  const longUser = "@Mia 这是给你的长说明：" + "丙".repeat(1500) + "【用户结尾】";
+  const prompts: string[] = [];
+  let history = "";
+  adapter.scripts.set("Sol", async (c) => {
+    await c.tool("post_message", { text: longSol });
+  });
+  adapter.scripts.set("Mia", async (c) => {
+    prompts.push(c.prompt);
+    const m = /read_history\(since=(\d+), limit=1\)/.exec(c.prompt);
+    if (m) history = await c.tool("read_history", { since: Number(m[1]), limit: 1 });
+    c.say("[不发言]");
+  });
+  const { hub, group, topicId } = await setup([draft("Sol", { roleIds: ["host"] }), draft("Mia")], adapter, undefined, 0);
+  try {
+    await hub.sendMessage(group.id, topicId, "@Sol 写一段长评审");
+    await new Promise((r) => setTimeout(r, 1500));
+    await hub.sendMessage(group.id, topicId, longUser);
+    await waitFor(() => prompts.length === 1, 8000, "叫醒 Mia");
+    assert.ok(prompts[0]!.includes("【用户结尾】"), "叫醒它的消息给全文");
+    assert.ok(!prompts[0]!.includes("【Sol 结尾】"), "别人的长消息在提示里截短");
+    await waitFor(() => history.length > 0, 5000, "读 read_history");
+    assert.ok(history.includes("【Sol 结尾】"), "read_history 给全文");
+  } finally {
+    await hub.close();
+  }
+});
+
 test("一轮时限：等你批准的时间不算在内，批完接着算；一直没人批，等到上限才打断", async () => {
   const adapter = new FakeAdapter();
   const decisions: string[] = [];

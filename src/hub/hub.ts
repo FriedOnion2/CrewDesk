@@ -53,7 +53,7 @@ import {
 } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { RemoteServer, type RemoteBackend, type RemoteItem } from "./remote.js";
-import { digestLine } from "./context.js";
+import { digestLine, FULL_EVENT_CHARS } from "./context.js";
 import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.js";
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
@@ -3378,7 +3378,8 @@ export class Hub implements HubApi, RunnerHost {
         : this.store.listEvents(r.member.groupId, { topicId, limit });
     const skippedByKind: Record<string, number> = {};
     const items = events.flatMap((e) => {
-      const line = digestLine(e, (id) => this.nameOf(id));
+      // 主动翻记录就是要看原文：消息给全文（摘要里的消息超过 800 字会截短）
+      const line = digestLine(e, (id) => this.nameOf(id), FULL_EVENT_CHARS);
       if (!line) skippedByKind[e.kind] = (skippedByKind[e.kind] ?? 0) + 1;
       return line ? [{ id: e.id, kind: e.kind, text: line }] : [];
     });

@@ -69,6 +69,19 @@ test("精简摘要：200 组混合事件中，只有非触发的自动批准记�
   }
 });
 
+test("摘要：叫醒你的长消息给全文，其他长消息截短并说明怎么看全文", () => {
+  const base = { topicId: "t", groupId: "g", hops: 0, rootId: null, createdAt: 0 };
+  const long = (tag: string) => tag + "甲".repeat(1500) + "【结尾】";
+  const events: GroupEvent[] = [
+    { ...base, id: 7, memberId: "a", kind: "message", payload: { text: long("旁人"), mentions: [] } },
+    { ...base, id: 8, memberId: "b", kind: "message", payload: { text: long("叫你"), mentions: ["self"] } },
+  ];
+  const { text } = digestWithIds(events, "self", (id) => id ?? "用户", [events[1]!]);
+  const [other, trigger] = text.split("\n");
+  assert.match(other!, /^#7 a：旁人甲+…（截断，共 1506 字；要看全文用 read_history\(since=6, limit=1\)）$/);
+  assert.ok(trigger!.startsWith("#8 b：叫你") && trigger!.endsWith("【结尾】"), "叫醒你的消息不截断");
+});
+
 test("SPEC 精确去重只修改请求视图，版本变化、伪造标题和用户插话不会丢失", async () => {
   const { buildWakePrompt, verifyPrompt } = await import("../src/hub/context.js");
   const { compactSpecs } = await import("../src/adapters/api/neutral.js");
