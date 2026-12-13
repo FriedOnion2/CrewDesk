@@ -23,6 +23,8 @@ export interface FakeCtx {
   write(rel: string, content: string): void;
   /** CLI 自己的工具调用（不是群聊工具），比如 Read、shell */
   cli(name: string, input: Record<string, unknown>, ok?: boolean): void;
+  /** CLI 自己的工具调用开始了、还没返回（比如跑着的长命令）；调返回的函数算返回 */
+  cliOpen(name: string, input: Record<string, unknown>): () => void;
   /** CLI 自己的权限请求，等 Hub 批复 */
   cliApproval(action: string): Promise<"allow" | "deny">;
   /** 这一轮以出错结束（CLI 报错） */
@@ -110,6 +112,11 @@ class FakeSession extends BaseSession {
         const callId = `cli-${++this.seq}`;
         this.emit({ kind: "tool_call", callId, name, input, viaGroupMcp: false });
         this.emit({ kind: "tool_result", callId, ok, summary: "ok" });
+      },
+      cliOpen: (name, input) => {
+        const callId = `cli-${++this.seq}`;
+        this.emit({ kind: "tool_call", callId, name, input, viaGroupMcp: false });
+        return () => this.emit({ kind: "tool_result", callId, ok: true, summary: "ok" });
       },
       cliApproval: (action) =>
         new Promise((resolve) => {

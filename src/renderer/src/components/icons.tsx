@@ -71,6 +71,7 @@ export const IPin = svg(
   </>,
 );
 export const IChevronRight = svg(<path d="m6 3.5 4.5 4.5L6 12.5" />);
+export const IChevronLeft = svg(<path d="M10 3.5 5.5 8l4.5 4.5" />);
 export const IChevronDown = svg(<path d="M3.5 6 8 10.5 12.5 6" />);
 export const ICheck = svg(<path d="m3 8.5 3.25 3.25L13 5" />);
 export const IX = svg(<path d="m4 4 8 8M12 4l-8 8" />);

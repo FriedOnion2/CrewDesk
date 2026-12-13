@@ -138,6 +138,8 @@ export interface HubOptions {
   /** 测试用：继承模式下成员会读哪些本机配置文件（默认按接入方式找 ~/.codex、~/.claude） */
   personalConfigFiles?: (providerId: string) => string[];
   ccHome?: string;
+  /** 测试用：跳数用完的 @ 等多久补叫（默认 DEFER_QUIET_MS） */
+  deferQuietMs?: number;
   /** 测试用：一轮时限里的「一分钟」有多长（默认 60 秒） */
   turnMinuteMs?: number;
 }
@@ -180,6 +182,8 @@ const MAX_HOST_TASK_WAKES = 3;
 
 /** 主持人 @ 了成员后最多等多久就把已有的回复交给它（有人一直没回时） */
 const COLLECT_MAX_WAIT_MS = 30 * 60_000;
+/** 跳数用完的 @ 等链上安静多久再补叫 */
+export const DEFER_QUIET_MS = 90_000;
 /** 「等你处理」里成员 @ 你的留几天、通知留几小时 */
 const INBOX_MENTION_DAYS = 7;
 const INBOX_NOTICE_HOURS = 24;
@@ -208,6 +212,16 @@ function specCompactAcceptance(size: number, target: number): string {
 }
 /** 上一个压缩任务建了不到这么久，就不再派新的（压完还超长也不会连着派） */
 const SPEC_COMPACT_COOLDOWN_MS = 24 * 3600_000;
+
+interface DeferredWake {
+  groupId: string;
+  memberId: string;
+  topicId: string;
+  rootId: number;
+  eventIds: number[];
+  authors: string[];
+  timer: NodeJS.Timeout;
+}
 
 interface ReplyCollect {
   hostId: string;
@@ -266,6 +280,10 @@ export class Hub implements HubApi, RunnerHost {
   private readonly collects = new Map<number, ReplyCollect>();
   /** 每条消息链已经自动把回复交回主持人几次 */
   private readonly hostCollectWakes = new Map<number, number>();
+  /** 跳数用完没叫醒的 @：链上安静一会儿后补叫一次（键是「成员:消息链」） */
+  private readonly deferredWakes = new Map<string, DeferredWake>();
+  /** 已经补叫过的「成员:消息链」：同一条链同一个人只补一次，防止 AI 之间来回客套刷屏 */
+  private readonly deferredDone = new Set<string>();
   /** schedule_wake 约好的定时器（每位成员最多一个） */
   private readonly wakeTimers = new Map<string, NodeJS.Timeout>();
   /** 你没发话以来，每位成员自己约了几次回来 */
@@ -550,6 +568,8 @@ export class Hub implements HubApi, RunnerHost {
     this.wakeTimers.clear();
     for (const c of this.collects.values()) clearTimeout(c.timer);
     this.collects.clear();
+    for (const d of this.deferredWakes.values()) clearTimeout(d.timer);
+    this.deferredWakes.clear();
     await this.remote.stop();
     for (const r of this.runners.values()) await r.dispose({ keepWriterWorktree: true });
     this.runners.clear();
@@ -849,7 +869,7 @@ export class Hub implements HubApi, RunnerHost {
     this.selfWakes.set(m.id, streak + 1);
     this.saveScheduledWake(m.id, w);
     this.armScheduledWake(w);
-    this.system(g.id, w.topicId, `⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at)} 的约定）` : ""}`);
+    this.system(g.id, w.topicId, `⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at)} 的约定）` : ""}`, "info", { fold: "schedule", memberId: m.id });
     return `好的，Hub 会在 ${hm(at)}（${Math.round(minutes)} 分钟后）叫醒你。现在可以结束这一轮了，不用在这一轮里等着。`;
   }
 
@@ -878,7 +898,7 @@ export class Hub implements HubApi, RunnerHost {
     const p = ev.payload as ApprovalPayload;
     if (p.decision) return;
     try {
-      this.system(g.id, ev.topicId, `自动通过 #${eventId}：${m.name} 的「${p.safeSummary ?? approvalSummary(p.action, p.source === "mcp" ? "" : p.detail)}」`);
+      this.system(g.id, ev.topicId, `自动通过 #${eventId}：${m.name} 的「${p.safeSummary ?? approvalSummary(p.action, p.source === "mcp" ? "" : p.detail)}」`, "info", { fold: "auto-approve", memberId: m.id });
     } catch {
       return;
     }
@@ -953,13 +973,18 @@ export class Hub implements HubApi, RunnerHost {
     const author = this.nameOf(event.memberId);
     const rootId = event.rootId ?? event.id;
     // 送达状态：叫醒的记「排队中」，跳数用完的记「没叫醒」
+    // 跳数用完的 @ 不直接丢：同一条链同一个人还没补叫过的，等链上安静了补叫一次
+    const deferred = group.hopLimit > 0 ? decision.suppressed.filter((id) => !this.deferredDone.has(`${id}:${rootId}`)) : [];
+    const dropped = decision.suppressed.filter((id) => !deferred.includes(id));
     if (decision.wake.length || decision.suppressed.length) {
       const cur = (this.store.getEvent(event.id)?.payload as MessagePayload | undefined) ?? p;
       const delivery: Record<string, DeliveryState> = { ...(cur.delivery ?? {}) };
       for (const id of decision.wake) delivery[id] = "queued";
-      for (const id of decision.suppressed) delivery[id] = "suppressed";
+      for (const id of deferred) delivery[id] = "deferred";
+      for (const id of dropped) delivery[id] = "suppressed";
       this.patchEvent(event.id, { ...cur, delivery });
     }
+    for (const id of deferred) this.deferWake(group, event, id, rootId);
     for (const id of decision.wake) {
       const directlyMentioned = mentioned.some((t) => t.memberIds.includes(id));
       const reason = plan ? `用户在 #${event.id} 发来请求。协作方式：${plan.label}。${plan.instruction}` :
@@ -973,10 +998,66 @@ export class Hub implements HubApi, RunnerHost {
       this.runners.get(id)?.wake({ kind: "message", topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id });
     }
     if (event.memberId && event.memberId === group.hostMemberId && decision.wake.length) this.startCollect(group, event, decision.wake, rootId);
-    if (decision.suppressed.length) {
-      const who = decision.suppressed.map((id) => this.nameOf(id)).join("、");
-      this.system(group.id, event.topicId, `${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，没有唤醒；它们下次醒来时会看到`);
+    if (deferred.length) {
+      const who = deferred.map((id) => this.nameOf(id)).join("、");
+      this.system(group.id, event.topicId, `${author} @ 了 ${who}，这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，先不叫醒；链上安静 ${Math.round(DEFER_QUIET_MS / 1000)} 秒后补叫一次`);
     }
+    if (dropped.length) {
+      const who = dropped.map((id) => this.nameOf(id)).join("、");
+      this.system(group.id, event.topicId, `${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，${group.hopLimit > 0 ? "而且已经补叫过一次，" : ""}没有唤醒；它们下次醒来时会看到`);
+    }
+  }
+
+  /** 记下一条被跳数挡住的 @；同一个人同一条链再有新的就并进去、重新计时 */
+  private deferWake(group: Group, event: GroupEvent, memberId: string, rootId: number): void {
+    const key = `${memberId}:${rootId}`;
+    const cur = this.deferredWakes.get(key);
+    if (cur) clearTimeout(cur.timer);
+    const d: DeferredWake = cur ?? { groupId: group.id, memberId, topicId: event.topicId, rootId, eventIds: [], authors: [], timer: undefined! };
+    if (!d.eventIds.includes(event.id)) d.eventIds.push(event.id);
+    const author = this.nameOf(event.memberId);
+    if (!d.authors.includes(author)) d.authors.push(author);
+    d.timer = setTimeout(() => this.fireDeferredWake(key), this.opts.deferQuietMs ?? DEFER_QUIET_MS);
+    d.timer.unref?.();
+    this.deferredWakes.set(key, d);
+  }
+
+  private fireDeferredWake(key: string): void {
+    const d = this.deferredWakes.get(key);
+    if (!d) return;
+    this.deferredWakes.delete(key);
+    const g = this.store.getGroup(d.groupId);
+    const runner = this.runners.get(d.memberId);
+    const setState = (state: DeliveryState, ids = d.eventIds) => {
+      for (const id of ids) {
+        const ev = this.store.getEvent(id);
+        const p = ev?.payload as MessagePayload | undefined;
+        if (!ev || ev.kind !== "message" || p?.delivery?.[d.memberId] !== "deferred") continue;
+        this.patchEvent(id, { ...p, delivery: { ...p.delivery, [d.memberId]: state } });
+      }
+    };
+    if (!g || g.status !== "active" || g.frozen || !runner || runner.member.removed) {
+      setState("suppressed");
+      return;
+    }
+    this.deferredDone.add(key);
+    // 这期间它因为别的事醒过、已经在提示里看到了这些消息：不用再补叫
+    const unseen = d.eventIds.filter((id) => !runner.hasReceived(id));
+    setState("done", d.eventIds.filter((id) => !unseen.includes(id)));
+    if (!unseen.length) return;
+    d.eventIds = unseen;
+    setState("queued");
+    const ids = d.eventIds.map((id) => `#${id}`).join("、");
+    // 补叫这一跳之后这条链就到顶了：它可以回话、可以 @ 一次人，再往下的 AI 互相 @ 不会再叫醒
+    runner.wake({
+      kind: "message",
+      topicId: d.topicId,
+      reason: `${d.authors.join("、")} 在 ${ids} 里 @ 了你；当时这条消息链的 AI 互相 @ 已达 ${g.hopLimit} 跳上限没有叫醒你，现在链上安静了，补叫你一次，请回应（这条链在你之后只剩 1 跳）`,
+      rootId: d.rootId,
+      hops: Math.max(0, g.hopLimit - 1),
+      triggerEventId: d.eventIds.at(-1)!,
+      triggerIds: [...d.eventIds],
+    });
   }
 
   async createDiffCard(runner: MemberRunner, title: string, note: string | undefined): Promise<GroupEvent | null> {
@@ -1038,13 +1119,13 @@ export class Hub implements HubApi, RunnerHost {
     return t;
   }
 
-  private system(groupId: string, topicId: string | undefined, text: string, level: "info" | "warn" | "error" = "info"): GroupEvent {
+  private system(groupId: string, topicId: string | undefined, text: string, level: "info" | "warn" | "error" = "info", fold?: Pick<SystemPayload, "fold" | "memberId">): GroupEvent {
     return this.appendEvent({
       groupId,
       topicId: topicId ?? this.mainTopic(groupId).id,
       memberId: null,
       kind: "system",
-      payload: { text, level },
+      payload: { text, level, ...fold },
       rootId: null,
       hops: 0,
     });
@@ -2249,6 +2330,32 @@ export class Hub implements HubApi, RunnerHost {
     if (r.paused === paused) return;
     r.setPaused(paused);
     this.system(m.groupId, undefined, paused ? `已暂停 ${m.name}：排队的唤醒留着，继续之前不开新的一轮` : `${m.name} 继续干活`);
+  }
+
+  /** 同一份接入配置（同一个 CLI、同一个 CC Switch 线路或 API 地址）共用一份余额 */
+  private billingKey(m: Member): string {
+    return m.providerId + "|" + this.sessionMode(m).replace(/^(?:inherit|clean):?/, "");
+  }
+
+  quotaExhausted(m: Member, message: string, topicId: string): boolean {
+    const key = this.billingKey(m);
+    const same = this.store.listMembers(m.groupId).filter((x) => !x.removed && this.billingKey(x) === key);
+    const fresh = same.filter((x) => {
+      const r = this.runners.get(x.id);
+      if (!r || r.paused) return false;
+      r.setPaused(true);
+      return true;
+    });
+    if (!fresh.length) return false;
+    const names = fresh.map((x) => x.name).join("、");
+    const why = message.replace(/\s+/g, " ").slice(0, 200);
+    this.system(
+      m.groupId,
+      topicId,
+      `${m.name} 用的接入余额或额度不够了（${why}）。已暂停 ${names}，排队的唤醒都留着、不会再白跑；充值或在「模型与接入」换个配置后，在成员卡上点「已暂停」或菜单里的「继续干活」`,
+      "error",
+    );
+    return true;
   }
 
   async resetMemberSession(memberId: string): Promise<void> {

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime, MessagePayload } from "../../../shared/types.js";
+import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime, MessagePayload, SystemPayload } from "../../../shared/types.js";
 import { loadEarlier } from "../actions";
 import { useApp, type StreamState } from "../store";
 import { cx, fmtDay, fmtFull, fmtHM, initials, providerLabel } from "../util";
@@ -41,6 +41,15 @@ function unitKey(u: Unit): string {
  * - 同一作者、5 分钟内连续的发言并成一组，只显示一次头像和名字；
  * - 系统消息、任务更新、讨论卡、日期分隔单独成行。
  */
+/** 例行的系统记录（自动通过、约回来时间）：不单独占一行。旧版本记的自动通过没带标记，按文字认 */
+function foldOf(ev: GroupEvent): SystemPayload | undefined {
+  if (ev.kind !== "system") return undefined;
+  const p = ev.payload as SystemPayload;
+  if (p.fold) return p;
+  if (/^自动通过 #\d+：/.test(p.text)) return { ...p, fold: "auto-approve" };
+  return undefined;
+}
+
 function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
   const units = buildUnits(events, typing);
 
@@ -48,6 +57,14 @@ function buildRows(events: GroupEvent[], typing: StreamState[]): Row[] {
   let block: Extract<Row, { t: "block" }> | null = null;
   let lastDay = "";
   for (const u of units) {
+    const fold = u.t === "ev" ? foldOf(u.ev) : undefined;
+    // 自动通过：权限卡上已经写了，不再插一行把成员的发言块切断
+    if (fold?.fold === "auto-approve") continue;
+    // 约回来时间：挂在这位成员正在显示的发言块末尾，成了一行小字
+    if (fold?.fold === "schedule" && block && fold.memberId && block.memberId === fold.memberId) {
+      block.units.push(u);
+      continue;
+    }
     const at = unitTime(u);
     const day = new Date(at).toDateString();
     if (day !== lastDay && u.t !== "stream") {
@@ -108,6 +125,8 @@ function UnitBody({ u, ctx, live }: { u: Unit; ctx: EvCtx; live: boolean }) {
       return <ArtifactCard ev={ev} ctx={ctx} />;
     case "approval":
       return <ApprovalCard ev={ev} ctx={ctx} />;
+    case "system":
+      return <div className="u-fold-note">{(ev.payload as SystemPayload).text}</div>;
     default:
       return null;
   }

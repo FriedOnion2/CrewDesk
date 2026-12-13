@@ -1584,6 +1584,37 @@ input[type="radio"] {
 .tabs > .skel {
   margin: 0 8px 12px 4px;
 }
+/* 话题超出宽度时两端的滚动箭头：贴住可见区边缘，盖在标签上面，不占位置 */
+.tabs-arrow {
+  position: sticky;
+  z-index: 2;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 36px;
+  color: var(--ink-3);
+}
+.tabs-arrow:hover {
+  color: var(--ink);
+}
+.tabs-arrow.left {
+  left: -20px;
+  margin-left: -20px;
+  margin-right: -12px;
+  justify-content: flex-start;
+  padding-left: 6px;
+  background: linear-gradient(to right, var(--bg) 60%, transparent);
+}
+.tabs-arrow.right {
+  right: -16px;
+  margin-left: -32px;
+  margin-right: -16px;
+  justify-content: flex-end;
+  padding-right: 6px;
+  background: linear-gradient(to left, var(--bg) 60%, transparent);
+}
 .tab {
   position: relative;
   display: inline-flex;
@@ -5250,6 +5281,9 @@ input[type="radio"] {
 .receipt.r-suppressed {
   color: var(--warn-text);
 }
+.receipt.r-deferred {
+  color: var(--ink-3);
+}
 
 /* 等你处理 */
 .inbox-btn .inbox-count {
@@ -6366,3 +6400,11 @@ button.queue.on {
   margin-left: 2px;
 }
 .task-reviewer.gone select { color: var(--warn); }
+
+/* 挂在成员发言块里的例行记录（约回来时间） */
+.u-fold-note {
+  font-size: 12px;
+  color: var(--ink-4);
+  line-height: 18px;
+  padding: 1px 0;
+}

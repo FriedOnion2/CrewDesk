@@ -49,6 +49,7 @@ import type {
   DeliveryState,
   ProviderView,
   Role,
+  SystemPayload,
   Task,
   ToolCallPayload,
   Topic,
@@ -523,9 +524,12 @@ class MockHub implements HubApi {
       { ...r, hops: 2, createdAt: tick() },
     );
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "执行命令", detail: "npm test -- store", source: "cli", decision: "allow", auto: true, decidedAt: t + 20_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
+    // 自动通过的审计记录：群里不单独占一行（权限卡上已经写了「自动通过」）
+    this.addEvent(g.id, main.id, null, "system", { text: "自动通过：Astra 的「执行命令：npm test -- store」", level: "info", fold: "auto-approve", memberId: astra.id } satisfies SystemPayload, { ...r, hops: 0, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "写文件", detail: "src/auth/session.ts", source: "cli", decision: "allow", auto: true, decidedAt: t + 21_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "执行命令", detail: "npm install zod\n（需要联网）", source: "cli" } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
     this.addEvent(g.id, main.id, astra.id, "approval", { action: "删除目录", detail: "rm -rf src/legacy", source: "mcp", decision: "deny", decidedAt: t + 30_000 } satisfies ApprovalPayload, { ...r, hops: 2, createdAt: tick() });
+    this.addEvent(g.id, main.id, null, "system", { text: "⏰ Astra 约了 30 分钟后（15:40）回来：看 CI 跑完没有", level: "info", fold: "schedule", memberId: astra.id } satisfies SystemPayload, { ...r, hops: 0, createdAt: tick() });
     tick(2);
     const o = { ...r, hops: 2 };
     this.addEvent(g.id, main.id, opus.id, "worklog", { text: "对照 T-3 的验收条件看 diff，再让子代理查一遍边界情况" }, { ...o, createdAt: t });

@@ -658,11 +658,18 @@ function withContext(u: Usage | undefined, ctx: { used: number; size: number } |
   return { ...(u ?? {}), contextTokens: ctx.used, ...(ctx.size ? { contextWindow: ctx.size } : {}) };
 }
 
-function toUsage(res: acp.PromptResponse): Usage | undefined {
+/**
+ * 群匠里「入」统一含缓存命中（和 Claude、Codex 一致）。ACP 没说 inputTokens 含不含缓存，
+ * agy 报的是不含的（缓存读常常是 inputTokens 的几十倍）：缓存读比输入还多、或 totalTokens 能对上「输入+缓存+输出」时补回去。
+ */
+export function toUsage(res: Pick<acp.PromptResponse, "usage">): Usage | undefined {
   const u = res.usage;
   if (!u) return undefined;
+  const read = u.cachedReadTokens ?? 0;
+  const write = u.cachedWriteTokens ?? 0;
+  const exclusive = read + write > 0 && (read > u.inputTokens || (u.totalTokens ?? 0) >= u.inputTokens + read + write + u.outputTokens);
   return {
-    inputTokens: u.inputTokens,
+    inputTokens: exclusive ? u.inputTokens + read + write : u.inputTokens,
     outputTokens: u.outputTokens,
     cachedInputTokens: u.cachedReadTokens ?? undefined,
   };

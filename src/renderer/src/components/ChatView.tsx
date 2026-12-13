@@ -12,7 +12,7 @@ import { EventStream } from "./EventStream";
 import { FilePreviewHost } from "./FilesPanel";
 import { InboxButton } from "./Inbox";
 import { SearchButton } from "./Search";
-import { IArchive, IChevronDown, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop, IUsers } from "./icons";
+import { IArchive, IChevronDown, IChevronLeft, IChevronRight, IDiscuss, IFolder, IGear, IHash, IPin, IPlus, IRail, ISnow, IStop, IUsers } from "./icons";
 import { Markdown } from "./Markdown";
 
 export function ChatView({ snap, railOpen, onToggleRail }: { snap: GroupSnapshot; railOpen: boolean; onToggleRail: () => void }) {
@@ -148,7 +148,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
               <input type="number" min={0} max={10} step={1} value={hop} onChange={(e) => setHop(e.target.value)} />
               <span>跳</span>
             </div>
-            <em className="hint">你 @ 成员算第 1 跳。设成 3 时：你 @ 主持人 → 主持人 @ 实现者 → 实现者 @ 主持人汇报都能叫醒，再往下 @ 就停；你随时手动 @ 会开一条新链。0 表示只有你的 @ 能叫醒人。</em>
+            <em className="hint">你 @ 成员算第 1 跳。设成 3 时：你 @ 主持人 → 主持人 @ 实现者 → 实现者 @ 主持人汇报都能叫醒，再往下 @ 先不叫醒，等链上安静 90 秒后补叫一次（同一条链同一个人只补一次）；你随时手动 @ 会开一条新链。0 表示只有你的 @ 能叫醒人。</em>
           </label>
           <label className="field">
             <span className="label">单轮超时</span>
@@ -156,7 +156,7 @@ function GroupSettings({ snap, onArchive }: { snap: GroupSnapshot; onArchive?: (
               <input type="number" min={1} max={240} step={1} value={timeout} onChange={(e) => setTimeoutMin(e.target.value)} />
               <span>分钟</span>
             </div>
-            <em className="hint">到时自动打断这一轮。</em>
+            <em className="hint">成员连续这么久没出字、没调工具才打断；跑着的长命令不算没动静。一直在干活的一轮最多跑 3 倍时长。</em>
           </label>
           <label className="check">
             <input type="checkbox" checked={wakeHost} onChange={(e) => setWakeHost(e.target.checked)} />
@@ -345,7 +345,43 @@ function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string |
   const discs = snap.topics.filter((t) => t.discussionId);
   const active = snap.topics.find((t) => t.id === activeId);
   const canInvite = !!active?.memberIds && !active.discussionId && snap.members.some((m) => !m.removed && !active.memberIds!.includes(m.id));
-  const tab = (t: (typeof snap.topics)[number]) => {
+  // 话题多了会超出宽度：滚轮横向滚动、两端箭头、切换时把当前话题滚进可见区
+  const navRef = useRef<HTMLElement>(null);
+  const [edge, setEdge] = useState({ l: false, r: false });
+  useEffect(() => {
+    const el = navRef.current;
+    if (!el) return;
+    const measure = () => {
+      const l = el.scrollLeft > 1;
+      const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setEdge((p) => (p.l === l && p.r === r ? p : { l, r }));
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || el.scrollWidth <= el.clientWidth) return;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+      el.scrollLeft += e.deltaY * unit;
+      e.preventDefault();
+    };
+    measure();
+    el.addEventListener("scroll", measure, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: false });
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    for (const c of Array.from(el.children)) ro.observe(c);
+    return () => {
+      el.removeEventListener("scroll", measure);
+      el.removeEventListener("wheel", onWheel);
+      ro.disconnect();
+    };
+  }, [snap.topics.length, canInvite]);
+  useEffect(() => {
+    navRef.current?.querySelector<HTMLElement>(".tab.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeId]);
+  const page = (dir: 1 | -1) => {
+    const el = navRef.current;
+    if (el) el.scrollBy({ left: dir * Math.max(120, el.clientWidth * 0.6), behavior: "smooth" });
+  };
+  const tab =(t: (typeof snap.topics)[number]) => {
     const d = t.discussionId ? snap.discussions.find((x) => x.id === t.discussionId) : undefined;
     const who = t.memberIds ? `成员：${t.memberIds.map((id) => snap.members.find((m) => m.id === id)?.name ?? "?").join("、")}` : "全员";
     const live = d && isLive(d.status);
@@ -377,7 +413,12 @@ function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string |
     );
   };
   return (
-    <nav className="tabs" role="tablist" aria-label="话题">
+    <nav className="tabs" role="tablist" aria-label="话题" ref={navRef}>
+      {edge.l && (
+        <button className="tabs-arrow left" onClick={() => page(-1)} title="往左看更多话题" aria-label="往左滚动话题">
+          <IChevronLeft size={14} />
+        </button>
+      )}
       {normal.map(tab)}
       {discs.length > 0 && <span className="tabs-sep" />}
       {discs.map(tab)}
@@ -385,6 +426,11 @@ function TopicTabs({ snap, activeId }: { snap: GroupSnapshot; activeId: string |
         <IPlus size={14} />
         话题
       </button>
+      {edge.r && (
+        <button className="tabs-arrow right" onClick={() => page(1)} title="往右看更多话题" aria-label="往右滚动话题">
+          <IChevronRight size={14} />
+        </button>
+      )}
       {creating && <TopicDialog snap={snap} onClose={() => setCreating(false)} />}
       {inviting && active && <TopicInviteDialog snap={snap} topic={active} onClose={() => setInviting(false)} />}
     </nav>

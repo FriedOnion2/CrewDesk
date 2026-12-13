@@ -65,12 +65,17 @@ function incompatibleHistory(message: string): boolean {
 }
 const TRANSIENT_ERROR =
   /overloaded|over capacity|capacity|rate.?limit|too many requests|\b(429|500|502|503|504|529)\b|temporarily unavailable|try again later|stream disconnected|stream (error|closed)|bad_response_status_code|upstream|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|fetch failed|network error|服务繁忙|过载|限流|网络错误/i;
+/** 余额或额度用完（不是限流）：重试没用，要你充值或换配置 */
+export const QUOTA_ERROR =
+  /quota is not enough|insufficient[_ ]?(?:quota|balance|credits?|funds)|credit balance is too low|exceeded your current quota|out of credits|payment required|\b402\b|billing (?:hard )?limit|余额不足|额度不足|余额已用完|额度已用完|额度用完|欠费/i;
 /** CLI 临时错误最多自动重试几次，每次等多久 */
 /** 上下文占到窗口的多少时提醒；降到多少以下再重新计 */
 const CONTEXT_WARN = 0.85;
 const CONTEXT_REARM = 0.7;
 const fmtK = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`);
 
+/** 一直在干活的一轮最多跑「时限 × 这个倍数」 */
+export const TURN_HARD_CAP = 3;
 export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 
 interface TurnCtx {
@@ -111,6 +116,10 @@ interface TurnCtx {
   /** 这一轮开始的时间 */
   sent?: boolean;
   startedAt: number;
+  /** 最近一次有动静（出字、想、调工具、工具返回、批完）的时间：没动静超过时限才打断 */
+  lastActivity: number;
+  /** 调了还没返回的工具（比如跑着的长命令）：跑着的时候不算没动静，只受总上限约束 */
+  openTools: Set<string>;
   /** 这一轮各次 turn_end 报的用量合计；一次都没报就是 undefined */
   usage?: { input: number; output: number; cached: number; complete: boolean };
   /** 这一轮用 update_task 改过的任务 id（按先后） */
@@ -154,6 +163,8 @@ export interface RunnerHost {
   prepareWorktree(m: Member, cwd: string): Promise<void>;
   /** 一轮的时限（毫秒）；等你批准的时间不算在内，但最多多等 approvalWaitMaxMs */
   turnLimits(g: Group): { turnMs: number; approvalWaitMaxMs: number };
+  /** 接入报余额或额度不够：暂停用同一份配置的成员，在群里说一次；返回有没有新暂停的 */
+  quotaExhausted(m: Member, message: string, topicId: string): boolean;
   /** 为某个任务叫醒的一轮超时或出错了、任务还没做完：Hub 决定提醒你还是再叫一次 */
   taskTurnAborted(m: Member, taskId: string, why: "timeout" | "error"): void;
   /** 这一轮的用量算到哪个任务上 */
@@ -387,6 +398,7 @@ export class MemberRunner {
     if (!t || t !== token || !t.approvalsOpen) return;
     t.approvalsOpen -= 1;
     if (!t.approvalsOpen) t.approvalMs = (t.approvalMs ?? 0) + Date.now() - (t.approvalSince ?? Date.now());
+    t.lastActivity = Date.now();
   }
 
   isTurnForTask(taskId: string): boolean {
@@ -577,7 +589,7 @@ export class MemberRunner {
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false, startedAt: Date.now() };
+      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -597,32 +609,34 @@ export class MemberRunner {
         manualApproval: core.some((n) => n.manualApproval),
       };
       this.lastPrompt = receipt;
-      // 时限只算干活的时间：等你批准时停表（最多多等 approvalWaitMaxMs），批完接着算
+      // 时限按「没动静」算：连续 turnMs 没出字、没调工具才打断；长命令跑着不算没动静。
+      // 一直在干活也有总上限（时限的 TURN_HARD_CAP 倍）。等你批准时停表（最多多等 approvalWaitMaxMs）
       const { turnMs, approvalWaitMaxMs } = this.host.turnLimits(group);
       const ctx = this.turn;
       const startedAt = Date.now();
+      const poll = Math.min(Math.max(Math.round(turnMs / 8), 20), 15_000);
       const check = (): void => {
         if (this.turn !== ctx) return;
         const now = Date.now();
         const waiting = ctx.approvalsOpen ? now - (ctx.approvalSince ?? now) : 0;
         const waited = (ctx.approvalMs ?? 0) + waiting;
-        const left = startedAt + turnMs + Math.min(waited, approvalWaitMaxMs) - now;
-        if (left > 0) {
-          this.turnTimer = setTimeout(check, Math.max(left, 50));
+        const minute = turnMs / Math.max(1, group.turnTimeoutMin);
+        const min = (ms: number) => Math.max(1, Math.round(ms / minute));
+        const worked = now - startedAt - Math.min(waited, approvalWaitMaxMs);
+        const idle = now - ctx.lastActivity;
+        let why: string | undefined;
+        if (waiting && waited >= approvalWaitMaxMs) why = `${m.name} 等你批准等了 ${min(waited)} 分钟没人处理，已打断这一轮`;
+        else if (worked >= turnMs * TURN_HARD_CAP) why = `${m.name} 这一轮已经干了 ${min(worked)} 分钟（上限是时限 ${group.turnTimeoutMin} 分钟的 ${TURN_HARD_CAP} 倍），已自动打断${waited >= minute ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`;
+        else if (!ctx.approvalsOpen && !ctx.openTools.size && idle >= turnMs) why = `${m.name} 这一轮已经 ${min(idle)} 分钟没有动静（没出字也没调工具），超过时限 ${group.turnTimeoutMin} 分钟，已自动打断`;
+        if (!why) {
+          this.turnTimer = setTimeout(check, poll);
           return;
         }
         ctx.timedOut = true;
-        const min = (ms: number) => Math.max(1, Math.round(ms / 60_000));
-        this.system(
-          waiting && waited >= approvalWaitMaxMs
-            ? `${m.name} 等你批准等了 ${min(waited)} 分钟没人处理，已打断这一轮`
-            : `${m.name} 这一轮超过 ${group.turnTimeoutMin} 分钟，已自动打断${waited >= 60_000 ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`,
-          "warn",
-          req.topicId,
-        );
+        this.system(why, "warn", req.topicId);
         void session.interrupt().catch(() => undefined);
       };
-      this.turnTimer = setTimeout(check, turnMs);
+      this.turnTimer = setTimeout(check, poll);
       try {
         this.turn.sent = true;
         await session.sendTurn(prompt, span);
@@ -655,6 +669,13 @@ export class MemberRunner {
       else this.host.markDelivery(triggersOf(req), m.id, "failed");
       // CLI 报厂商繁忙、还没开始干活：等一会儿自动重试（API 成员在请求层已经重试过，不再套一层）。
       // 已经动过手、但只读过东西（没发言、没改文件、没出卡片）也能安全重跑（SPEC P2-10）
+      // 余额或额度用完：不重试，暂停用同一份配置的成员，等你充值后点继续
+      if (!t?.timedOut && !t?.interrupted && QUOTA_ERROR.test(msg)) {
+        this.runtime.lastError = msg;
+        this.host.quotaExhausted(m, msg, req.topicId);
+        await this.disposeSession();
+        return 0;
+      }
       const delay = CLI_RETRY_DELAYS_MS[attempt];
       if (delay && !t?.timedOut && !t?.interrupted && TRANSIENT_ERROR.test(msg) && !isApiProviderId(m.providerId)) {
         const readOnly = started && !!t && (await this.turnWasReadOnly(t));
@@ -1104,6 +1125,11 @@ export class MemberRunner {
   private onAgentEvent(ev: StampedEvent): void {
     const t = this.turn;
     const req = t?.req;
+    if (t && ev.kind !== "status" && ev.kind !== "session") {
+      t.lastActivity = Date.now();
+      if (ev.kind === "tool_call") t.openTools.add(ev.callId);
+      else if (ev.kind === "tool_result") t.openTools.delete(ev.callId);
+    }
     switch (ev.kind) {
       case "status":
         this.runtime.state = ev.state;

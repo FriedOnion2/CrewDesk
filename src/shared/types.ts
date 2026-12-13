@@ -128,7 +128,7 @@ export interface Group {
   dispatchMode: DispatchMode;
   /** 每条人类消息最多引出几跳 AI 互相 @（新群默认 3；你的 @ 算第 1 跳） */
   hopLimit: number;
-  /** 单轮超时（分钟），到时自动打断 */
+  /** 单轮超时（分钟）：连续这么久没动静就打断；一直在干活最多跑 TURN_HARD_CAP 倍 */
   turnTimeoutMin: number;
   /**
    * 成员把任务标为完成或卡住时叫醒主持人（每条消息链最多 3 次，防止来回循环）。
@@ -363,7 +363,7 @@ export interface MessagePayload {
   delivery?: Record<string, DeliveryState>;
 }
 
-export type DeliveryState = "queued" | "working" | "replied" | "done" | "failed" | "suppressed" | "cancelled";
+export type DeliveryState = "queued" | "working" | "replied" | "done" | "failed" | "suppressed" | "deferred" | "cancelled";
 
 /** 存好的附件 */
 export interface Attachment {
@@ -494,6 +494,12 @@ export interface ApprovalPayload {
 export interface SystemPayload {
   text: string;
   level?: "info" | "warn" | "error";
+  /**
+   * 例行记录，群里默认不单独占一行：auto-approve 是自动通过的审计（权限卡上已经写了「自动通过」），
+   * schedule 是成员约回来时间（成员卡上有），挂在 memberId 那位成员的发言块里
+   */
+  fold?: "auto-approve" | "schedule";
+  memberId?: string;
   /** 「等你处理」里的通知点过知道了 */
   userAckAt?: number;
 }

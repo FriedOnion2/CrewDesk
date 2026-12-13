@@ -71,6 +71,7 @@ const DELIVERY_LABEL: Record<DeliveryState, string> = {
   done: "已处理",
   failed: "没跑完",
   suppressed: "没叫醒",
+  deferred: "稍后补叫",
   cancelled: "已取消",
 };
 const DELIVERY_HINT: Record<DeliveryState, string> = {
@@ -80,6 +81,7 @@ const DELIVERY_HINT: Record<DeliveryState, string> = {
   done: "处理完了，但没在群里公开回话（比如只改了文件或只更新了任务）",
   failed: "那一轮出错或被打断了，看群里的系统提示；可以再 @ 它一次",
   suppressed: "AI 互相 @ 的跳数用完了，没有叫醒；它下次醒来会看到",
+  deferred: "AI 互相 @ 的跳数用完了，先不叫醒；等这条消息链安静一会儿会补叫它一次",
   cancelled: "你取消了这次唤醒，或急停清掉了排队；它下次醒来仍会在记录里看到这条消息",
 };
 
