@@ -1865,10 +1865,10 @@ test("手动不派、确认不先跑，忽略同名手工任务", async () => {
   const check = () => (hub as unknown as { checkSpecs(): void }).checkSpecs();
   try {
     await hub.createTask(group.id, { title: "压缩 SPEC.md 前评估", ownerId: null, topicId, scopeGlobs: [], acceptance: "" });
-    writeFileSync(join(group.rootDir, "SPEC.md"), "字".repeat(8001));
+    writeFileSync(join(group.rootDir, "SPEC.md"), "字".repeat(12001));
     check();
     assert.equal(hub.store.listTasks(group.id).length, 1);
-    await hub.updateGroup(group.id, { dispatchMode: "confirm" });
+    await hub.updateGroup(group.id, { dispatchMode: "confirm", specCompact: "suggest" });
     check();
     const review = hub.store.listTasks(group.id).find((t) => t.systemKind === "spec-review")!;
     assert.ok(review.proposed && review.ownerId === idOf("Agent"));
@@ -1932,4 +1932,103 @@ test("v6 用量表升级保留记录并支持新增审批和排队计时", () =>
     assert.equal(store.usageSummary("g").total.input, 200);
     assert.equal(store.usageSummary("g").providers[0]!.approvalMs, 500);
   } finally { store.close(); }
+});
+
+test("SPEC 自动压缩：compact_spec 丢行或挪走约束会被拒，通过后写入、追加归档、任务完成，可一键还原", async () => {
+  const { hub, group, adapter, events } = await setup([draft("Agent")], { useGit: false });
+  const path = join(group.rootDir, "SPEC.md");
+  const done = Array.from({ length: 900 }, (_, i) => `- 第 ${i} 项已经做完：登录页样式调整`);
+  const source = ["# 项目", "## 目标", "做一个小工具", "## ★ 分工与在办", "- Agent：T-1 登录", "## 约定", "- 必须保留用户原件", "- 发布前跑全部测试", "## 已完成进度", ...done, ""].join("\n");
+  const slim = ["# 项目", "## 目标", "做一个小工具", "## ★ 分工与在办", "- Agent：T-1 登录", "## 约定", "1. 必须保留用户原件", "## 已完成进度", "已完成 900 项，见 SPEC-归档.md", ""].join("\n");
+  const results: string[] = [];
+  adapter.scripts.set("Agent", async (c) => {
+    const { version } = JSON.parse(await c.tool("read_spec", {}));
+    // 1. 丢了「发布前跑全部测试」和已完成进度
+    results.push(await c.tool("compact_spec", { version, spec: slim, archive: "" }));
+    // 2. 原文都在，但约束行只放进了归档、没说理由
+    const noRule = slim.replace("1. 必须保留用户原件\n", "");
+    results.push(await c.tool("compact_spec", { version, spec: noRule, archive: ["- 必须保留用户原件", "- 发布前跑全部测试", ...done].join("\n") }));
+    // 3. 版本不对
+    results.push(await c.tool("compact_spec", { version: "0".repeat(64), spec: slim, archive: "x" }));
+    // 4. 通过
+    results.push(await c.tool("compact_spec", { version, spec: slim, archive: ["- 发布前跑全部测试", ...done].join("\n") }));
+    c.say("[不发言]");
+  });
+  const check = () => (hub as unknown as { checkSpecs(): void }).checkSpecs();
+  try {
+    writeFileSync(path, source);
+    check();
+    await waitFor(() => results.length === 4, 8000, "交了四次");
+    assert.match(results[0]!, /没写入[\s\S]*发布前跑全部测试/);
+    assert.match(results[1]!, /没写入[\s\S]*含约束[\s\S]*必须保留用户原件/);
+    assert.match(results[2]!, /version/);
+    assert.match(results[3]!, /已写入/);
+    assert.equal(readFileSync(path, "utf8"), slim);
+    const archive = readFileSync(join(group.rootDir, "SPEC-归档.md"), "utf8");
+    assert.match(archive, /T-\d+ · 压缩前/);
+    assert.ok(archive.includes("第 899 项已经做完") && archive.includes("发布前跑全部测试"));
+    const task = hub.store.listTasks(group.id).find((t) => t.systemKind === "spec-compact")!;
+    assert.equal(task.status, "done");
+    const g = (await hub.getSnapshot(group.id)).group;
+    assert.equal(g.lastSpecCompaction?.beforeChars, source.length);
+    assert.equal(g.lastSpecCompaction?.afterChars, slim.length);
+    assert.ok(events.some((e) => e.kind === "system" && /Agent 压缩了 SPEC\.md/.test((e.payload as { text: string }).text)));
+    // 压缩后又改过：不带 force 不还原
+    writeFileSync(path, slim + "- 新加一行\n");
+    await assert.rejects(hub.restoreSpec(group.id), /又改过/);
+    await hub.restoreSpec(group.id, true);
+    assert.equal(readFileSync(path, "utf8"), source);
+    assert.ok((await hub.getSnapshot(group.id)).group.lastSpecCompaction?.restoredAt);
+    await assert.rejects(hub.restoreSpec(group.id), /没有可以还原/);
+    // 刚压缩过：一天内不再派
+    check();
+    assert.equal(hub.store.listTasks(group.id).filter((t) => t.systemKind === "spec-compact").length, 1);
+  } finally { await hub.close(); }
+});
+
+test("SPEC 压缩设置：不处理、上限可调；没有任务的成员不能用 compact_spec；设置越界报错", async () => {
+  const { hub, group, adapter, topicId } = await setup([draft("Agent")], { useGit: false });
+  const path = join(group.rootDir, "SPEC.md");
+  const check = () => (hub as unknown as { checkSpecs(): void }).checkSpecs();
+  let answer = "";
+  adapter.scripts.set("Agent", async (c) => {
+    const { version } = JSON.parse(await c.tool("read_spec", {}));
+    answer = await c.tool("compact_spec", { version, spec: "短", archive: "" });
+  });
+  try {
+    await hub.updateGroup(group.id, { specCompact: "off" });
+    writeFileSync(path, "字".repeat(13000));
+    check();
+    assert.equal(hub.store.listTasks(group.id).length, 0, "不处理");
+    await hub.updateGroup(group.id, { specCompact: "auto", specLimit: 20000 });
+    check();
+    assert.equal(hub.store.listTasks(group.id).length, 0, "没到调高的上限");
+    await assert.rejects(hub.updateGroup(group.id, { specLimit: 500 }), /SPEC 上限/);
+    await assert.rejects(hub.updateGroup(group.id, { userMessageCap: 100 }), /消息上限/);
+    await assert.rejects(hub.updateGroup(group.id, { specCompact: "always" as never }), /压缩方式/);
+    await hub.updateGroup(group.id, { specTarget: 50000 });
+    assert.equal((await hub.getSnapshot(group.id)).group.specTarget, 20000, "目标不超过上限");
+    await hub.sendMessage(group.id, topicId, "@Agent 试试");
+    await waitFor(() => answer !== "", 8000, "调用了 compact_spec");
+    assert.match(answer, /没有「压缩 SPEC\.md」任务/);
+    assert.equal(readFileSync(path, "utf8"), "字".repeat(13000));
+  } finally { await hub.close(); }
+});
+
+test("你的长消息超过上限：唤醒提示里留开头和结尾，中间可补读；0 不限", async () => {
+  const { hub, group, adapter, topicId } = await setup([draft("Agent")], { useGit: false });
+  const text = "@Agent 【开头】" + "甲".repeat(6000) + "【结尾】";
+  try {
+    await hub.updateGroup(group.id, { userMessageCap: 2000 });
+    await hub.sendMessage(group.id, topicId, text);
+    await waitFor(() => adapter.log.prompts.length === 1);
+    const prompt = adapter.log.prompts[0]!.prompt;
+    assert.ok(prompt.includes("【开头】") && prompt.includes("【结尾】"));
+    assert.match(prompt, /中间省略 \d+ 字，共 \d+ 字；要看全文用 read_history\(since=\d+, limit=1, offset=\d+\)/);
+    assert.ok(!prompt.includes("甲".repeat(3000)));
+    await hub.updateGroup(group.id, { userMessageCap: 0 });
+    await hub.sendMessage(group.id, topicId, text.replace("开头", "再来"));
+    await waitFor(() => adapter.log.prompts.length === 2);
+    assert.ok(adapter.log.prompts[1]!.prompt.includes(text.replace("开头", "再来")));
+  } finally { await hub.close(); }
 });

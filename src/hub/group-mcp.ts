@@ -46,6 +46,8 @@ export interface GroupBackend {
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
   readSpec?(who: Identity, offset: number, version?: string): Promise<unknown>;
+  /** 负责「压缩 SPEC.md」的成员交压缩稿：Hub 检查后写入 */
+  compactSpec?(who: Identity, args: { version: string; spec: string; archive: string; reason?: string }): Promise<string>;
   readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number): Promise<unknown>;
   /** 按关键词或 #序号搜群记录（只搜它所在的话题），from 是成员名或「用户」 */
   searchHistory(who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown>;
@@ -308,6 +310,16 @@ export const GROUP_TOOLS: GroupToolDef[] = [
     run: async (b, who, { offset, version }: { offset?: number; version?: string }) => {
       if (!b.readSpec) throw new Error("当前环境没有 SPEC");
       return JSON.stringify(await b.readSpec(who, offset ?? 0, version));
+    },
+  },
+  {
+    name: "compact_spec",
+    description:
+      "只给负责「压缩 SPEC.md」任务的成员用：一次交上压缩后的 SPEC 全文和挪出去的原文。version 用 read_spec 返回的。Hub 检查原文每一行都在 spec 或 archive 里（可以改写，原句要进 archive），含约束字眼的行和 ★ 标题要留在 spec 里（确实失效要挪走就在 reason 里说明），通过后写入 SPEC.md、把 archive 追加进 SPEC-归档.md、任务标完成；不通过会列出缺的行，改好再交。",
+    shape: { version: z.string().min(1), spec: z.string().min(1), archive: z.string(), reason: z.string().optional() },
+    run: (b, who, args: { version: string; spec: string; archive: string; reason?: string }) => {
+      if (!b.compactSpec) throw new Error("当前环境不能压缩 SPEC");
+      return b.compactSpec(who, args);
     },
   },
   {

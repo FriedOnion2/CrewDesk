@@ -1,6 +1,6 @@
 import { specPreview } from "../../../shared/spec.js";
 import { useEffect, useState } from "react";
-import type { GroupSnapshot, PromptReceipt, TeamNote, UsageBucket, UsageReport } from "../../../shared/types.js";
+import { DEFAULT_USER_MESSAGE_CAP, specLimits, type Group, type GroupSnapshot, type PromptReceipt, type TeamNote, type UsageBucket, type UsageReport } from "../../../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, REASONS } from "../../../shared/team.js";
 import { confirmDialog, fire, hub, jumpToRef } from "../actions";
 import { useApp } from "../store";
@@ -154,6 +154,48 @@ function MemoryView({ snap, close }: { snap: GroupSnapshot; close: () => void })
   </>;
 }
 
+/** 数字设置：改完离开输入框再保存，免得每敲一个字就校验一次 */
+function NumberSetting({ label, value, min, max, hint, save }: { label: string; value: number; min: number; max: number; hint?: string; save: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const n = Number(text);
+    if (text.trim() === "" || !Number.isFinite(n) || n === value) { setText(String(value)); return; }
+    save(n);
+  };
+  return <label>{label}　<input type="number" min={min} max={max} step={1000} style={{ width: "8em" }} value={text}
+    onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />{hint && <em className="hint">　{hint}</em>}</label>;
+}
+
+/** 最近一次自动压缩：看压缩前原文、一键还原 */
+function CompactionView({ snap }: { snap: GroupSnapshot }) {
+  const last = snap.group.lastSpecCompaction;
+  const [original, setOriginal] = useState<string>();
+  useEffect(() => { setOriginal(undefined); }, [last?.before]);
+  if (!last) return null;
+  const who = snap.members.find((m) => m.id === last.memberId)?.name ?? "已离群成员";
+  const changed = snap.spec.length !== last.afterChars;
+  const restore = async () => {
+    const ok = await confirmDialog({
+      title: "把 SPEC.md 还原到压缩前？",
+      message: changed ? "压缩之后 SPEC.md 又改过，还原会丢掉这些改动。SPEC-归档.md 保留不动。" : "SPEC.md 换回压缩前的全文，SPEC-归档.md 保留不动。",
+      okText: "还原", danger: changed,
+    });
+    if (ok) fire("restoreSpec", snap.group.id, changed);
+  };
+  return <>
+    <h3>最近一次压缩 · {last.taskCode}</h3>
+    <p>{new Date(last.at).toLocaleString()} · {who} · {last.beforeChars.toLocaleString()} → {last.afterChars.toLocaleString()} 字 · {last.archivedChars.toLocaleString()} 字原文挪进 SPEC-归档.md{last.restoredAt ? ` · 已于 ${new Date(last.restoredAt).toLocaleString()} 还原` : ""}</p>
+    {last.rulesMoved?.length ? <details open><summary>挪进归档的 {last.rulesMoved.length} 行约束 · 理由：{last.reason}</summary>
+      <pre style={{ whiteSpace: "pre-wrap" }}>{last.rulesMoved.join("\n")}</pre></details> : null}
+    <div className="team-row">
+      <button className="btn sm" onClick={() => void hub("specSnapshot", snap.group.id, last.before).then(setOriginal).catch(() => {})}>查看压缩前原文</button>
+      {!last.restoredAt && <button className="btn sm" disabled={snap.group.frozen} onClick={() => void restore()}>还原到压缩前</button>}
+    </div>
+    {original !== undefined && <pre style={{ whiteSpace: "pre-wrap", maxHeight: "40vh", overflow: "auto" }}>{original}</pre>}
+  </>;
+}
+
 function ContextView({ snap }: { snap: GroupSnapshot }) {
   const active = useApp((s) => s.activeTopicId);
   const members = snap.members.filter((m) => !m.removed);
@@ -181,6 +223,7 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
     return () => { live = false; };
   }, [id, refresh, snap.group.id, snap.group.teamNotes, recalls]);
   return <>
+    <CompactionView snap={snap} />
     <h3>SPEC · {folded ? "已折叠历史" : "全文"}</h3>
     {version && <>
       {saved && !folded && <p className="hint">原文已变化，已改用全文。旧版快照仍可查看。</p>}
@@ -232,6 +275,14 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             <option value="smart">智能续接（默认）</option><option value="isolated">独立会话</option><option value="fresh">全新会话</option>
           </select></label>
           <p className="hint">智能续接允许新站点接收旧对话。独立会话按站点保存，切回时恢复。全新会话每次换站都重新开始。切到更严格的策略后下轮新开会话。群聊、任务和 SPEC 始终共享。</p>
+          <label>SPEC.md 超长时　<select aria-label="SPEC 超长时" value={g.specCompact ?? "auto"} onChange={(e) => fire("updateGroup", g.id, { specCompact: e.target.value as NonNullable<Group["specCompact"]> })}>
+            <option value="auto">派成员压缩（默认）</option><option value="suggest">只派只读评估</option><option value="off">不处理</option>
+          </select></label>
+          <NumberSetting label="超过多少字处理" value={specLimits(g).limit} min={2000} max={200000} save={(n) => fire("updateGroup", g.id, { specLimit: n })} />
+          <NumberSetting label="压缩目标字数" value={specLimits(g).target} min={1000} max={200000} hint="压不到也不算失败" save={(n) => fire("updateGroup", g.id, { specTarget: n })} />
+          <p className="hint">压缩时成员把新稿交给群匠检查：原文每一行要在新 SPEC 或 SPEC-归档.md 里，含约束的行要留在 SPEC 里（挪走须说明理由）。写入前存原文快照，可在「上下文」页一键还原。一天最多派一次，确认派活的群先等你确认。</p>
+          <NumberSetting label="你的消息在唤醒提示里最多放多少字" value={g.userMessageCap ?? DEFAULT_USER_MESSAGE_CAP} min={0} max={1000000} hint="0 为不限" save={(n) => fire("updateGroup", g.id, { userMessageCap: n })} />
+          <p className="hint">超出上限时保留开头和结尾，中间由成员用 read_history 补读全文。别人的消息仍按原来的长度截短。</p>
           <label className="check"><input type="checkbox" checked={!!g.requireFullSpec} onChange={(e) => fire("updateGroup", g.id, { requireFullSpec: e.target.checked })} />
             <span>强制全文，缺少 SPEC.md 时阻止唤醒<em className="hint">每次唤醒都重新读取全文。勾选后，文件缺失、为空或无法读取时停止发送并报错。</em></span></label>
           <p className="hint">设置按群保存，立即生效。不会更改成员权限、派活确认或审批设置。</p>

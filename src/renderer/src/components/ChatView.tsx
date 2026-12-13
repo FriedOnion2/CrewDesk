@@ -1,7 +1,7 @@
 import { TeamButton } from "./TeamButton";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DispatchMode, GroupSnapshot, Topic } from "../../../shared/types.js";
-import { DISPATCH_LABEL, MAX_SPEC_CHARS } from "../../../shared/types.js";
+import { DISPATCH_LABEL, specLimits } from "../../../shared/types.js";
 import { confirmDialog, fire, hub } from "../actions";
 import { dispatch, useApp } from "../store";
 import { cx, initials, memberColor, shortPath } from "../util";
@@ -36,7 +36,7 @@ export function ChatView({ snap, railOpen, onToggleRail }: { snap: GroupSnapshot
           </button>
         </div>
       )}
-      {topic?.discussionId ? <DiscussionBar snap={snap} topic={topic} /> : <PinnedBar goal={snap.group.goal} spec={snap.spec} />}
+      {topic?.discussionId ? <DiscussionBar snap={snap} topic={topic} /> : <PinnedBar goal={snap.group.goal} spec={snap.spec} limit={specLimits(snap.group).limit} />}
       {topic ? (
         <>
           <EventStream key={topic.id} snap={snap} topicId={topic.id} />
@@ -515,11 +515,11 @@ function fmtChars(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k 字` : `${n} 字`;
 }
 
-function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
+function PinnedBar({ goal, spec, limit }: { goal: string; spec: string; limit: number }) {
   const [open, setOpen] = useState(false);
   const specLines = spec ? spec.split("\n").length : 0;
   const specChars = spec.length;
-  const tooLong = specChars > MAX_SPEC_CHARS;
+  const tooLong = specChars > limit;
   const goalLine = goal.split("\n")[0] ?? "";
   return (
     <div className={cx("pin", open && "open")}>
@@ -529,7 +529,7 @@ function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
         <span className="pin-goal">{goalLine || "建群时没写目标"}</span>
         <span
           className={cx("pin-spec mono", tooLong && "over")}
-          title={tooLong ? "原文较长，可在协作的上下文页核对可折叠章节" : "每次唤醒重新读取 SPEC.md，已确认的历史章节按版本折叠"}
+          title={tooLong ? "超过压缩上限，会按群设置自动派压缩任务；可在协作的上下文页查看或还原" : "每次唤醒重新读取 SPEC.md，已确认的历史章节按版本折叠"}
         >
           SPEC.md{specLines ? ` · ${specLines} 行 · ${fmtChars(specChars)}` : " · 暂无"}
           {tooLong && " · 超长"}

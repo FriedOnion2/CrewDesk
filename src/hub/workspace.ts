@@ -153,8 +153,8 @@ export async function snapshotDir(projectDir: string): Promise<Map<string, strin
         if (!SNAPSHOT_SKIP.has(e.name)) await walk(p);
       } else if (e.isFile()) {
         const rel = relative(root, p).split("\\").join("/");
-        // SPEC.md 由 Hub 自己维护，不算成员的改动
-        if (rel === "SPEC.md") continue;
+        // SPEC.md 和压缩时的归档由 Hub 自己维护，不算成员的改动
+        if (rel === "SPEC.md" || rel === "SPEC-归档.md") continue;
         try {
           const st = await stat(p);
           out.set(rel, `${st.size}:${Math.floor(st.mtimeMs)}`);

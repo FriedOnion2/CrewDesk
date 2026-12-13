@@ -773,6 +773,7 @@ class MockHub implements HubApi {
   async lastPrompt() { return null; }
   async setSpecFold() { throw new Error("请在桌面版使用 SPEC 折叠"); }
   async specSnapshot() { return ""; }
+  async restoreSpec() { throw new Error("请在桌面版还原 SPEC"); }
   async usageReport(): Promise<UsageReport> {
     const empty = { turns: 0, unknown: 0, input: 0, output: 0, cached: 0, promptChars: 0 };
     return { since: null, total: empty, untasked: { ...empty }, days: [], tasks: [] };

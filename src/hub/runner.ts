@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, MAX_SPEC_CHARS, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -486,10 +486,10 @@ export class MemberRunner {
       if (req.kind === "host_collect" && triggersOf(req).every((id) => this.delivered.has(id))) return 0;
       if (req.taskId) {
         const task = this.host.store.getTask(req.taskId);
-        if (task?.systemKind === "spec-review") {
+        if (task?.systemKind === "spec-review" || task?.systemKind === "spec-compact") {
           const latest = this.host.group(m.groupId);
           const source = readSpec(latest.rootDir);
-          if (latest.requireFullSpec || latest.foldedSpecVersion === specVersion(source) || source.length <= MAX_SPEC_CHARS) return 0;
+          if (latest.requireFullSpec || latest.foldedSpecVersion === specVersion(source) || source.length <= specLimits(latest).limit) return 0;
         }
         if (!task || task.cancelled || task.proposed || task.waitingForDeps || task.status === "done") return 0;
         if (req.review ? task.reviewerId !== m.id || task.status !== "review" : task.ownerId !== m.id || (task.reviewerId && task.status === "review")) return 0;
@@ -553,7 +553,7 @@ export class MemberRunner {
       const relevant = events.filter((e) => !(e.kind === "message" && e.memberId && e.memberId === group.hostMemberId &&
         (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
-      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)));
+      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)), group.userMessageCap ?? DEFAULT_USER_MESSAGE_CAP);
       const latest = this.host.store.latestEventId(m.groupId);
       const tasks = this.host.store
         .listTasks(m.groupId)

@@ -145,6 +145,19 @@ export interface Group {
   compactDigest?: boolean;
   requireFullSpec?: boolean;
   foldedSpecVersion?: string;
+  /**
+   * SPEC.md 超长时怎么办：auto 派成员压缩（经 compact_spec 提交，Hub 检查后写入、旧文进 SPEC-归档.md、可一键还原）；
+   * suggest 只派只读评估；off 不管。旧数据没有这个字段，按 auto 处理。
+   */
+  specCompact?: "auto" | "suggest" | "off";
+  /** 超过多少字派压缩任务，不填按 DEFAULT_SPEC_LIMIT */
+  specLimit?: number;
+  /** 压缩目标字数，不填按 DEFAULT_SPEC_TARGET；压不到也不算失败 */
+  specTarget?: number;
+  /** 最近一次压缩：用来在界面上核对和一键还原 */
+  lastSpecCompaction?: SpecCompaction;
+  /** 你直接发、叫醒成员的消息在唤醒提示里最多放多少字，超出保留开头和结尾；0 不限。不填按 DEFAULT_USER_MESSAGE_CAP */
+  userMessageCap?: number;
   sessionPolicy?: "smart" | "isolated" | "fresh";
   teamNotes?: TeamNote[];
   /**
@@ -433,8 +446,34 @@ export interface ArtifactPayload {
 /** 每位写代码成员分到的端口个数 */
 export const PORT_BLOCK = 10;
 /** 主持人 @ 成员后自动把回复交回给主持人，每条消息链最多几次（防止没人发话时一直转下去） */
-/** SPEC 全文长度提醒阈值，不截断 */
-export const MAX_SPEC_CHARS = 8_000;
+/** SPEC 超过这么多字派压缩任务（可按群改） */
+export const DEFAULT_SPEC_LIMIT = 12_000;
+/** 压缩 SPEC 的目标字数（可按群改） */
+export const DEFAULT_SPEC_TARGET = 8_000;
+/** 你直接发的消息在唤醒提示里默认最多放多少字 */
+export const DEFAULT_USER_MESSAGE_CAP = 30_000;
+
+export function specLimits(g: Pick<Group, "specLimit" | "specTarget">): { limit: number; target: number } {
+  const limit = g.specLimit ?? DEFAULT_SPEC_LIMIT;
+  return { limit, target: Math.min(limit, g.specTarget ?? DEFAULT_SPEC_TARGET) };
+}
+
+export interface SpecCompaction {
+  at: number;
+  memberId: string;
+  taskCode: string;
+  /** 压缩前、后的内容指纹 */
+  before: string;
+  after: string;
+  beforeChars: number;
+  afterChars: number;
+  /** 这次挪进 SPEC-归档.md 的字数 */
+  archivedChars: number;
+  /** 成员说明已失效、挪进归档的约束行 */
+  rulesMoved?: string[];
+  reason?: string;
+  restoredAt?: number;
+}
 export const MAX_HOST_COLLECT_WAKES = 6;
 /** schedule_wake 最远能约多久以后（分钟） */
 export const MAX_SCHEDULE_WAKE_MIN = 720;
@@ -488,7 +527,7 @@ export interface GroupEvent {
 export type TaskStatus = "todo" | "doing" | "blocked" | "review" | "done";
 
 export interface Task {
-  systemKind?: "spec-review";
+  systemKind?: "spec-review" | "spec-compact";
   id: string;
   groupId: string;
   topicId: string;
@@ -748,6 +787,8 @@ export interface HubApi {
   /** 用量分析：每轮记录按任务、按天汇总 */
   setSpecFold(groupId: string, expected: string, enabled: boolean): Promise<void>;
   specSnapshot(groupId: string, version: string): Promise<string>;
+  /** 把 SPEC.md 还原到最近一次压缩前；压缩后又改过时要 force */
+  restoreSpec(groupId: string, force?: boolean): Promise<void>;
   usageReport(groupId: string): Promise<UsageReport>;
   /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
   loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
@@ -756,7 +797,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

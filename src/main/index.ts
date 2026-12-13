@@ -24,6 +24,7 @@ const METHODS = [
   "lastPrompt",
   "setSpecFold",
   "specSnapshot",
+  "restoreSpec",
   "usageReport",
   "loadEarlier",
   "searchEvents",

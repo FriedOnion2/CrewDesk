@@ -13,6 +13,7 @@ import type {
   TaskUpdatePayload,
   TeamNote,
 } from "../shared/types.js";
+import { DEFAULT_USER_MESSAGE_CAP } from "../shared/types.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 
 const MAX_DIGEST_EVENTS = 40;
@@ -22,6 +23,8 @@ const MAX_EVENT_CHARS = 800;
 export const TRIGGER_EVENT_CHARS = 4_000;
 /** read_history 一条消息最多返回多长：成员主动要看全文 */
 export const FULL_EVENT_CHARS = 20_000;
+/** 你的长消息超过上限时结尾留多少字 */
+const USER_TAIL_CHARS = 4_000;
 
 export function fmtBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -34,7 +37,7 @@ function clip(s: string, n: number): string {
 }
 
 /** 一条事件在增量摘要里的一行；不适合放进摘要的返回 null。maxChars：消息正文最多放多长 */
-export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string, maxChars = MAX_EVENT_CHARS, offset = 0): string | null {
+export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string, maxChars = MAX_EVENT_CHARS, offset = 0, tail = 0): string | null {
   const who = e.memberId === null ? (e.kind === "system" ? "系统" : "用户") : nameOf(e.memberId);
   switch (e.kind) {
     case "message": {
@@ -46,6 +49,15 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
       let end = offset + maxChars;
       if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
       const next = maxChars === FULL_EVENT_CHARS ? `, offset=${end}` : "";
+      if (tail > 0 && offset === 0 && text.length > maxChars) {
+        // 超过上限：留开头和结尾，中间让它按需补读
+        let head = maxChars - tail;
+        if (/[\uD800-\uDBFF]/.test(text[head - 1]!)) head--;
+        let from = text.length - tail;
+        if (/[\uDC00-\uDFFF]/.test(text[from]!)) from++;
+        const body = `${text.slice(0, head)}\n…（中间省略 ${from - head} 字，共 ${text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1, offset=${head})）…\n${text.slice(from)}`;
+        return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
+      }
       const body = text.slice(offset, end) + (end < text.length
         ? `…（截断，共 ${text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1${next})）` : "");
       return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
@@ -101,15 +113,19 @@ export function digestWithIds(
   mustShow: GroupEvent[] = [],
   compact = false,
   triggerIds?: Set<number>,
+  userCap = DEFAULT_USER_MESSAGE_CAP,
 ): { text: string; ids: Set<number> } {
   const required = new Set(mustShow.map((e) => e.id));
+  const userTrigger = (e: GroupEvent) => required.has(e.id) && e.memberId === null && (!triggerIds || triggerIds.has(e.id));
   const budget = (e: GroupEvent) => {
     if (!required.has(e.id)) return MAX_EVENT_CHARS;
-    return e.memberId === null && (!triggerIds || triggerIds.has(e.id)) ? Number.MAX_SAFE_INTEGER : TRIGGER_EVENT_CHARS;
+    // 你直接发、叫醒它的消息：上限内给全文，超出留头尾（0 不限）
+    return userTrigger(e) ? (userCap > 0 ? userCap : Number.MAX_SAFE_INTEGER) : TRIGGER_EVENT_CHARS;
   };
+  const line = (e: GroupEvent) => digestLine(e, nameOf, budget(e), 0, userTrigger(e) && userCap > 0 ? Math.min(USER_TAIL_CHARS, Math.floor(userCap / 4)) : 0);
   const rows = events
     .filter((e) => e.memberId !== selfId)
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, budget(e)) }))
+    .map((e) => ({ id: e.id, line: line(e) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   let kept = rows.slice(-MAX_DIGEST_EVENTS);
   while (kept.length > 1 && kept.map((r) => r.line).join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
@@ -121,7 +137,7 @@ export function digestWithIds(
   ];
   const extra = [...new Map([...priority, ...mustShow].map((e) => [e.id, e])).values()]
     .filter((e) => !ids.has(e.id))
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, budget(e)) }))
+    .map((e) => ({ id: e.id, line: line(e) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   for (const r of extra) ids.add(r.id);
   const omitted = rows.filter((r) => !ids.has(r.id)).length;

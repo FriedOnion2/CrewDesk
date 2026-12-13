@@ -33,7 +33,7 @@ import { AgyAcpProcess, agyCliInfo, findAgy, resolveAgyExe, type AgyProcessOptio
 const EFFORT_ORDER: Effort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 const EFFORT_SUFFIX = /^(.*)-(low|medium|high|xhigh|max|ultra)$/;
 const GROUP_SERVER_NAME = "group_chat";
-const GROUP_TOOLS = ["post_message", "share_artifact", "update_task", "request_approval", "read_history", "read_spec", "search_history", "create_task", "cancel_task", "capture_page", "schedule_wake", "conclude_discussion", "hand_off"];
+const GROUP_TOOLS = ["post_message", "share_artifact", "update_task", "request_approval", "read_history", "read_spec", "compact_spec", "search_history", "create_task", "cancel_task", "capture_page", "schedule_wake", "conclude_discussion", "hand_off"];
 /** readonly 档位下自动拒绝的工具种类 */
 const WRITE_KINDS = new Set<string>(["edit", "delete", "move", "execute"]);
 /**
