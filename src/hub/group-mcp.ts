@@ -45,7 +45,8 @@ export interface GroupBackend {
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
-  readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean): Promise<unknown>;
+  readSpec?(who: Identity, offset: number, version?: string): Promise<unknown>;
+  readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number): Promise<unknown>;
   /** 按关键词或 #序号搜群记录（只搜它所在的话题），from 是成员名或「用户」 */
   searchHistory(who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown>;
   createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
@@ -301,12 +302,21 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       b.requestApproval(who, args).then((d) => (d === "allow" ? "用户已批准" : "用户已拒绝，请换一种做法")),
   },
   {
+    name: "read_spec",
+    description: "读当前群 SPEC.md 原文。首次无需参数，后续传返回的 version 和 offset=nextOffset，直到 nextOffset 为空。",
+    shape: { offset: z.number().int().min(0).optional(), version: z.string().optional() },
+    run: async (b, who, { offset, version }: { offset?: number; version?: string }) => {
+      if (!b.readSpec) throw new Error("当前环境没有 SPEC");
+      return JSON.stringify(await b.readSpec(who, offset ?? 0, version));
+    },
+  },
+  {
     name: "read_history",
     description:
-      "按序号读取群里的记录（你所在话题）。消息返回全文：提示里被截短的消息，用 since=序号-1、limit=1 看原文。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
-    shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional() },
-    run: (b, who, { since, limit, includeMeta }: { since?: number; limit?: number; includeMeta?: boolean }) =>
-      b.readHistory(who, since, limit ?? 20, includeMeta ?? false).then((items) => JSON.stringify(items)),
+      "按序号读取群里的记录（你所在话题）。消息按段返回，超过 20000 字时用 since=序号-1、limit=1 和提示里的 offset 接着读。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
+    shape: { since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional(), offset: z.number().int().min(0).optional() },
+    run: (b, who, { since, limit, includeMeta, offset }: { since?: number; limit?: number; includeMeta?: boolean; offset?: number }) =>
+      b.readHistory(who, since, limit ?? 20, includeMeta ?? false, offset).then((items) => JSON.stringify(items)),
   },
   {
     name: "search_history",

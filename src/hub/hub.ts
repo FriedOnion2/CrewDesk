@@ -57,12 +57,14 @@ import {
 } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { RemoteServer, type RemoteBackend, type RemoteItem } from "./remote.js";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { specPreview } from "../shared/spec.js";
 import { digestLine, FULL_EVENT_CHARS } from "./context.js";
 import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.js";
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
-import { branchFor, localDay, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
+import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -191,6 +193,7 @@ export function mentionsUser(text: string, explicit: string[] = []): boolean {
 const SPEC_POLL_MS = 3_000;
 /** SPEC 超长时自动派的压缩任务标题（也用来认出之前派过的） */
 export const SPEC_COMPACT_TITLE = "压缩 SPEC.md";
+const SPEC_REVIEW = "只读评估 SPEC.md 能否缩到 8,000 字以内。只建议折叠已完成进度或历史记录，列出章节、关键规则和风险。不要修改任何文件。用 update_task 标 done 并写建议，用户在「协作 → 上下文」核对后自行启用折叠。";
 /** 上一个压缩任务建了不到这么久，就不再派新的（压完还超长也不会连着派） */
 const SPEC_COMPACT_COOLDOWN_MS = 24 * 3600_000;
 
@@ -269,7 +272,16 @@ export class Hub implements HubApi, RunnerHost {
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
-      readHistory: (who, since, limit, includeMeta) => this.memberReadHistory(who, since, limit, includeMeta),
+      readSpec: async (who, offset, version) => {
+        const group = this.group(this.runnerOf(who).member.groupId);
+        const source = readSpec(group.rootDir);
+        const hash = specVersion(source);
+        if (offset && version !== hash) throw new Error("SPEC 已变化或缺少版本，请从头读取");
+        let end = offset + FULL_EVENT_CHARS;
+        if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1]!)) end--;
+        return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
+      },
+      readHistory: (who, since, limit, includeMeta, offset) => this.memberReadHistory(who, since, limit, includeMeta, offset),
       searchHistory: (who, query, opts) => this.memberSearchHistory(who, query, opts),
       createTask: (who, args) => this.memberCreateTask(who, args),
       cancelTask: (who, args) => this.memberCancelTask(who, args),
@@ -304,6 +316,15 @@ export class Hub implements HubApi, RunnerHost {
     await this.registry.load();
     for (const g of this.store.listGroups()) {
       if (g.status !== "active") continue;
+      // 只迁移旧系统生成的完整模板，避免仍在任务列表的旧写入指令进入下一轮。
+      for (const task of this.store.listTasks(g.id)) {
+        if (!task.systemKind && !task.cancelled && task.status !== "done" && task.title === SPEC_COMPACT_TITLE &&
+          task.assignedBy === null && task.scopeGlobs?.join(",") === "SPEC.md,SPEC-归档.md" &&
+          task.acceptance?.startsWith("SPEC.md 现在 ") && task.acceptance.endsWith("做完用 update_task 标 done，note 写压缩前后的字数。") &&
+          task.acceptance.includes("直接用改文件的工具（Write、Edit 一类）")) {
+          this.store.saveTask({ ...task, systemKind: "spec-review", scopeGlobs: [], acceptance: SPEC_REVIEW, proposed: g.dispatchMode !== "auto" });
+        }
+      }
       // 软件重启时急停状态保留，你解除之前不会自动跑
       for (const m of this.store.listMembers(g.id)) if (!m.removed) this.attachRunner(m);
       // 上次关软件时还没讨论完的：轮次是在内存里推进的，接不上了，标为已叫停
@@ -337,35 +358,31 @@ export class Hub implements HubApi, RunnerHost {
   /** 本次运行已经自动再叫过一次的压缩任务 */
   private specCompactRetried = new Set<string>();
 
-  /**
-   * SPEC.md 超过 8000 字：派一个「压缩 SPEC.md」任务给主持人；主持人不能写就派给第一个能写、没暂停的成员。
-   * 同一时间只有一个；上一个建了不到一天不再派（压完还超长也不会连着派）。冻结时不派，解冻后 SPEC 再变时再看。
-   */
+  /** 超长时只派评估，优先只读成员。人工确认仅授权评估，折叠另行确认。 */
   private maybeCompactSpec(g: Group, spec: string): void {
-    if (spec.length <= MAX_SPEC_CHARS || g.frozen) return;
+    if (spec.length <= MAX_SPEC_CHARS || g.frozen || g.dispatchMode === "manual" || g.requireFullSpec || g.foldedSpecVersion === specVersion(spec)) return;
     const now = Date.now();
-    const prev = this.store.listTasks(g.id).filter((t) => t.title.startsWith(SPEC_COMPACT_TITLE));
+    const prev = this.store.listTasks(g.id).filter((t) => t.systemKind === "spec-review");
     const open = prev.find((t) => !t.cancelled && t.status !== "done");
     if (open) {
       // 上次没做完（超时、出错、软件关了）：负责人闲着就再叫它一次
       const r = open.ownerId ? this.runners.get(open.ownerId) : undefined;
-      if (r && !r.busy && !open.proposed && (open.status === "todo" || open.status === "doing")) {
+      if (r && !open.proposed && (open.status === "todo" || open.status === "doing")) {
+        if (r.busy || r.paused) { this.specSized.delete(g.id); return; }
         this.retrySpecCompact(open, "SPEC.md 还是超过 8,000 字");
       }
       return;
     }
     if (prev.some((t) => now - t.createdAt < SPEC_COMPACT_COOLDOWN_MS)) return;
-    const pick = (id: string | null | undefined): Member | undefined => {
-      const r = id ? this.runners.get(id) : undefined;
-      return r && !r.paused && r.member.permissionTier !== "readonly" ? r.member : undefined;
-    };
-    const owner = pick(g.hostMemberId) ?? this.store.listMembers(g.id).map((m) => pick(m.id)).find((m) => m !== undefined);
+    const available = this.store.listMembers(g.id).filter((m) => !m.removed && this.runners.has(m.id) && !this.runners.get(m.id)!.paused);
+    const owner = available.find((m) => m.permissionTier === "readonly") ?? available.find((m) => m.id === g.hostMemberId) ?? available[0];
     const topicId = this.mainTopic(g.id).id;
     const size = `${spec.length.toLocaleString("en-US")} 字`;
     if (!owner) {
+      this.specSized.delete(g.id);
       if (this.specCompactWarned.has(g.id)) return;
       this.specCompactWarned.add(g.id);
-      this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，但群里没有能改文件的成员可以压缩它；每次唤醒仍会带上全文`, "warn");
+      this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，但群里没有空闲可用的成员评估折叠范围；每次唤醒仍会带上全文`, "warn");
       return;
     }
     const task: Task = {
@@ -374,33 +391,37 @@ export class Hub implements HubApi, RunnerHost {
       topicId,
       code: this.nextTaskCode(g.id),
       title: SPEC_COMPACT_TITLE,
+      systemKind: "spec-review",
       ownerId: owner.id,
       status: "todo",
-      acceptance:
-        `SPEC.md 现在 ${size}，压到 8,000 字以内。保留：目标、仍然有效的决议和约定（带上来源 #编号）、用户确认过的事、关键路径和验收标准。` +
-        "已完成的进度、过时的内容和大段细节移到 SPEC-归档.md 末尾（没有就新建），SPEC.md 里留一行指向它；不要直接删掉用户的原话，不改其他文件。" +
-        "直接用改文件的工具（Write、Edit 一类）改这两个文件，不要用命令行或脚本：命令要人批准，没人在时会一直卡住。" +
-        "做完用 update_task 标 done，note 写压缩前后的字数。",
-      scopeGlobs: ["SPEC.md", "SPEC-归档.md"],
+      acceptance: SPEC_REVIEW,
+      scopeGlobs: [],
       assignedBy: null,
-      proposed: false,
+      proposed: g.dispatchMode === "confirm",
       createdAt: now,
       updatedAt: now,
     };
     this.store.saveTask(task);
     this.emit({ type: "task", task });
+    if (task.proposed) {
+      this.system(g.id, topicId, `SPEC.md 超过 8,000 字，${task.code} 整理建议等待你确认`);
+      return;
+    }
     const ev = this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，已派 ${task.code}「${SPEC_COMPACT_TITLE}」给 ${owner.name}`);
     this.wakeTaskOwner(task, "SPEC.md 太长了，每次唤醒都要带全文", ev.id, 1);
   }
 
   /** 自动建的压缩任务再叫负责人一次；每次运行每个任务最多一次。返回叫没叫 */
   private retrySpecCompact(t: Task, why: string): boolean {
-    if (this.specCompactRetried.has(t.id) || this.group(t.groupId).frozen) return false;
+    const g = this.group(t.groupId);
+    if (t.systemKind !== "spec-review" || this.specCompactRetried.has(t.id) || g.frozen || g.dispatchMode === "manual" || g.requireFullSpec) return false;
+    const spec = readSpec(g.rootDir);
+    if (spec.length <= MAX_SPEC_CHARS || g.foldedSpecVersion === specVersion(spec)) return false;
     const r = t.ownerId ? this.runners.get(t.ownerId) : undefined;
     if (!r || r.paused || r.hasTaskWake(t.id)) return false;
     this.specCompactRetried.add(t.id);
     const ev = this.system(t.groupId, t.topicId, `${why}，${t.code}「${t.title}」还没做完，再叫 ${r.member.name} 接着做一次`);
-    this.wakeTaskOwner(t, "上次没压完，接着做（先看 SPEC-归档.md 建没建、SPEC.md 改到哪了，别重复；直接用改文件的工具（Write、Edit 一类）改，不要用命令行或脚本，命令要人批准，没人在时会卡住）", ev.id, 1);
+    this.wakeTaskOwner(t, "请按最新 SPEC 继续只读评估，禁止修改文件", ev.id, 1);
     return true;
   }
 
@@ -415,7 +436,7 @@ export class Hub implements HubApi, RunnerHost {
     if (!t || t.ownerId !== m.id || t.cancelled || t.proposed || (t.status !== "todo" && t.status !== "doing")) return;
     if (this.group(t.groupId).frozen) return;
     const what = why === "timeout" ? "超时被打断" : "出错停了";
-    if (t.title === SPEC_COMPACT_TITLE && this.retrySpecCompact(t, `${m.name} 这一轮${what}`)) return;
+    if (t.systemKind === "spec-review" && this.retrySpecCompact(t, `${m.name} 这一轮${what}`)) return;
     this.system(t.groupId, t.topicId, `${t.code}「${t.title}」还没做完（${m.name} 这一轮${what}），任务还标着${t.status === "doing" ? "进行中" : "待办"}。要它接着做，@ 它说一声`, "warn");
   }
 
@@ -1187,61 +1208,54 @@ export class Hub implements HubApi, RunnerHost {
     return mine.length === 1 ? { taskId: mine[0]!.id, via: "doing" } : { taskId: null, via: null };
   }
 
+  async specSnapshot(groupId: string, version: string): Promise<string> {
+    this.group(groupId);
+    if (!/^[0-9a-f]{64}$/.test(version)) throw new Error("版本无效");
+    const packed = this.store.getSetting<string>(`spec:${groupId}:${version}`);
+    if (!packed) throw new Error("找不到原始版本");
+    const source = gunzipSync(Buffer.from(packed, "base64")).toString("utf8");
+    if (specVersion(source) !== version) throw new Error("快照校验失败");
+    return source;
+  }
+
+  async setSpecFold(groupId: string, expected: string, enabled: boolean): Promise<void> {
+    const group = this.group(groupId);
+    if (enabled && (group.frozen || group.requireFullSpec)) throw new Error("冻结或要求完整 SPEC 时无法折叠");
+    const source = readSpec(group.rootDir);
+    if (enabled && (source !== expected || !specPreview(source).omitted.length)) throw new Error("SPEC 已变化或无可折叠章节，请重新核对");
+    const version = specVersion(source);
+    if (enabled) {
+      const packed = gzipSync(source);
+      if (gunzipSync(packed).toString("utf8") !== source) throw new Error("无法还原原文");
+      this.store.setSetting(`spec:${groupId}:${version}`, packed.toString("base64"));
+      if (readSpec(group.rootDir) !== source) throw new Error("SPEC 已变化，已保留全文");
+    }
+    const next = { ...group, foldedSpecVersion: enabled ? version : undefined };
+    this.store.saveGroup(next);
+    this.emit({ type: "group", group: next });
+    this.system(groupId, undefined, enabled ? `已确认折叠 SPEC 历史章节（${version.slice(0, 12)}），磁盘原文不变` : "已恢复发送 SPEC 全文");
+  }
+
   async usageReport(groupId: string): Promise<UsageReport> {
     this.group(groupId);
-    const logs = this.store.listTurnLogs(groupId);
+    const { rows, ...summary } = this.store.usageSummary(groupId);
     const tasks = new Map(this.store.listTasks(groupId).map((t) => [t.id, t]));
+    const members = new Map(this.store.listMembers(groupId).map((m) => [m.id, m.name]));
     const reviews = this.store.reviewSubmissions(groupId);
-    const empty = (): UsageBucket => ({ turns: 0, unknown: 0, input: 0, output: 0, cached: 0, promptChars: 0 });
-    const add = (b: UsageBucket, l: TurnLog) => {
-      b.turns += 1;
-      b.unknown += l.reported ? 0 : 1;
-      b.input += l.input;
-      b.output += l.output;
-      b.cached += l.cached;
-      b.promptChars += l.promptChars;
-    };
-    const total = empty();
-    const untasked = empty();
-    const days = new Map<string, UsageBucket & { day: string }>();
-    const rows = new Map<string, TaskUsageRow & { names: Set<string> }>();
-    for (const l of logs) {
-      add(total, l);
-      const day = localDay(new Date(l.startedAt));
-      let d = days.get(day);
-      if (!d) days.set(day, (d = { day, ...empty() }));
-      add(d, l);
-      if (!l.taskId) {
-        add(untasked, l);
-        continue;
-      }
-      let r = rows.get(l.taskId);
-      if (!r) {
-        const t = tasks.get(l.taskId);
-        r = {
-          taskId: l.taskId,
-          code: t?.code ?? "?",
-          title: t?.title ?? "（已删除的任务）",
-          status: !t ? "deleted" : t.cancelled ? "cancelled" : t.status,
-          guessed: 0,
-          reviews: t ? (reviews.get(t.code) ?? 0) : 0,
-          members: [],
-          names: new Set(),
-          ...empty(),
-        };
-        rows.set(l.taskId, r);
-      }
-      add(r, l);
-      if (l.taskVia === "doing") r.guessed += 1;
-      r.names.add(this.nameOf(l.memberId));
+    let untasked: UsageBucket = { turns: 0, unknown: 0, input: 0, output: 0, cached: 0, promptChars: 0 };
+    const results: TaskUsageRow[] = [];
+    for (const { taskId, guessed, ids, ...bucket } of rows) {
+      if (!taskId) { untasked = bucket; continue; }
+      const task = tasks.get(taskId);
+      results.push({ ...bucket, taskId, guessed, code: task?.code ?? "?", title: task?.title ?? "（已删除的任务）",
+        status: !task ? "deleted" : task.cancelled ? "cancelled" : task.status,
+        reviews: task ? reviews.get(task.code) ?? 0 : 0,
+        members: [...new Set((JSON.parse(ids) as string[]).map((id) => members.get(id) ?? "已离群成员"))],
+      });
     }
-    return {
-      since: logs[0]?.startedAt ?? null,
-      total,
-      untasked,
-      days: [...days.values()].sort((a, b) => (a.day < b.day ? 1 : -1)).slice(0, 30),
-      tasks: [...rows.values()].map(({ names, ...r }) => ({ ...r, members: [...names] })),
-    };
+    const report = structuredClone(summary);
+    for (const p of report.providers) p.label = this.providerViews.get(p.provider)?.label ?? p.provider;
+    return { ...report, untasked, tasks: results };
   }
 
   async lastPrompt(groupId: string, memberId: string) {
@@ -1257,13 +1271,14 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
     if (patch.autoApprove && g.frozen) throw new Error("群冻结中，先解除冻结再打开自动通过");
+    if ("sessionPolicy" in patch && !["smart", "isolated", "fresh"].includes(patch.sessionPolicy!)) throw new Error("续接策略无效");
     if ("requireFullSpec" in patch && typeof patch.requireFullSpec !== "boolean") throw new Error("SPEC 设置无效");
-    const next: Group = { ...g, ...patch };
+    const next: Group = { ...g, ...patch, foldedSpecVersion: patch.requireFullSpec ? undefined : g.foldedSpecVersion };
     if (patch.teamNotes !== undefined) {
       if (!Array.isArray(patch.teamNotes) || patch.teamNotes.length > 40) throw new Error("每群最多 40 条记忆");
       const ids = new Set<string>();
@@ -1299,6 +1314,7 @@ export class Hub implements HubApi, RunnerHost {
     if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
     this.store.saveGroup(next);
+    if (patch.dispatchMode || patch.requireFullSpec !== undefined) this.specSized.delete(groupId);
     if (patch.teamNotes) this.clearPrompts(groupId);
     if (patch.dispatchMode && patch.dispatchMode !== g.dispatchMode) this.system(groupId, undefined, `派活方式改为「${DISPATCH_LABEL[patch.dispatchMode]}」`);
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== g.hostMemberId) {
@@ -2322,6 +2338,7 @@ export class Hub implements HubApi, RunnerHost {
     this.store.saveGroup({ ...g, frozen: false });
     this.emit({ type: "group", group: { ...g, frozen: false } });
     this.system(groupId, undefined, "已解除冻结，成员可以被唤醒了");
+    this.specSized.delete(groupId);
     this.resumeTaskFlow(groupId);
   }
 
@@ -3441,7 +3458,8 @@ export class Hub implements HubApi, RunnerHost {
     return items;
   }
 
-  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false): Promise<unknown> {
+  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0): Promise<unknown> {
+    if (offset && (limit !== 1 || since === undefined)) throw new Error("分段补读需要指定 since 和 limit=1");
     const r = this.runnerOf(who);
     const topicId = r.turn?.req.topicId ?? this.mainTopic(r.member.groupId).id;
     const events =
@@ -3451,7 +3469,7 @@ export class Hub implements HubApi, RunnerHost {
     const skippedByKind: Record<string, number> = {};
     const items = events.flatMap((e) => {
       // 主动翻记录就是要看原文：消息给全文（摘要里的消息超过 800 字会截短）
-      const line = digestLine(e, (id) => this.nameOf(id), FULL_EVENT_CHARS);
+      const line = digestLine(e, (id) => this.nameOf(id), FULL_EVENT_CHARS, offset);
       if (!line) skippedByKind[e.kind] = (skippedByKind[e.kind] ?? 0) + 1;
       return line ? [{ id: e.id, kind: e.kind, text: line }] : [];
     });

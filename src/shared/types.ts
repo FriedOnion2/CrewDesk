@@ -64,6 +64,9 @@ export interface UsageBreakdown {
 
 /** 每轮一条的用量记录（v0.1.29 起） */
 export interface TurnLog {
+  providerId?: string;
+  approvalMs?: number;
+  queueMs?: number;
   groupId: string;
   memberId: string;
   /** 这一轮算到哪个任务上；没有就是 null */
@@ -103,6 +106,8 @@ export interface TaskUsageRow extends UsageBucket {
 export interface UsageReport {
   /** 最早一条记录的时间；还没有记录时为 null */
   since: number | null;
+  providers?: { label?: string; provider: string; turns: number; errors: number; approvalMs: number; queueMs: number; input: number; output: number }[];
+  outcomes?: { failed: number; timeout: number; retried: number; interrupted: number; tools: number };
   total: UsageBucket;
   /** 没算到任何任务上的轮次 */
   untasked: UsageBucket;
@@ -139,6 +144,8 @@ export interface Group {
   adaptive?: boolean;
   compactDigest?: boolean;
   requireFullSpec?: boolean;
+  foldedSpecVersion?: string;
+  sessionPolicy?: "smart" | "isolated" | "fresh";
   teamNotes?: TeamNote[];
   /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
@@ -481,6 +488,7 @@ export interface GroupEvent {
 export type TaskStatus = "todo" | "doing" | "blocked" | "review" | "done";
 
 export interface Task {
+  systemKind?: "spec-review";
   id: string;
   groupId: string;
   topicId: string;
@@ -738,6 +746,8 @@ export interface HubApi {
   getSnapshot(groupId: string): Promise<GroupSnapshot>;
   lastPrompt(groupId: string, memberId: string): Promise<PromptReceipt | null>;
   /** 用量分析：每轮记录按任务、按天汇总 */
+  setSpecFold(groupId: string, expected: string, enabled: boolean): Promise<void>;
+  specSnapshot(groupId: string, version: string): Promise<string>;
   usageReport(groupId: string): Promise<UsageReport>;
   /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
   loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
@@ -746,7 +756,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

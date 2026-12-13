@@ -529,7 +529,7 @@ function PinnedBar({ goal, spec }: { goal: string; spec: string }) {
         <span className="pin-goal">{goalLine || "建群时没写目标"}</span>
         <span
           className={cx("pin-spec mono", tooLong && "over")}
-          title={tooLong ? "每轮带入全文，过长可能超出模型上下文" : "每次唤醒重新读取 SPEC.md 全文"}
+          title={tooLong ? "原文较长，可在协作的上下文页核对可折叠章节" : "每次唤醒重新读取 SPEC.md，已确认的历史章节按版本折叠"}
         >
           SPEC.md{specLines ? ` · ${specLines} 行 · ${fmtChars(specChars)}` : " · 暂无"}
           {tooLong && " · 超长"}

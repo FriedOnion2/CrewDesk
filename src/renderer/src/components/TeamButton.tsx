@@ -1,3 +1,4 @@
+import { specPreview } from "../../../shared/spec.js";
 import { useEffect, useState } from "react";
 import type { GroupSnapshot, PromptReceipt, TeamNote, UsageBucket, UsageReport } from "../../../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, REASONS } from "../../../shared/team.js";
@@ -26,12 +27,13 @@ const TASK_STATUS: Record<string, string> = {
 /** 每轮记录（v0.1.29 起）按任务、按天汇总 */
 function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   const [report, setReport] = useState<UsageReport | null>(null);
-  const turns = snap.runtimes.reduce((n, r) => n + r.turns, 0);
+  const turns = snap.runtimes.map((r) => `${r.turns}/${r.state}`).join(",");
+  const taskChanges = snap.tasks.map((t) => t.updatedAt).join(",");
   useEffect(() => {
     let live = true;
-    void hub("usageReport", snap.group.id).then((r) => { if (live) setReport(r); }).catch(() => {});
-    return () => { live = false; };
-  }, [snap.group.id, turns, snap.tasks.length]);
+    const timer = setTimeout(() => void hub("usageReport", snap.group.id).then((r) => { if (live) setReport(r); }).catch(() => {}), 150);
+    return () => { live = false; clearTimeout(timer); };
+  }, [snap.group.id, turns, taskChanges]);
   if (!report) return null;
   if (!report.since) return <>
     <h3>按任务</h3>
@@ -41,10 +43,23 @@ function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   const share = report.total.input ? Math.round((onTasks / report.total.input) * 100) : 0;
   const cell = (v: number, key: string) => <td key={key} title={v.toLocaleString()}>{fmtTokens(v)}</td>;
   return <>
+    {!!report.providers?.length && <>
+      <h3>按接入 · 累计等待</h3>
+      <table className="team-table"><thead><tr>{["接入", "轮次", "失败或超时", "排队", "审批", "输入", "输出"].map((x) => <th key={x}>{x}</th>)}</tr></thead>
+        <tbody>{report.providers.map((p) => <tr key={p.provider}><td title={p.provider}>{p.label ?? p.provider}</td><td>{p.turns}</td><td>{p.errors}</td>
+          <td>{(p.queueMs / 1000).toFixed(1)} 秒</td><td>{(p.approvalMs / 1000).toFixed(1)} 秒</td>{cell(p.input, "in")}{cell(p.output, "out")}</tr>)}</tbody>
+      </table>
+      <p className="hint">从本次升级开始记录，按接入 ID 合并同一接入下的站点。排队包括等待写入范围和并发名额。</p>
+    </>}
+    {report.outcomes && <>
+      <h3>执行情况</h3>
+      <p>超时 {report.outcomes.timeout} · 失败 {report.outcomes.failed} · 中断 {report.outcomes.interrupted} · 重试 {report.outcomes.retried} · 工具调用 {report.outcomes.tools}</p>
+      <p className="hint">仅统计已记录的轮次。按天以结束时间为准，工具数不含群聊工具。</p>
+    </>}
     <h3>按任务</h3>
     <p className="hint">
       从 {new Date(report.since).toLocaleString()} 起每轮记一条，共 {report.total.turns} 轮，其中 {report.total.turns - report.untasked.turns} 轮算到了任务上，占输入的 {share}%。
-      没有为任务叫醒的轮次，算到这一轮改过状态的任务；都没有时，算到成员手上唯一在做或在验收的任务，记为推断。送审超过 1 次说明返工过。缓存可能已计入输入，口径因接入而异。
+      没有为任务叫醒的轮次，算到这一轮改过状态的任务；都没有时，算到成员手上唯一在做或在验收的任务，记为推断。多次送审可能存在返工。缓存可能已计入输入，口径因接入而异。
     </p>
     {report.tasks.length ? <table className="team-table">
       <thead><tr>{["任务", "状态", "轮次", "输入", "输出", "缓存读取", "送审", "成员"].map((v) => <th key={v}>{v}</th>)}</tr></thead>
@@ -145,6 +160,16 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
   const [id, choose] = useState(members[0]?.id ?? "");
   const [receipt, show] = useState<PromptReceipt | null>(null);
   const [refresh, reload] = useState(0);
+  const fold = specPreview(snap.spec);
+  const [saved, setSaved] = useState<string>();
+  const version = snap.group.foldedSpecVersion;
+  useEffect(() => {
+    let live = true;
+    setSaved(undefined);
+    if (version) void hub("specSnapshot", snap.group.id, version).then((text) => { if (live) setSaved(text); }).catch(() => {});
+    return () => { live = false; };
+  }, [snap.group.id, version]);
+  const folded = !!version && saved === snap.spec;
   const previous = receipt?.specStart === undefined ? "" :
     receipt.prompt.slice(receipt.specStart, receipt.specStart + receipt.specChars);
   const rules = coreRules(snap.group.teamNotes, active ?? "");
@@ -156,6 +181,19 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
     return () => { live = false; };
   }, [id, refresh, snap.group.id, snap.group.teamNotes, recalls]);
   return <>
+    <h3>SPEC · {folded ? "已折叠历史" : "全文"}</h3>
+    {version && <>
+      {saved && !folded && <p className="hint">原文已变化，已改用全文。旧版快照仍可查看。</p>}
+      {saved && <details><summary>查看确认时的原文 · {version.slice(0, 12)}</summary><pre style={{ whiteSpace: "pre-wrap" }}>{saved}</pre></details>}
+      <button className="btn sm" onClick={() => fire("setSpecFold", snap.group.id, "", false)}>恢复每轮全文</button>
+    </>}
+    {fold.omitted.length > 0 && !folded && !snap.group.requireFullSpec && <details>
+      <summary>核对 {fold.omitted.length} 个历史章节 · 每次可少发 {snap.spec.length - fold.text.length} 字</summary>
+      <p className="hint">请确认以下章节没有仍然生效的要求。折叠只影响唤醒提示，磁盘原文不变，成员可以补读。文件变化后自动使用全文。</p>
+      <pre style={{ whiteSpace: "pre-wrap" }}>{fold.omitted.join("\n")}</pre>
+      <button disabled={snap.group.frozen} className="btn sm" onClick={() => fire("setSpecFold", snap.group.id, snap.spec, true)}>确认折叠这些历史章节</button>
+    </details>}
+    {!fold.omitted.length && <p className="hint">未找到可折叠的独立历史章节。保留完整 SPEC。</p>}
     <h3>当前话题 · 核心规则 {rules.length} 条</h3>
     {rules.map((n) => <article key={n.id}><p>{n.manualApproval && "【人工审批】"}{n.text}</p></article>)}
     <div className="team-row">
@@ -168,7 +206,7 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
     {receipt ? <>
       <p>{snap.topics.find((t) => t.id === receipt.topicId)?.name} · {new Date(receipt.at).toLocaleString()} · {({ sending: "发送中", completed: "已完成", interrupted: "已中断", failed: "失败" })[receipt.status]}</p>
       <p>P0 {receipt.coreCount} 条{receipt.manualApproval && " · 人工审批"} · SPEC {receipt.specChars} 字 · {receipt.specVersion.slice(0, 12)} · 预算略过普通记忆 {receipt.omittedNotes} 条</p>
-      {previous !== snap.spec && <p role="status">SPEC 已变化。下次唤醒将重新读取，当前轮不会自动重启。</p>}
+      {previous !== (folded ? fold.text : snap.spec) && <p role="status">SPEC 已变化。下次唤醒将重新读取，当前轮不会自动重启。</p>}
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "42vh", overflow: "auto" }}>{receipt.prompt}</pre>
     </> : <p className="hint">暂无可预览的唤醒记录</p>}
   </>;
@@ -190,8 +228,12 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             <span>按问题选择协作方式<em className="hint">有主持人的全员话题中，普通问题、调研和审阅优先交给匹配的只读成员。可写成员只作推荐。复杂任务交给主持人统筹。明确 @、带附件、追加、私聊和讨论沿用原规则。</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />
             <span>精简自动批准记录<em className="hint">增量摘要中两条以上自动通过的审批合并为条数提示。待批、拒绝、人工批准和本轮触发记录保留，原文仍可查询。</em></span></label>
+          <label>切换接入时的会话策略　<select aria-label="切换接入时的会话策略" value={g.sessionPolicy ?? "smart"} onChange={(e) => fire("updateGroup", g.id, { sessionPolicy: e.target.value as NonNullable<typeof g.sessionPolicy> })}>
+            <option value="smart">智能续接（默认）</option><option value="isolated">独立会话</option><option value="fresh">全新会话</option>
+          </select></label>
+          <p className="hint">智能续接允许新站点接收旧对话。独立会话按站点保存，切回时恢复。全新会话每次换站都重新开始。切到更严格的策略后下轮新开会话。群聊、任务和 SPEC 始终共享。</p>
           <label className="check"><input type="checkbox" checked={!!g.requireFullSpec} onChange={(e) => fire("updateGroup", g.id, { requireFullSpec: e.target.checked })} />
-            <span>缺少 SPEC.md 时阻止唤醒<em className="hint">每次唤醒都重新读取全文。勾选后，文件缺失、为空或无法读取时停止发送并报错。</em></span></label>
+            <span>强制全文，缺少 SPEC.md 时阻止唤醒<em className="hint">每次唤醒都重新读取全文。勾选后，文件缺失、为空或无法读取时停止发送并报错。</em></span></label>
           <p className="hint">设置按群保存，立即生效。不会更改成员权限、派活确认或审批设置。</p>
         </>}
     </Modal>}

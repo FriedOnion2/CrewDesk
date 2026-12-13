@@ -65,7 +65,7 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
   const newSession = async () => {
     const ok = await confirmDialog({
       title: `给 ${m.name} 开新会话？`,
-      message: `清空当前会话和已记住的 CC Switch 会话关联。下次叫醒时它靠群聊记录、任务和 SPEC 接上，但之前对话里没写进群的细节会忘掉。${busy ? "它正在干活，这一轮会先被打断。" : ""}`,
+      message: `清空当前会话和已记住的各站点会话关联。下次叫醒时它靠群聊记录、任务和 SPEC 接上，但之前对话里没写进群的细节会忘掉。${busy ? "它正在干活，这一轮会先被打断。" : ""}`,
       okText: "开新会话",
     });
     if (ok) fire("resetMemberSession", m.id);

@@ -11,6 +11,7 @@ export interface MemberState {
   cliSessionId: string | null;
   /** 会话是在哪种模式下建的（干净/继承），切换后旧会话不能续接 */
   sessionMode: string | null;
+  sessionPolicy?: Group["sessionPolicy"];
   /** 除当前接入外，每个 CC Switch 配置只留一个续接指针，不复制会话内容。 */
   parkedSessions?: Record<string, { id: string; config?: MemberState["config"] }>;
   /** 旧版的全群已读位置；新版按话题记在 lastSeenByTopic 里 */
@@ -30,7 +31,7 @@ export interface MemberState {
   context?: { used: number; window?: number; warned?: boolean };
 }
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 // 部分索引与查询共用条件。这里只粗筛，过期时间、展示等仍由 Hub 判断。
 const notices = "kind IN ('message','system','task_update')";
@@ -123,8 +124,12 @@ export class Store {
         tools INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS turn_log_by_group ON turn_log (group_id, started_at);
-      PRAGMA user_version = ${SCHEMA_VERSION};
     `);
+    const existing = new Set(this.db.prepare("PRAGMA table_info(turn_log)").all().map((row) => row.name));
+    for (const [name, type] of [["provider_id", "TEXT"], ["approval_ms", "INTEGER"], ["queue_ms", "INTEGER"]] as const) {
+      if (!existing.has(name)) this.db.exec(`ALTER TABLE turn_log ADD COLUMN ${name} ${type}`);
+    }
+    this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   }
 
   // ---------- 通用 JSON 表 ----------
@@ -265,12 +270,42 @@ export class Store {
 
   // ---------- 每轮用量 ----------
 
+  // 仅缓存最近一次打开的群。轮次只追加，新记录提交后立即失效。
+  private recentSummary?: { groupId: string; value: ReturnType<Store["queryUsage"]> };
+
   addTurnLog(r: TurnLog): void {
+    if (this.recentSummary?.groupId === r.groupId) this.recentSummary = undefined;
     this.db
       .prepare(
-        "INSERT INTO turn_log (group_id, member_id, task_id, task_via, reason, started_at, ended_at, outcome, input, output, cached, reported, prompt_chars, tools) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO turn_log (group_id, member_id, task_id, task_via, reason, started_at, ended_at, outcome, input, output, cached, reported, prompt_chars, tools, provider_id, approval_ms, queue_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools);
+      .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools, r.providerId ?? null, r.approvalMs ?? null, r.queueMs ?? null);
+  }
+
+  usageSummary(groupId: string) {
+    if (this.recentSummary?.groupId !== groupId) this.recentSummary = { groupId, value: this.queryUsage(groupId) };
+    return this.recentSummary.value;
+  }
+
+  private queryUsage(groupId: string) {
+    const sums = `count(*) turns, coalesce(sum(1-reported),0) unknown, coalesce(sum(input),0) input,
+      coalesce(sum(output),0) output, coalesce(sum(cached),0) cached, coalesce(sum(prompt_chars),0) promptChars`;
+    const source = "FROM turn_log WHERE group_id=?";
+    type Bucket = import("../shared/types.js").UsageBucket;
+    type Outcomes = NonNullable<import("../shared/types.js").UsageReport["outcomes"]>;
+    const { since, failed, timeout, retried, interrupted, tools, ...total } = this.db.prepare(`SELECT ${sums},
+      min(started_at) since, count(*) FILTER (WHERE outcome='failed') failed,
+      count(*) FILTER (WHERE outcome='timeout') timeout, count(*) FILTER (WHERE outcome='retried') retried,
+      count(*) FILTER (WHERE outcome='interrupted') interrupted, coalesce(sum(tools),0) tools ${source}`).get(groupId) as unknown as Bucket & Outcomes & { since: number | null };
+    const days = this.db.prepare(`SELECT date(ended_at/1000, 'unixepoch', 'localtime') day, ${sums} ${source}
+      GROUP BY day ORDER BY day DESC LIMIT 30`).all(groupId) as unknown as (Bucket & { day: string })[];
+    const rows = this.db.prepare(`SELECT task_id taskId, ${sums}, count(*) FILTER (WHERE task_via='doing') guessed,
+      json_group_array(DISTINCT member_id) ids ${source} GROUP BY task_id`).all(groupId) as unknown as (Bucket & { taskId: string | null; guessed: number; ids: string })[];
+    const providers = this.db.prepare(`SELECT provider_id provider, count(*) turns, sum(input) input, sum(output) output,
+      count(*) FILTER (WHERE outcome IN ('failed','timeout')) errors,
+      sum(approval_ms) approvalMs, sum(queue_ms) queueMs ${source} AND provider_id IS NOT NULL
+      GROUP BY provider_id ORDER BY turns DESC`).all(groupId) as unknown as NonNullable<import("../shared/types.js").UsageReport["providers"]>;
+    return { providers, since, outcomes: { failed, timeout, retried, interrupted, tools }, total, days, rows };
   }
 
   listTurnLogs(groupId: string, since = 0): TurnLog[] {
@@ -290,6 +325,7 @@ export class Store {
       reported: !!r.reported,
       promptChars: Number(r.prompt_chars),
       tools: Number(r.tools),
+      ...(r.provider_id != null ? { providerId: String(r.provider_id), approvalMs: Number(r.approval_ms), queueMs: Number(r.queue_ms) } : {}),
     }));
   }
 

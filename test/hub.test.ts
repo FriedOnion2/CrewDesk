@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Store } from "../src/hub/store.js";
+import { DatabaseSync } from "node:sqlite";
 import { Hub } from "../src/hub/hub.js";
 import type { ApprovalPayload, ArtifactPayload, GroupEvent, MemberDraft, MessagePayload } from "../src/shared/types.js";
 import { FakeAdapter, waitFor } from "./fake-adapter.js";
@@ -1551,6 +1553,7 @@ for (const providerId of ["claude", "codex"]) {
     select("official");
     const { hub, group, topicId, idOf, events } = await setup([draft("Agent", { providerId, inheritPersonalSetup: true })], { adapter, useGit: false, ccHome });
     const id = idOf("Agent");
+    await hub.updateGroup(group.id, { sessionPolicy: "isolated" });
     const run = async () => {
       const count = adapter.log.prompts.length;
       await hub.sendMessage(group.id, topicId, "@Agent 继续 " + count);
@@ -1610,7 +1613,7 @@ test("CC Switch 运行中切站，插话等原轮完成再由新站接收一次"
     await waitFor(() => hub.store.getMemberState(idOf("Agent")).turns === 2);
     assert.equal(steers, 0);
     assert.equal(adapter.log.starts.length, 2);
-    assert.equal(adapter.log.starts[1]?.resume, undefined);
+    assert.equal(adapter.log.starts[1]?.resume, `fake-${idOf("Agent")}`);
     assert.match(adapter.log.prompts[1]!.prompt, /只交给下一站/);
   } finally { finish(); await hub.close(); }
 });
@@ -1631,6 +1634,7 @@ test("CC Switch 重启后切回原配置续接原会话，配置被相同内容�
   const { hub, group, topicId, idOf } = await setup([draft("Agent", { providerId: "codex", inheritPersonalSetup: true })], { adapter, useGit: false, ccHome: home, dbPath });
   const id = idOf("Agent");
   try {
+    await hub.updateGroup(group.id, { sessionPolicy: "isolated" });
     for (const [index, route] of ["a", "b"].entries()) {
       select(route);
       await hub.sendMessage(group.id, topicId, "@Agent " + route);
@@ -1765,4 +1769,167 @@ test("协作：验收人离群后任务能改派、交接、清负责人，也�
     await hub.updateTask(u.id, { reviewerId: null });
     assert.equal(hub.store.getTask(u.id)?.reviewerId, undefined);
   } finally { await hub.close(); }
+});
+
+test("智能续接跨站往返，切换更严格策略清空共享指针，全新模式每次换站重开", async () => {
+  const adapter = new FakeAdapter();
+  adapter.log.uniqueSessions = true;
+  const { hub, group, idOf, topicId } = await setup([draft("Agent")], { adapter, useGit: false });
+  const id = idOf("Agent");
+  let turns = 0;
+  const run = async (mode: string) => {
+    hub.sessionMode = () => "clean:api:" + mode;
+    await hub.sendMessage(group.id, topicId, "@Agent " + ++turns);
+    await waitFor(() => hub.store.getMemberState(id).turns === turns);
+    return hub.store.getMemberState(id).cliSessionId;
+  };
+  try {
+    assert.equal(await run("a"), "session-1");
+    assert.equal(await run("b"), "session-1");
+    assert.doesNotMatch(adapter.log.prompts[1]!.prompt, /旧会话不可用|@Agent 1/);
+    assert.equal(await run("a"), "session-1");
+    await hub.updateGroup(group.id, { sessionPolicy: "isolated" });
+    assert.equal(await run("a"), "session-4");
+    assert.equal(await run("b"), "session-5");
+    assert.equal(await run("a"), "session-4");
+    await hub.updateGroup(group.id, { sessionPolicy: "fresh" });
+    assert.equal(await run("a"), "session-7");
+    assert.equal(await run("a"), "session-7");
+    assert.doesNotMatch(adapter.log.prompts.at(-1)!.prompt, /旧会话不可用|@Agent 7/);
+    assert.equal(await run("b"), "session-8");
+    assert.equal(await run("a"), "session-9");
+  } finally { await hub.close(); }
+});
+
+test("智能续接仅在明确不兼容时重开，认证错误不重发", async () => {
+  const { hub, adapter, group, idOf, topicId, events } = await setup([draft("Agent")], { useGit: false });
+  const original = adapter.createSession.bind(adapter);
+  let error = "thread not found";
+  adapter.createSession = (member, opts) => {
+    const session = original(member, opts);
+    if (opts?.resumeSessionId) session.start = async () => { throw new Error(error); };
+    return session;
+  };
+  const id = idOf("Agent");
+  try {
+    for (const mode of ["a", "b", "c"]) {
+      hub.sessionMode = () => "clean:api:" + mode;
+      if (mode === "c") error = "401 Unauthorized";
+      await hub.sendMessage(group.id, topicId, "@Agent " + mode);
+      if (mode !== "c") await waitFor(() => hub.store.getMemberState(id).turns === (mode === "a" ? 1 : 2));
+      else await waitFor(() => events.some((e) => JSON.stringify(e.payload).includes(error)));
+    }
+    assert.equal(adapter.log.prompts.length, 2);
+    assert.ok(adapter.log.starts.every((s) => !s.resume));
+    assert.match(adapter.log.prompts[1]!.prompt, /旧会话不可用/);
+    assert.match(adapter.log.prompts[1]!.prompt, /@Agent a/);
+  } finally { await hub.close(); }
+});
+
+test("SPEC 确认折叠只改变提示，原文快照、跨段读取、版本冲突、规则和恢复全文", async () => {
+  const { hub, group, adapter, topicId } = await setup([draft("Agent")], { useGit: false, dispatchMode: "manual" });
+  const path = join(group.rootDir, "SPEC.md");
+  const source = "## 目标\r\n不能删数据\r\n## 已完成进度\r\n" + "旧进度".repeat(8000) + "\r\n## 历史记录\r\n禁止删除原件" + "甲".repeat(180) + "\r\n";
+  const reads: string[] = [];
+  adapter.scripts.set("Agent", async (c) => {
+    const first = JSON.parse(await c.tool("read_spec", {}));
+    const last = JSON.parse(await c.tool("read_spec", { version: first.version, offset: first.nextOffset }));
+    reads.push(first.text + last.text);
+  });
+  try {
+    writeFileSync(path, source);
+    await hub.setSpecFold(group.id, source, true);
+    const version = (await hub.getSnapshot(group.id)).group.foldedSpecVersion!;
+    assert.equal(await hub.specSnapshot(group.id, version), source);
+    assert.equal(readFileSync(path, "utf8"), source);
+    await hub.sendMessage(group.id, topicId, "@Agent 看看");
+    await waitFor(() => reads.length === 1);
+    assert.equal(reads[0], source);
+    assert.doesNotMatch(adapter.promptsOf("Agent")[0]!, /旧进度/);
+    assert.match(adapter.promptsOf("Agent")[0]!, /不能删数据[\s\S]*禁止删除原件/);
+    const changed = source.replace("旧进度", "新进度");
+    writeFileSync(path, changed);
+    await assert.rejects(hub.setSpecFold(group.id, source, true), /已变化/);
+    await hub.sendMessage(group.id, topicId, "@Agent 再看");
+    await waitFor(() => reads.length === 2);
+    assert.ok(adapter.promptsOf("Agent")[1]!.includes(changed));
+    await hub.setSpecFold(group.id, "", false);
+    await hub.updateGroup(group.id, { requireFullSpec: true });
+    await assert.rejects(hub.setSpecFold(group.id, changed, true), /完整 SPEC/);
+    assert.equal(await hub.specSnapshot(group.id, version), source);
+  } finally { await hub.close(); }
+});
+
+test("手动不派、确认不先跑，忽略同名手工任务", async () => {
+  const { hub, group, adapter, topicId, idOf } = await setup([draft("Agent")], { useGit: false, dispatchMode: "manual" });
+  const check = () => (hub as unknown as { checkSpecs(): void }).checkSpecs();
+  try {
+    await hub.createTask(group.id, { title: "压缩 SPEC.md 前评估", ownerId: null, topicId, scopeGlobs: [], acceptance: "" });
+    writeFileSync(join(group.rootDir, "SPEC.md"), "字".repeat(8001));
+    check();
+    assert.equal(hub.store.listTasks(group.id).length, 1);
+    await hub.updateGroup(group.id, { dispatchMode: "confirm" });
+    check();
+    const review = hub.store.listTasks(group.id).find((t) => t.systemKind === "spec-review")!;
+    assert.ok(review.proposed && review.ownerId === idOf("Agent"));
+    assert.equal(adapter.log.prompts.length, 0);
+    await hub.confirmTask(review.id, true);
+    await waitFor(() => adapter.log.prompts.length === 1);
+    assert.match(adapter.log.prompts[0]!.prompt, /不要修改任何文件/);
+  } finally { await hub.close(); }
+});
+
+test("长消息跨表情边界补读到末尾，用户唤醒正文完整", async () => {
+  const { hub, group, topicId, adapter } = await setup([draft("Agent")], { useGit: false });
+  const text = "@Agent " + "甲".repeat(19992) + "🚀" + "尾部禁止改库";
+  let pages: string[] = [];
+  adapter.scripts.set("Agent", async (c) => {
+    const since = Number(/#(\d+) 用户：@Agent/.exec(c.prompt)?.[1]) - 1;
+    const read = async (offset: number) => JSON.parse(await c.tool("read_history", { since, limit: 1, offset }))[0].text;
+    pages = [await read(0), await read(19999)];
+  });
+  try {
+    await hub.sendMessage(group.id, topicId, text);
+    await waitFor(() => pages.length === 2);
+    assert.match(pages[0]!, /offset=19999/);
+    assert.match(pages[1]!, /🚀尾部禁止改库/);
+    assert.ok(adapter.log.prompts[0]!.prompt.includes(text));
+  } finally { await hub.close(); }
+});
+
+test("用量按最早启动、结束日统计，缓存随新增轮次刷新，统计失败与重试", async () => {
+  const { hub, group, idOf } = await setup([draft("Agent")], { useGit: false });
+  try {
+    const midnight = new Date(2026, 9, 5).getTime();
+    const log = { groupId: group.id, memberId: idOf("Agent"), taskId: null, taskVia: null, reason: "task", input: 100, output: 1,
+      cached: 5, tools: 2, promptChars: 27, reported: true, startedAt: midnight + 100, endedAt: midnight + 150, outcome: "retried" } as const;
+    hub.store.addTurnLog(log);
+    const first = await hub.usageReport(group.id);
+    assert.equal(first.total.turns, 1);
+    first.total.turns = 42;
+    assert.equal((await hub.usageReport(group.id)).total.turns, 1);
+    hub.store.addTurnLog({ ...log, startedAt: midnight - 2000, endedAt: midnight + 300, outcome: "timeout", reported: false });
+    const report = await hub.usageReport(group.id);
+    assert.equal(report.since, midnight - 2000);
+    assert.equal(report.total.unknown, 1);
+    assert.deepEqual(report.days, [{ ...report.total, day: "2026-10-05" }]);
+    assert.deepEqual(report.outcomes, { failed: 0, timeout: 1, retried: 1, interrupted: 0, tools: 4 });
+  } finally { await hub.close(); }
+});
+
+test("v6 用量表升级保留记录并支持新增审批和排队计时", () => {
+  const file = join(tmp("crew-migrate-"), "hub.db");
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE turn_log(id INTEGER PRIMARY KEY,group_id TEXT,member_id TEXT,task_id TEXT,task_via TEXT,reason TEXT,started_at INTEGER,ended_at INTEGER,outcome TEXT,input INTEGER,output INTEGER,cached INTEGER,reported INTEGER,prompt_chars INTEGER,tools INTEGER);
+    INSERT INTO turn_log VALUES(1,'g','m',NULL,NULL,'task',1000,3000,'ok',100,50,0,1,400,1); PRAGMA user_version=6`);
+  db.close();
+  const store = new Store(file);
+  try {
+    const original = store.listTurnLogs("g")[0]!;
+    assert.equal(original.input, 100);
+    assert.equal(original.approvalMs, undefined);
+    store.addTurnLog({ ...original, providerId: "codex", queueMs: 1500, approvalMs: 500 });
+    assert.equal(store.usageSummary("g").total.input, 200);
+    assert.equal(store.usageSummary("g").providers[0]!.approvalMs, 500);
+  } finally { store.close(); }
 });

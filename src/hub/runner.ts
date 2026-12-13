@@ -1,10 +1,11 @@
+import { specPreview } from "../shared/spec.js";
 import { addUsage, coreRules, coreBlock, selectMemory } from "../shared/team.js";
 // 一个成员的运行器：排队串行跑每次唤醒，管它的 CLI 会话、工作目录、这一轮的文字和兜底发言。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, MAX_SPEC_CHARS, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -43,6 +44,8 @@ export interface WakeRequest {
   /** 开跑前先做的事（交接时把上一位的分支合进来）；返回的话追加到唤醒原因后面。只跑一次 */
   beforeTurn?: () => Promise<string | undefined>;
   boundMode?: string;
+  queuedAt?: number;
+  queueMs?: number;
 }
 
 /** 一次唤醒的全部触发消息 */
@@ -55,7 +58,11 @@ function isPlainMessageWake(req: WakeRequest): boolean {
   return req.kind === "message" && req.triggerEventId !== null && !req.onDone && !req.quiet;
 }
 
-/** CLI 报的这些错多半是厂商那边忙：没开始干活时可以安全地重试 */
+/** 续接确实不兼容时才新开会话。 */
+const RESUME_ERROR = /(?:session|thread|conversation|rollout).{0,80}(?:not found|unknown|missing|invalid|incompatible|does not exist|unsupported)|(?:no|unknown|invalid|missing|cannot find|could not find) (?:saved )?(?:session|thread|conversation|rollout)|无法接续会话|找不到这个会话的记录|会话不存在|会话不兼容/i;
+function incompatibleHistory(message: string): boolean {
+  return RESUME_ERROR.test(message) && !TRANSIENT_ERROR.test(message) && !/401|403|unauthori[sz]ed|forbidden|invalid.*(?:key|token)|authentication|认证失败/i.test(message);
+}
 const TRANSIENT_ERROR =
   /overloaded|over capacity|capacity|rate.?limit|too many requests|\b(429|500|502|503|504|529)\b|temporarily unavailable|try again later|stream disconnected|stream (error|closed)|bad_response_status_code|upstream|ECONNRESET|ETIMEDOUT|ECONNREFUSED|socket hang up|fetch failed|network error|服务繁忙|过载|限流|网络错误/i;
 /** CLI 临时错误最多自动重试几次，每次等多久 */
@@ -102,6 +109,7 @@ interface TurnCtx {
   /** 这一轮之前已经等批准等了多久（毫秒，不含正在等的这次） */
   approvalMs?: number;
   /** 这一轮开始的时间 */
+  sent?: boolean;
   startedAt: number;
   /** 这一轮各次 turn_end 报的用量合计；一次都没报就是 undefined */
   usage?: { input: number; output: number; cached: number; complete: boolean };
@@ -283,6 +291,7 @@ export class MemberRunner {
       }
     }
     req.seq = ++this.seqCounter;
+    req.queuedAt = Date.now();
     this.queue.push(req);
     this.updateRuntime();
     this.pumping = this.pump();
@@ -342,7 +351,7 @@ export class MemberRunner {
   async steer(text: string): Promise<boolean> {
     if (!this.turn || !this.session?.steer) return false;
     try {
-      if (this.host.sessionMode(this.member) !== this.state.sessionMode) return false;
+      if ((this.host.group(this.member.groupId).sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(this.member) !== this.state.sessionMode) return false;
       const block = coreBlock(coreRules(this.host.group(this.member.groupId).teamNotes, this.turn.req.topicId));
       await this.session.steer(block ? block + "\n\n" + text : text);
       return true;
@@ -446,6 +455,7 @@ export class MemberRunner {
       if (!retry) return;
       const seq = this.stopSeq;
       await new Promise((r) => setTimeout(r, retry));
+      req.queuedAt = Date.now();
       if (this.disposed || seq !== this.stopSeq || this.host.group(this.member.groupId).frozen) return;
     }
   }
@@ -476,9 +486,15 @@ export class MemberRunner {
       if (req.kind === "host_collect" && triggersOf(req).every((id) => this.delivered.has(id))) return 0;
       if (req.taskId) {
         const task = this.host.store.getTask(req.taskId);
+        if (task?.systemKind === "spec-review") {
+          const latest = this.host.group(m.groupId);
+          const source = readSpec(latest.rootDir);
+          if (latest.requireFullSpec || latest.foldedSpecVersion === specVersion(source) || source.length <= MAX_SPEC_CHARS) return 0;
+        }
         if (!task || task.cancelled || task.proposed || task.waitingForDeps || task.status === "done") return 0;
         if (req.review ? task.reviewerId !== m.id || task.status !== "review" : task.ownerId !== m.id || (task.reviewerId && task.status === "review")) return 0;
       }
+      req.queueMs = Math.max(0, Date.now() - (req.queuedAt ?? Date.now()));
       return await this.runTurnWithSlot(req, false, attempt);
     } finally {
       release?.();
@@ -505,9 +521,11 @@ export class MemberRunner {
         if (this.host.sessionMode(m) !== mode) throw new Error("CC Switch 正在切换，未发送，请稍后重新唤醒");
       }
       if (this.disposed || this.host.group(m.groupId).frozen) return 0;
-      resumed = await this.ensureSession(ws.cwd, mode);
-      if (prevMode && prevMode !== mode && mode.includes(":cc:")) {
-        this.system(m.name + " 已切换 CC Switch 配置，" + (resumed ? "尝试续接该配置的会话" : "使用独立新会话") + "。本轮仍带入群内规则、SPEC 和当前话题增量。", "info", req.topicId);
+      const sessionResult = await this.ensureSession(ws.cwd, mode);
+      resumed = sessionResult === "resumed";
+      const handoff = retried || sessionResult === "fallback";
+      if (prevMode && prevMode !== mode && (mode.includes(":cc:") || mode.includes(":api:"))) {
+        this.system(m.name + (mode.includes(":cc:") ? " 已切换 CC Switch 配置，" : " 已切换 API 配置，") + (resumed ? (this.state.sessionPolicy === "smart" ? "智能续接，旧对话可能发送给新站点" : "恢复该配置的会话") : "使用新会话") + "。本轮仍带入群内规则、SPEC 和当前话题增量。", "info", req.topicId);
       }
       const session = this.session!;
       this.checkPersonalConfig(req.topicId, true);
@@ -524,6 +542,10 @@ export class MemberRunner {
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
       const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
       const overflow = events.length > 300 ? events.shift() : undefined;
+      if (handoff && seen > 0 && !overflow) {
+        const recent = this.host.store.listEvents(m.groupId, { topicId: req.topicId, kinds: ["message", "task_update", "artifact"], limit: 10 });
+        events.unshift(...recent.filter((e) => e.id <= seen));
+      }
       const triggers = triggersOf(req)
         .map((id) => this.host.store.getEvent(id))
         .filter((e): e is GroupEvent => !!e && e.groupId === m.groupId && e.topicId === req.topicId);
@@ -531,13 +553,15 @@ export class MemberRunner {
       const relevant = events.filter((e) => !(e.kind === "message" && e.memberId && e.memberId === group.hostMemberId &&
         (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
-      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest);
+      const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)));
       const latest = this.host.store.latestEventId(m.groupId);
       const tasks = this.host.store
         .listTasks(m.groupId)
         .filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
       const roleCard = this.host.roleCard(m);
-      const spec = readSpec(group.rootDir);
+      const source = readSpec(group.rootDir);
+      const version = specVersion(source);
+      const spec = group.foldedSpecVersion === version && !group.requireFullSpec ? specPreview(source).text : source;
       const core = coreRules(group.teamNotes, req.topicId);
       const memory = selectMemory(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
           e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n"));
@@ -545,7 +569,7 @@ export class MemberRunner {
         member: m, roleCard, spec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
-        reason: prevMode && prevMode !== mode
+        reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + req.reason : prevMode && prevMode !== mode
           ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + req.reason
           : req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
@@ -558,7 +582,7 @@ export class MemberRunner {
       this.runtime.lastError = null;
       let span;
       try {
-        if (this.host.sessionMode(m) !== mode) throw new Error("准备期间接入已变化，请重新唤醒");
+        if ((group.sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(m) !== mode) throw new Error("准备期间接入已变化，请重新唤醒");
         span = verifyPrompt(prompt, core, roleCard, spec, !!group.requireFullSpec);
       } catch (error) {
         this.turn.failed = true;
@@ -569,7 +593,7 @@ export class MemberRunner {
       }
       const receipt: PromptReceipt = {
         topicId: req.topicId, at: Date.now(), status: "sending", prompt, coreCount: core.length,
-        specChars: spec.length, specStart: span?.start, specVersion: specVersion(spec), omittedNotes: memory.omitted,
+        specChars: spec.length, specStart: span?.start, specVersion: version, omittedNotes: memory.omitted,
         manualApproval: core.some((n) => n.manualApproval),
       };
       this.lastPrompt = receipt;
@@ -600,6 +624,7 @@ export class MemberRunner {
       };
       this.turnTimer = setTimeout(check, turnMs);
       try {
+        this.turn.sent = true;
         await session.sendTurn(prompt, span);
         receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
       } catch (error) {
@@ -615,14 +640,15 @@ export class MemberRunner {
       if (this.disposed) return 0;
       const t = this.turn as TurnCtx | undefined;
       // 这一轮已经发过言、跑过工具或说了话：结果不明，不能悄悄从头重跑（可能重复发言或重复执行命令）
-      const started = !!t && (t.posted || t.toolEvents.size > 0 || t.finals.length > 0 || !!t.live.trim());
+      const started = !!t && (t.posted || t.toolEvents.size > 0 || t.finals.length > 0 || !!t.live.trim() || !!t.touched?.length || !!t.approvalsOpen);
       // 续接旧会话失败：丢掉旧会话 id，开新会话重来一次
-      if (resumed && !retried && !started) {
+      if (resumed && !retried && !started && !t?.interrupted && !t?.timedOut && incompatibleHistory(msg) && t && await this.turnWasReadOnly(t)) {
         this.clearTurn();
         this.state.cliSessionId = null;
         this.saveState();
         await this.disposeSession();
         this.system(`${m.name} 的旧会话续不上了，已开新会话（${msg}）`, "warn", req.topicId);
+        req.queueMs = 0;
         return this.runTurnWithSlot(req, true, attempt);
       }
       if (t) t.failed = true;
@@ -630,7 +656,7 @@ export class MemberRunner {
       // CLI 报厂商繁忙、还没开始干活：等一会儿自动重试（API 成员在请求层已经重试过，不再套一层）。
       // 已经动过手、但只读过东西（没发言、没改文件、没出卡片）也能安全重跑（SPEC P2-10）
       const delay = CLI_RETRY_DELAYS_MS[attempt];
-      if (delay && TRANSIENT_ERROR.test(msg) && !isApiProviderId(m.providerId)) {
+      if (delay && !t?.timedOut && !t?.interrupted && TRANSIENT_ERROR.test(msg) && !isApiProviderId(m.providerId)) {
         const readOnly = started && !!t && (await this.turnWasReadOnly(t));
         if (!started || readOnly) {
           this.clearTurn();
@@ -721,7 +747,7 @@ export class MemberRunner {
 
   private clearTurn(): void {
     // 自动重试前丢掉这一轮：已经报过的用量照样记一条
-    if (this.turn?.usage) this.logTurn(this.turn, "retried");
+    if (this.turn?.sent) this.logTurn(this.turn, "retried");
     if (this.turnTimer) clearTimeout(this.turnTimer);
     this.turnTimer = undefined;
     this.turn = undefined;
@@ -730,18 +756,22 @@ export class MemberRunner {
   /** 每轮记一条用量。任务按「为它叫醒 → 这一轮改过它的状态 → 手上唯一在做的任务」归属 */
   private logTurn(t: TurnCtx, outcome: TurnLog["outcome"]): void {
     // 没发出去就失败了（准备阶段出错）：不算一轮
-    if (outcome === "failed" && !t.usage && t.toolEvents.size === 0 && !t.posted) return;
+    if (!t.sent) return;
     try {
       const m = this.member;
       const { taskId, via } = this.host.taskForTurn(m, t.req, t.touched ?? []);
+      const endedAt = Date.now();
       this.host.store.addTurnLog({
+        providerId: m.providerId,
+        queueMs: t.req.queueMs ?? 0,
+        approvalMs: Math.max(0, (t.approvalMs ?? 0) + (t.approvalsOpen ? endedAt - (t.approvalSince ?? endedAt) : 0)),
         groupId: m.groupId,
         memberId: m.id,
         taskId,
         taskVia: via,
         reason: t.req.review ? "review" : t.req.kind ?? "other",
         startedAt: t.startedAt,
-        endedAt: Date.now(),
+        endedAt,
         outcome,
         input: t.usage?.input ?? 0,
         output: t.usage?.output ?? 0,
@@ -860,6 +890,7 @@ export class MemberRunner {
       this.requeueCurrent = false;
       this.queue.unshift({
         ...t.req,
+        queuedAt: Date.now(),
         kind: "resume",
         triggerEventId: null,
         triggerIds: [],
@@ -974,12 +1005,13 @@ export class MemberRunner {
 
   // ---------- 会话 ----------
 
-  /** 建好会话；返回是否在续接旧会话 */
-  private async ensureSession(cwd: string, mode: string): Promise<boolean> {
+  /** 只有尝试续接失败后重开的会话需要补发进展。 */
+  private async ensureSession(cwd: string, mode: string): Promise<"active" | "resumed" | "new" | "fallback"> {
     const m = this.member;
     const port = this.host.portBaseOf(m);
-    const key = [mode, m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
-    if (this.session && this.sessionKey === key) return false;
+    const policy = this.host.group(m.groupId).sessionPolicy ?? "smart";
+    const key = [mode, policy, m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
+    if (this.session && this.sessionKey === key) return "active";
     await this.disposeSession();
     const adapter = this.host.adapterFor(m.providerId);
     if (!adapter) throw new Error(`没有找到接入方式「${m.providerId}」`);
@@ -997,26 +1029,35 @@ export class MemberRunner {
       ...(port !== undefined ? { env: portEnv(port) } : {}),
     };
     // 在 start 可能同步发出 session 事件之前，先绑定站点，避免保存到旧站点名下。
-    let old = this.state.sessionMode;
-    if ((old === "inherit" || old === "clean") && mode.startsWith(`${old}:api:`)) {
-      // 旧版只记 inherit / clean。API 成员的会话本来就属于这个接入，升级时直接认回来，不丢上下文。
-      this.state.sessionMode = old = mode;
-      this.saveState();
-    }
-    if (old !== mode) {
-      const parked = this.state.parkedSessions ??= {};
-      if (old?.includes(":cc:") && this.state.cliSessionId) {
-        parked[old] = { id: this.state.cliSessionId, config: this.state.config };
+    const old = this.state.sessionMode;
+    const previous = this.state.sessionPolicy;
+    const reset = previous !== undefined && previous !== policy && policy !== "smart";
+    if (old !== mode || previous !== policy) {
+      // 干净模式和继承模式不共享历史。
+      const family = (s: string) => s.split(":", 2).join(":");
+      const share = policy === "smart" && old && (family(old) === family(mode) ||
+        ((old === "clean" || old === "inherit") && mode.startsWith(old + ":api:")));
+      if (reset || policy !== "isolated") this.state.parkedSessions = undefined;
+      if (reset || (old !== mode && !share)) {
+        const parked = this.state.parkedSessions ??= {};
+        if (!reset && policy === "isolated" && old?.includes(":") && this.state.cliSessionId) {
+          parked[old] = { id: this.state.cliSessionId, config: this.state.config };
+        }
+        const restore = policy === "isolated" ? parked[mode] : undefined;
+        delete parked[mode];
+        for (const k of Object.keys(parked).slice(0, -8)) delete parked[k];
+        this.state.cliSessionId = restore?.id ?? null;
+        this.state.config = restore?.config;
+        this.state.context = undefined;
+        this.runtime.context = undefined;
+        this.lastPrompt = undefined;
       }
-      const restore = parked[mode];
-      delete parked[mode];
-      for (const key of Object.keys(parked).slice(0, -8)) delete parked[key];
-      this.state.cliSessionId = restore?.id ?? null;
-      this.state.config = restore?.config;
+      if (share && old !== mode && m.inheritPersonalSetup) {
+        this.state.config = { stamp: configStamp(this.host.personalConfigFiles(m)) };
+        this.runtime.configStale = undefined;
+      }
+      this.state.sessionPolicy = policy;
       this.state.sessionMode = mode;
-      this.state.context = undefined;
-      this.runtime.context = undefined;
-      this.lastPrompt = undefined;
       this.saveState();
     }
     this.runtime.ccRoute = mode.includes(":cc:") ? mode.split(":").at(-1)!.slice(0, 8) : undefined;
@@ -1029,12 +1070,13 @@ export class MemberRunner {
       await session.start();
     } catch (e) {
       await this.disposeSession();
-      if (!resumeId) throw e;
+      if (!resumeId || !incompatibleHistory(String(e))) throw e;
       // 续接失败就开新会话
       this.state.cliSessionId = null;
       this.saveState();
       if (this.host.sessionMode(m) !== mode) throw new Error("续接期间接入已切换，已停止重试");
-      return this.ensureSession(cwd, mode);
+      await this.ensureSession(cwd, mode);
+      return "fallback";
     }
     // 新会话：记下这时候本机配置的样子，之后改了才知道要提醒
     if (!resumeId) {
@@ -1048,7 +1090,7 @@ export class MemberRunner {
       this.runtime.context = undefined;
     }
     this.saveState();
-    return resumeId !== undefined;
+    return resumeId ? "resumed" : "new";
   }
 
   private async disposeSession(): Promise<void> {

@@ -230,7 +230,16 @@ export function TaskPanel({ snap }: { snap: GroupSnapshot }) {
         )}
       </div>
       {tasks.length > 0 && <div className="task-progress" aria-label="全群任务进度">
-        <span>全群已完成 {done.length} / {tasks.length}</span>
+        <span>全群已完成 {done.length} / {tasks.length} · {Math.round(done.length * 100 / tasks.length)}%（按任务数）</span>
+        <details>
+          <summary>成员进度 · {snap.runtimes.filter((r) => r.state === "running").length} 人执行中</summary>
+          {snap.members.filter((m) => !m.removed).map((m) => {
+            const rt = snap.runtimes.find((x) => x.memberId === m.id);
+            const mine = tasks.filter((t) => (stage(t) === "doing" && t.ownerId === m.id) || (stage(t) === "review" && t.reviewerId === m.id));
+            return <p className="hint" key={m.id}>{m.name} · {rt?.paused ? "暂停" : rt?.state === "running" ? "执行中" : rt?.state === "starting" ? "启动中" : rt?.lastError ? "异常" : "空闲"}
+              {!!rt?.queued && ` · 排队 ${rt.queued}`} {mine.map((t) => `${t.code} ${t.title}`).join("、")}</p>;
+          })}
+        </details>
         <progress aria-label="完成任务数" value={done.length} max={tasks.length} />
         <div className="team-row">
           {[...counts].map(([key, count]) => <button key={key} className="btn xs" aria-pressed={selected === key}

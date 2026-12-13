@@ -22,6 +22,8 @@ const METHODS = [
   "createGroup",
   "getSnapshot",
   "lastPrompt",
+  "setSpecFold",
+  "specSnapshot",
   "usageReport",
   "loadEarlier",
   "searchEvents",

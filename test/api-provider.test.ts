@@ -389,12 +389,13 @@ test("只有 API 模型、没有任何 CLI：API 成员当主持人，派活给�
   }
 });
 
-test("切换 API 地址时识别、测试和保存都不得复用旧 Key，换站不转发旧会话", async () => {
+for (const policy of ["smart", "isolated", "fresh"] as const) test(`换站不复用旧 Key，按 ${policy} 策略处理历史`, async () => {
   const old = new FakeLlm({ key: KEY, models: "none" });
   const next = new FakeLlm({ key: "different-test-key", models: "none" });
   await Promise.all([old.listen(), next.listen()]);
   const { hub, group, view, topicId, events } = await setupHub(old, "openai", "readonly");
   try {
+    if (policy !== "smart") await hub.updateGroup(group.id, { sessionPolicy: policy });
     const options = { id: view.id, baseUrl: next.base + "/v1", vendor: "切站", kind: "openai" as const, models: [{ id: "m-1" }] };
     const probe = { providerId: view.id, baseUrl: options.baseUrl };
     await assert.rejects(hub.detectApiProvider(probe), /地址已变化/);
@@ -408,7 +409,9 @@ test("切换 API 地址时识别、测试和保存都不得复用旧 Key，换�
     next.script.push({ text: "切换成功" });
     await hub.sendMessage(group.id, topicId, "@Api 新站点");
     await waitFor(() => next.chats.length > 0);
-    assert.doesNotMatch(JSON.stringify(next.chats[0]!.body.messages), /旧会话独有/);
+    const body = JSON.stringify(next.chats[0]!.body.messages);
+    assert.equal(body.includes("旧会话独有的回答"), policy === "smart");
+    assert.ok(!body.includes(KEY));
     assert.equal(old.chats.length, 1);
   } finally { await hub.close(); await old.close(); await next.close(); }
 });

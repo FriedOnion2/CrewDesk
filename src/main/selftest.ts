@@ -84,6 +84,13 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     await js("document.querySelector('.team-panel input[type=checkbox]')?.click()");
     await sleep(300);
     log.push({ step: "teamRouting", ok: await js<boolean>("!!document.querySelector('.team-panel input[type=checkbox]')?.checked") });
+    const policy = 'select[aria-label="切换接入时的会话策略"]';
+    log.push({ step: "smartDefault", ok: await js<boolean>(`document.querySelector('${policy}')?.value === 'smart'`) });
+    for (const value of ["isolated", "fresh", "smart"]) {
+      await js(`(() => { const el = document.querySelector('${policy}'); el.value = '${value}'; el.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await sleep(150);
+      log.push({ step: `policy-${value}`, ok: await js<boolean>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)}).then(s => s.group.sessionPolicy === '${value}')`) });
+    }
     await click("团队记忆");
     await sleep(200);
     await js(`(() => {
@@ -147,6 +154,7 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       return true;
     })()`);
     log.push({ step: "taskPlan", ok });
+    log.push({ step: "memberProgress", ok: await js<boolean>("document.querySelector('.task-progress details')?.textContent.includes('成员进度') ?? false") });
     await sleep(300);
     await shot("3-task-plan");
     await js("document.querySelector('.rail-tabs button')?.click()");

@@ -34,7 +34,7 @@ function clip(s: string, n: number): string {
 }
 
 /** 一条事件在增量摘要里的一行；不适合放进摘要的返回 null。maxChars：消息正文最多放多长 */
-export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string, maxChars = MAX_EVENT_CHARS): string | null {
+export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => string, maxChars = MAX_EVENT_CHARS, offset = 0): string | null {
   const who = e.memberId === null ? (e.kind === "system" ? "系统" : "用户") : nameOf(e.memberId);
   switch (e.kind) {
     case "message": {
@@ -42,12 +42,12 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
       if (p.recalledAt) return `#${e.id} ${who}：（这条已撤回，别按它做）`;
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
       const opts = p.options?.length ? `\n  给用户的选项：${p.options.map((o, i) => `${i + 1}. ${o}`).join("；")}${p.userReply ? `\n  用户回：${clip(p.userReply, 200)}` : "（用户还没回）"}` : "";
-      // 截短的消息说清楚怎么看全文：read_history 返回全文
-      const body = !p.text
-        ? "（只发了附件）"
-        : p.text.length <= maxChars
-          ? p.text
-          : `${p.text.slice(0, maxChars)}…（截断，共 ${p.text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1)）`;
+      const text = p.text || "（只发了附件）";
+      let end = offset + maxChars;
+      if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+      const next = maxChars === FULL_EVENT_CHARS ? `, offset=${end}` : "";
+      const body = text.slice(offset, end) + (end < text.length
+        ? `…（截断，共 ${text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1${next})）` : "");
       return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }
     case "artifact": {
@@ -100,11 +100,16 @@ export function digestWithIds(
   nameOf: (memberId: string | null) => string,
   mustShow: GroupEvent[] = [],
   compact = false,
+  triggerIds?: Set<number>,
 ): { text: string; ids: Set<number> } {
   const required = new Set(mustShow.map((e) => e.id));
+  const budget = (e: GroupEvent) => {
+    if (!required.has(e.id)) return MAX_EVENT_CHARS;
+    return e.memberId === null && (!triggerIds || triggerIds.has(e.id)) ? Number.MAX_SAFE_INTEGER : TRIGGER_EVENT_CHARS;
+  };
   const rows = events
     .filter((e) => e.memberId !== selfId)
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, required.has(e.id) ? TRIGGER_EVENT_CHARS : MAX_EVENT_CHARS) }))
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, budget(e)) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   let kept = rows.slice(-MAX_DIGEST_EVENTS);
   while (kept.length > 1 && kept.map((r) => r.line).join("\n").length > MAX_DIGEST_CHARS) kept = kept.slice(1);
@@ -116,7 +121,7 @@ export function digestWithIds(
   ];
   const extra = [...new Map([...priority, ...mustShow].map((e) => [e.id, e])).values()]
     .filter((e) => !ids.has(e.id))
-    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, required.has(e.id) ? TRIGGER_EVENT_CHARS : MAX_EVENT_CHARS) }))
+    .map((e) => ({ id: e.id, line: digestLine(e, nameOf, budget(e)) }))
     .filter((r): r is { id: number; line: string } => r.line !== null);
   for (const r of extra) ids.add(r.id);
   const omitted = rows.filter((r) => !ids.has(r.id)).length;

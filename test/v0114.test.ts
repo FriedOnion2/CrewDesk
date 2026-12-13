@@ -467,12 +467,12 @@ test("SPEC：成员直接改 SPEC.md 后界面几秒内拿到新内容；超长�
   assert.equal(specForPrompt("短的"), "短的");
 });
 
-test("SPEC 超过 8000 字：自动派「压缩 SPEC.md」给能写的成员；同一时间只派一个，做完一天内不再派", async () => {
+test("SPEC 超过 8000 字：自动派「压缩 SPEC.md」优先给只读成员；同一时间只派一个，做完一天内不再派", async () => {
   const { writeFileSync, readFileSync } = await import("node:fs");
   const adapter = new FakeAdapter();
   adapter.scripts.set("Sol", async (c) => c.say("[不发言]"));
   adapter.scripts.set("Mia", async (c) => c.say("[不发言]"));
-  // Sol 是主持人但只读，压缩任务应落到能写的 Mia
+  // 评估不需要写入权限，优先只读成员
   const { hub, group, idOf, sysTexts } = await setup([draft("Sol", { roleIds: ["host"] }), draft("Mia", { permissionTier: "workspace" })], adapter, undefined, 0);
   const path = join(group.rootDir, "SPEC.md");
   const long = Array.from({ length: 700 }, (_, i) => `- 第 ${i} 条：一些已经过时的进度说明`).join("\n");
@@ -481,10 +481,10 @@ test("SPEC 超过 8000 字：自动派「压缩 SPEC.md」给能写的成员；�
     writeFileSync(path, readFileSync(path, "utf8") + "\n" + long + "\n");
     await waitFor(() => compactTasks().length === 1, 8000, "派了压缩任务");
     const t = compactTasks()[0]!;
-    assert.equal(t.ownerId, idOf("Mia"));
+    assert.equal(t.ownerId, idOf("Sol"));
     assert.ok(t.acceptance.includes("8,000 字以内"));
-    assert.ok(sysTexts().some((x) => x.includes("超过 8,000 字") && x.includes("Mia")));
-    await waitFor(() => adapter.promptsOf("Mia").some((x) => x.includes("压缩 SPEC.md")), 5000, "叫醒了 Mia");
+    assert.ok(sysTexts().some((x) => x.includes("超过 8,000 字") && x.includes("Sol")));
+    await waitFor(() => adapter.promptsOf("Sol").some((x) => x.includes("压缩 SPEC.md")), 5000, "叫醒了 Sol");
     // 还没做完时 SPEC 又变长：不再派第二个
     writeFileSync(path, readFileSync(path, "utf8") + "- 再加一行\n");
     await new Promise((r) => setTimeout(r, 4000));
@@ -552,6 +552,10 @@ test("一轮时限：等你批准的时间不算在内，批完接着算；一�
     await hub.decideApproval(approvals()[0]!.id, "allow");
     await waitFor(() => finished === 1, 5000, "批完接着干完");
     assert.deepEqual(decisions, ["allow"]);
+    await waitFor(() => hub.store.listTurnLogs(group.id).length === 1);
+    const metrics = (await hub.usageReport(group.id)).providers![0]!;
+    assert.equal(metrics.provider, "fake");
+    assert.ok(metrics.approvalMs >= 850 && metrics.queueMs >= 0);
     assert.ok(!sysTexts().some((t) => t.includes("已自动打断")));
 
     // 第二次一直没人批：等到上限才打断，并说明是在等批准
@@ -581,11 +585,11 @@ test("压缩 SPEC：一轮超时没做完，自动再叫一次；还不行就提
   try {
     writeFileSync(path, readFileSync(path, "utf8") + "\n" + "- 一些已经过时的进度说明\n".repeat(700));
     await waitFor(() => prompts.length === 1, 8000, "派了压缩任务");
-    assert.ok(prompts[0]!.includes("不要用命令行"), "叫它直接用改文件的工具");
+    assert.match(prompts[0]!, /只读评估[\s\S]*不要修改任何文件/);
     await waitFor(() => sysTexts().some((t) => t.includes("Mia 这一轮超时被打断") && t.includes("再叫 Mia 接着做一次")), 5000, "超时后再叫一次");
     await waitFor(() => prompts.length === 2, 5000, "第二轮");
-    assert.ok(prompts[1]!.includes("上次没压完"));
-    assert.ok(prompts[1]!.split("上次没压完")[1]!.includes("不要用命令行"), "再叫时也提醒别用命令行（旧任务的说明里没有）");
+    assert.match(prompts[1]!, /继续只读评估，禁止修改文件/);
+    assert.ok(prompts.every((prompt) => !prompt.includes("直接用改文件的工具")));
     await waitFor(() => sysTexts().some((t) => /T-\d+「压缩 SPEC\.md」还没做完（Mia 这一轮超时被打断）/.test(t)), 5000, "第二次超时只提醒");
     await new Promise((r) => setTimeout(r, 800));
     assert.equal(prompts.length, 2);
