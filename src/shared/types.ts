@@ -159,6 +159,13 @@ export interface Group {
   /** 你直接发、叫醒成员的消息在唤醒提示里最多放多少字，超出保留开头和结尾；0 不限。不填按 DEFAULT_USER_MESSAGE_CAP */
   userMessageCap?: number;
   sessionPolicy?: "smart" | "isolated" | "fresh";
+  /** 群的工作时区（IANA 名字，如 Asia/Shanghai）：⏰ 约定和唤醒提示里的「现在」按它显示；不填用本机时区 */
+  workTimeZone?: string;
+  /**
+   * 上下文占到窗口的百分之多少时自动换新会话：先让成员在旧会话里写一份交接摘要，下次唤醒开新会话并带上摘要。
+   * 0 关闭；不填按 DEFAULT_AUTO_FRESH_AT
+   */
+  autoFreshAt?: number;
   teamNotes?: TeamNote[];
   /**
    * 用 git 管改动：成员在各自的分支上干活、交 diff 卡、你点合并。
@@ -335,6 +342,8 @@ export interface MessagePayload {
   text: string;
   /** Hub 解析出的 @ 目标名字（成员名、接入方式名或「所有人」），不是 id */
   mentions: string[];
+  /** 知会的成员名：让它们知道但不叫醒，下次醒来在增量里看到 */
+  cc?: string[];
   /** 实际触发本轮的消息，合并唤醒时可以有多条。 */
   replyTo?: number[];
   /** 成员这一轮没调用 post_message，Hub 用它的最终回答代发 */
@@ -452,6 +461,8 @@ export const DEFAULT_SPEC_LIMIT = 12_000;
 export const DEFAULT_SPEC_TARGET = 8_000;
 /** 你直接发的消息在唤醒提示里默认最多放多少字 */
 export const DEFAULT_USER_MESSAGE_CAP = 30_000;
+/** 上下文占到窗口的百分之多少时自动换新会话（可按群改，0 关闭） */
+export const DEFAULT_AUTO_FRESH_AT = 86;
 
 export function specLimits(g: Pick<Group, "specLimit" | "specTarget">): { limit: number; target: number } {
   const limit = g.specLimit ?? DEFAULT_SPEC_LIMIT;
@@ -803,7 +814,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

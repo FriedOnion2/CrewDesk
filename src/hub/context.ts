@@ -46,6 +46,7 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
       const files = (p.attachments ?? []).map((a) => `\n  附件：${a.name}（${fmtBytes(a.size)}）${a.path}`).join("");
       const opts = p.options?.length ? `\n  给用户的选项：${p.options.map((o, i) => `${i + 1}. ${o}`).join("；")}${p.userReply ? `\n  用户回：${clip(p.userReply, 200)}` : "（用户还没回）"}` : "";
       const text = p.text || "（只发了附件）";
+      const cc = p.cc?.length ? `\n  （知会 ${p.cc.join("、")}，不用回复）` : "";
       let end = offset + maxChars;
       if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
       const next = maxChars === FULL_EVENT_CHARS ? `, offset=${end}` : "";
@@ -56,11 +57,11 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
         let from = text.length - tail;
         if (/[\uDC00-\uDFFF]/.test(text[from]!)) from++;
         const body = `${text.slice(0, head)}\n…（中间省略 ${from - head} 字，共 ${text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1, offset=${head})）…\n${text.slice(from)}`;
-        return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
+        return `#${e.id} ${who}：${body}${cc}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
       }
       const body = text.slice(offset, end) + (end < text.length
         ? `…（截断，共 ${text.length} 字；要看全文用 read_history(since=${e.id - 1}, limit=1${next})）` : "");
-      return `#${e.id} ${who}：${body}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
+      return `#${e.id} ${who}：${body}${cc}${opts}${files}${files ? "\n  （附件是只读副本，按路径直接读；图片要用能看图的工具打开，看不到画面就直说，别凭文件名猜）" : ""}`;
     }
     case "artifact": {
       const p = e.payload as ArtifactPayload;
@@ -191,6 +192,10 @@ export interface WakeContext {
   topicName: string;
   /** 工作目录说明：只读的一次性 worktree，或自己的写作 worktree */
   workspaceNote: string;
+  /** 群设了工作时区时的「现在」 */
+  now?: string;
+  /** 上一个会话留下的交接摘要（自动换新会话后的第一轮） */
+  handoffNote?: string;
 }
 
 export function specForPrompt(spec: string): string {
@@ -203,6 +208,7 @@ export function buildWakePrompt(c: WakeContext): string {
     `[角色卡]\n${c.roleCard}`,
     `[SPEC.md]\n${specForPrompt(c.spec)}`,
     ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
+    ...(c.handoffNote ? [`[交接摘要] 你的上下文快满了，Hub 给你开了新会话。下面是你在旧会话结束前写的交接摘要，先据此接上工作，细节不清楚时用 read_history / search_history 查。\n${c.handoffNote}`] : []),
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
   ];
   if (c.tasks.length) {
@@ -218,9 +224,10 @@ export function buildWakePrompt(c: WakeContext): string {
     );
   }
   parts.push(`[工作目录] ${c.workspaceNote}`);
+  if (c.now) parts.push(`[现在] ${c.now}`);
   parts.push(`[这次叫你] ${c.reason}`);
   parts.push(
-    `[规则] SPEC.md 和 P0 以本轮为准，历史旧版仅供追溯。干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时）；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
+    `[规则] SPEC.md 和 P0 以本轮为准，历史旧版仅供追溯。干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时，叫醒一次要读完整个上下文）；只是告知、确认收到、通报结果而不需要对方回话时，把名字写进 post_message 的 cc（知会，不叫醒），别 @；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
   );
   return parts.join("\n\n");
 }

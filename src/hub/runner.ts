@@ -5,10 +5,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
+import { nowLine } from "../shared/time.js";
 import type { MemberState, Store } from "./store.js";
 import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
 import { isReadOnlyToolCall } from "./readonly-tools.js";
@@ -72,6 +73,23 @@ export const QUOTA_ERROR =
 /** 上下文占到窗口的多少时提醒；降到多少以下再重新计 */
 const CONTEXT_WARN = 0.85;
 const CONTEXT_REARM = 0.7;
+/** 自动换新会话前让成员写交接摘要：最多等多久，摘要最多留多长 */
+export const HANDOFF_TIMEOUT_MS = 5 * 60_000;
+export const HANDOFF_MAX_CHARS = 3_000;
+
+/** 上下文过阈值后，在旧会话里让成员写交接摘要的提示 */
+export function handoffPrompt(pct: number): string {
+  return [
+    `[Hub] 你的上下文已用 ${pct}%。这一轮结束后 Hub 会给你开新会话，新会话里只看得到角色卡、SPEC、任务、最近的群消息，以及你现在写的这份交接摘要。`,
+    "请直接回复交接摘要：不要调用任何工具，不要发群消息。不超过 1500 字，用短条目写：",
+    "1. 你正在做什么、做到哪一步；",
+    "2. 已经定下的决定和约定（谁定的、#序号）；",
+    "3. 还没做完、在等的事（约好的回来时间、在跑的外部任务及其 PID / 路径）；",
+    "4. 关键路径、文件、ID、MD5 等要核对的事实；",
+    "5. 容易踩的坑。",
+    "只写新会话从群聊记录里不容易查到的东西。",
+  ].join("\n");
+}
 const fmtK = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}k`);
 
 /** 一直在干活的一轮最多跑「时限 × 这个倍数」 */
@@ -124,6 +142,8 @@ interface TurnCtx {
   usage?: { input: number; output: number; cached: number; complete: boolean };
   /** 这一轮用 update_task 改过的任务 id（按先后） */
   touched?: string[];
+  /** 这是自动换新会话后的第一轮：正常跑完才清掉交接记录 */
+  rolled?: boolean;
 }
 
 /** 运行器需要 Hub 提供的东西 */
@@ -237,6 +257,10 @@ export class MemberRunner {
   private requeueCurrent = false;
   /** 已经在正常跑完的一轮里看过的消息：之后排到的、同样由它们触发的唤醒直接跳过 */
   private delivered = new Set<number>();
+  /** 最近一轮是否正常跑完：只在正常跑完之后自动换新会话 */
+  private lastTurnOk = false;
+  /** 正在收交接摘要：这时没有 turn，回答记在这里，不发到群里 */
+  private capture?: { finals: string[]; live: string };
   /** 急停之后的等待重试要作废 */
   private stopSeq = 0;
   /** 这一轮开始时的负责范围：出 diff 卡时按它检查越界 */
@@ -507,7 +531,10 @@ export class MemberRunner {
         if (req.review ? task.reviewerId !== m.id || task.status !== "review" : task.ownerId !== m.id || (task.reviewerId && task.status === "review")) return 0;
       }
       req.queueMs = Math.max(0, Date.now() - (req.queuedAt ?? Date.now()));
-      return await this.runTurnWithSlot(req, false, attempt);
+      const wait = await this.runTurnWithSlot(req, false, attempt);
+      // 还占着接入名额：上下文过了阈值就趁现在收交接摘要、换掉旧会话
+      if (!wait && seq === this.stopSeq) await this.maybeRollover(req.topicId);
+      return wait;
     } finally {
       release?.();
       unlock?.();
@@ -554,7 +581,8 @@ export class MemberRunner {
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
       const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
       const overflow = events.length > 300 ? events.shift() : undefined;
-      if (handoff && seen > 0 && !overflow) {
+      const rolled = sessionResult !== "active" ? this.state.handoff : undefined;
+      if ((handoff || rolled) && seen > 0 && !overflow) {
         const recent = this.host.store.listEvents(m.groupId, { topicId: req.topicId, kinds: ["message", "task_update", "artifact"], limit: 10 });
         events.unshift(...recent.filter((e) => e.id <= seen));
       }
@@ -581,7 +609,11 @@ export class MemberRunner {
         member: m, roleCard, spec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
-        reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + req.reason : prevMode && prevMode !== mode
+        now: nowLine(group.workTimeZone),
+        handoffNote: rolled?.note || undefined,
+        reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + req.reason
+          : rolled ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + req.reason
+          : prevMode && prevMode !== mode
           ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + req.reason
           : req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
@@ -589,7 +621,7 @@ export class MemberRunner {
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
+      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -810,6 +842,8 @@ export class MemberRunner {
     const t = this.turn;
     if (!t) return;
     this.turn = undefined;
+    this.lastTurnOk = t.ok;
+    if (t.ok && t.rolled && this.state.handoff) this.state.handoff = undefined;
     this.logTurn(t, t.timedOut ? "timeout" : t.failed ? "failed" : t.interrupted ? "interrupted" : "ok");
     if (this.streamTimer) clearTimeout(this.streamTimer);
     this.streamTimer = undefined;
@@ -1152,7 +1186,15 @@ export class MemberRunner {
         this.scheduleStream();
         break;
       case "text":
-        if (!t) break;
+        if (!t) {
+          const c = this.capture;
+          if (c && ev.delta) c.live += ev.text;
+          else if (c) {
+            c.finals.push(ev.text);
+            c.live = "";
+          }
+          break;
+        }
         t.thinking = "";
         if (ev.delta) t.live += ev.text;
         else {
@@ -1293,17 +1335,79 @@ export class MemberRunner {
     let warned = prev?.warned ?? false;
     const ratio = window ? used / window : 0;
     if (ratio < CONTEXT_REARM) warned = false;
-    if (window && ratio >= CONTEXT_WARN && !warned) {
+    const at = this.autoFreshAt();
+    // 开了自动换新会话、这次已经过了阈值：这一轮结束就换，换的时候另有说明，不再先提醒一次
+    if (window && ratio >= CONTEXT_WARN && !warned && !(at && ratio >= at / 100)) {
       warned = true;
       const selfCompact = ["claude", "codex"].includes(m.providerId) || isApiProviderId(m.providerId);
       this.system(
-        `${m.name} 的上下文快满了：已用 ${Math.round(ratio * 100)}%（约 ${fmtK(used)} / ${fmtK(window)}）。${selfCompact ? "它会自己压缩旧对话，细节可能丢一些；" : ""}也可以在成员卡菜单里「开新会话」，下次叫醒时它靠群聊记录接上。`,
+        `${m.name} 的上下文快满了：已用 ${Math.round(ratio * 100)}%（约 ${fmtK(used)} / ${fmtK(window)}）。${at ? `到 ${at}% 时 Hub 会让它写交接摘要并自动换新会话；` : selfCompact ? "它会自己压缩旧对话，细节可能丢一些；" : ""}也可以在成员卡菜单里「开新会话」，下次叫醒时它靠群聊记录接上。`,
         "warn",
         this.turn?.req.topicId,
       );
     }
     this.state.context = { used, ...(window ? { window } : {}), warned };
     this.runtime.context = { used, ...(window ? { window } : {}) };
+  }
+
+  private autoFreshAt(): number {
+    return this.host.group(this.member.groupId).autoFreshAt ?? DEFAULT_AUTO_FRESH_AT;
+  }
+
+  /**
+   * 上下文过了群设的阈值：在旧会话里让成员写一份交接摘要（不发到群里），然后丢掉旧会话。
+   * 下次唤醒开新会话，提示里带上摘要和最近的话题消息。摘要没写成也照样换，新会话靠群聊记录接上。
+   */
+  private async maybeRollover(topicId: string): Promise<void> {
+    const m = this.member;
+    const g = this.host.group(m.groupId);
+    const at = this.autoFreshAt();
+    const ctx = this.state.context;
+    const session = this.session;
+    if (!at || !ctx?.window || !session || !this.lastTurnOk || this.disposed || g.frozen || this.state.handoff) return;
+    const ratio = ctx.used / ctx.window;
+    if (ratio < at / 100) return;
+    const pct = Math.round(ratio * 100);
+    this.system(`${m.name} 的上下文已用 ${pct}%（约 ${fmtK(ctx.used)} / ${fmtK(ctx.window)}），超过 ${at}%：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`, "info", topicId);
+    let note = "";
+    try {
+      note = await this.captureHandoff(session, pct);
+      if (!note) throw new Error("没有回答");
+    } catch (e) {
+      if (this.disposed) return;
+      this.system(`${m.name} 没写成交接摘要（${e instanceof Error ? e.message : String(e)}），下次照样开新会话，靠群聊记录接上`, "warn", topicId);
+    }
+    if (this.disposed) return;
+    this.state.handoff = { note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
+    this.state.cliSessionId = null;
+    this.state.context = undefined;
+    this.runtime.context = undefined;
+    this.state.config = undefined;
+    this.runtime.configStale = undefined;
+    this.saveState();
+    await this.disposeSession();
+    this.host.emitRuntime(this);
+  }
+
+  /** 在当前会话里多问一句，收它的回答；不算一轮、不发到群里 */
+  private async captureHandoff(session: AgentSession, pct: number): Promise<string> {
+    const c = (this.capture = { finals: [], live: "" });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        session.sendTurn(handoffPrompt(pct)),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${HANDOFF_TIMEOUT_MS / 60_000} 分钟没写完`)), HANDOFF_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (e) {
+      void session.interrupt().catch(() => undefined);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      this.capture = undefined;
+    }
+    return [...c.finals, c.live].filter((s) => s.trim()).join("\n").trim();
   }
 
   /** 开新会话：丢掉旧会话 id 和上下文记录；正在跑的这一轮先打断 */

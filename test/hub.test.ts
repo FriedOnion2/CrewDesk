@@ -1054,6 +1054,8 @@ test("上下文占用：记录、快满时提醒一次、开新会话清掉", as
     await waitFor(() => n >= i && events.some((e) => e.kind === "message" && (e.payload as MessagePayload).text === `第 ${i} 轮`), 8000, `第 ${i} 轮`);
   };
   try {
+    // 这里只测提醒：关掉自动换新会话（默认 86% 会自动换，见 v0133.test.ts）
+    await hub.updateGroup(group.id, { autoFreshAt: 0 });
     await turn(1);
     assert.deepEqual((await rt()).context, { used: 50_000, window: 100_000 });
     assert.equal(warns().length, 0);

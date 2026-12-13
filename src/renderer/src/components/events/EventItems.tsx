@@ -36,7 +36,7 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
       {p.attachments && <AttachmentList items={p.attachments} groupId={ctx.groupId} />}
       {p.toUser && (!!p.options?.length || !!p.userReply) && <AskReply eventId={ev.id} options={p.options} answered={p.userReply} />}
       {p.delivery && Object.keys(p.delivery).length > 0 && <Receipts delivery={p.delivery} ctx={ctx} />}
-      {(p.fallback || p.steered || p.appendTo || p.toUser) && (
+      {(p.fallback || p.steered || p.appendTo || p.toUser || !!p.cc?.length) && (
         <div className="msg-tags">
           {p.toUser && (
             <Badge tone={p.userAckAt ? "mute" : "warn"} title={p.userAckAt ? "成员 @了你，你已经看过了" : "成员 @了你：已放进「等你处理」。在这个话题里回话或点「知道了」就算处理了"}>
@@ -51,6 +51,11 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
           {p.fallback && (
             <Badge tone="mute" title="这一轮成员没有调用 post_message，Hub 用它的最终回答代发">
               代发
+            </Badge>
+          )}
+          {!!p.cc?.length && (
+            <Badge tone="mute" title="知会：让这些成员知道但没叫醒，它们下次醒来会在增量里看到">
+              知会 {p.cc.join("、")}
             </Badge>
           )}
           {p.steered && (

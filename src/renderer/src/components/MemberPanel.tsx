@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { GroupSnapshot, Member, MemberRuntime, PermissionTier } from "../../../shared/types.js";
 import { PERMISSION_LABEL } from "../../../shared/types.js";
+import { clock, zoneLabel } from "../../../shared/time.js";
 import { confirmDialog, fire, hub, toast } from "../actions";
 import { dispatch, useApp } from "../store";
 import { cx, fmtTokens, initials, memberColor, providerLabel, roleName } from "../util";
@@ -243,7 +244,7 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
         <div className="mem-wake" role="status">
           <span title={rt.wakeNote}>
             <IClock size={12} />
-            {wakeTime(rt.wakeAt)} 回来{rt.wakeNote ? `：${rt.wakeNote}` : ""}
+            {wakeTime(rt.wakeAt, snap.group.workTimeZone)} 回来{rt.wakeNote ? `：${rt.wakeNote}` : ""}
           </span>
           <button className="btn xs ghost" title="取消这次约好的回来" onClick={() => fire("cancelScheduledWake", m.id)}>
             <IX size={12} />
@@ -345,8 +346,7 @@ export function MemberPanel({ snap }: { snap: GroupSnapshot }) {
 }
 
 /** 约好回来的钟点：今天的只写 HH:MM */
-function wakeTime(ms: number): string {
-  const d = new Date(ms);
-  const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  return d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
+/** 约好的回来时间：按群的工作时区显示，和群里的 ⏰ 通知一致 */
+function wakeTime(ms: number, tz?: string): string {
+  return tz ? `${zoneLabel(tz)} ${clock(ms, tz)}` : clock(ms);
 }

@@ -1,6 +1,7 @@
 import { specPreview } from "../../../shared/spec.js";
 import { useEffect, useState } from "react";
-import { DEFAULT_USER_MESSAGE_CAP, specLimits, type Group, type GroupSnapshot, type PromptReceipt, type TeamNote, type UsageBucket, type UsageReport } from "../../../shared/types.js";
+import { WORK_TIME_ZONES, validTimeZone } from "../../../shared/time.js";
+import { DEFAULT_AUTO_FRESH_AT, DEFAULT_USER_MESSAGE_CAP, specLimits, type Group, type GroupSnapshot, type PromptReceipt, type TeamNote, type UsageBucket, type UsageReport } from "../../../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, REASONS } from "../../../shared/team.js";
 import { confirmDialog, fire, hub, jumpToRef } from "../actions";
 import { useApp } from "../store";
@@ -167,6 +168,32 @@ function NumberSetting({ label, value, min, max, hint, save }: { label: string; 
     onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />{hint && <em className="hint">　{hint}</em>}</label>;
 }
 
+/** 群的工作时区：常用的直接选，别的填 IANA 名字 */
+function TimeZoneSetting({ g }: { g: Group }) {
+  const value = g.workTimeZone ?? "";
+  const known = !value || WORK_TIME_ZONES.some((z) => z.id === value);
+  const [custom, setCustom] = useState(known ? "" : value);
+  const [other, setOther] = useState(!known);
+  useEffect(() => { if (value && !WORK_TIME_ZONES.some((z) => z.id === value)) { setOther(true); setCustom(value); } }, [value]);
+  const save = (tz: string) => fire("updateGroup", g.id, { workTimeZone: tz });
+  const commit = () => {
+    const tz = custom.trim();
+    if (!tz || tz === value) return;
+    if (!validTimeZone(tz)) { setCustom(value); return; }
+    save(tz);
+  };
+  return <label>群的工作时区　<select aria-label="群的工作时区" value={other ? "__other" : value} onChange={(e) => {
+    if (e.target.value === "__other") { setOther(true); return; }
+    setOther(false);
+    save(e.target.value);
+  }}>
+    <option value="">跟随本机</option>
+    {WORK_TIME_ZONES.map((z) => <option key={z.id} value={z.id}>{z.label}（{z.id}）</option>)}
+    <option value="__other">其他…</option>
+  </select>{other && <input aria-label="时区名" placeholder="如 Asia/Shanghai" style={{ width: "12em", marginLeft: "0.5em" }} value={custom}
+    onChange={(e) => setCustom(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") commit(); }} />}</label>;
+}
+
 /** 最近一次自动压缩：看压缩前原文、一键还原 */
 function CompactionView({ snap }: { snap: GroupSnapshot }) {
   const last = snap.group.lastSpecCompaction;
@@ -275,6 +302,13 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             <option value="smart">智能续接（默认）</option><option value="isolated">独立会话</option><option value="fresh">全新会话</option>
           </select></label>
           <p className="hint">智能续接允许新站点接收旧对话。独立会话按站点保存，切回时恢复。全新会话每次换站都重新开始。切到更严格的策略后下轮新开会话。群聊、任务和 SPEC 始终共享。</p>
+          <label>上下文超过多少时自动换新会话　<select aria-label="自动换新会话" value={g.autoFreshAt ?? DEFAULT_AUTO_FRESH_AT} onChange={(e) => fire("updateGroup", g.id, { autoFreshAt: Number(e.target.value) })}>
+            {[...new Set([0, 50, 60, 70, 80, DEFAULT_AUTO_FRESH_AT, 90, g.autoFreshAt ?? DEFAULT_AUTO_FRESH_AT])].sort((a, b) => a - b).map((v) =>
+              <option key={v} value={v}>{v === 0 ? "不自动换" : `${v}%${v === DEFAULT_AUTO_FRESH_AT ? "（默认）" : ""}`}</option>)}
+          </select></label>
+          <p className="hint">只对报告上下文用量的成员生效（Claude、Codex、API 成员）。过了阈值，这一轮结束后先让它在旧会话里写一份交接摘要（不发到群里），下次叫醒时开新会话，带上摘要和最近的话题消息。每轮读的上下文变小，省 token；代价是换的那次多一问。</p>
+          <TimeZoneSetting g={g} />
+          <p className="hint">成员约回来的 ⏰ 时间、成员卡上的回来时间都按这个时区显示；每次唤醒时提示里写上这个时区的「现在」和本机时间，成员不用自己换算。</p>
           <label>SPEC.md 超长时　<select aria-label="SPEC 超长时" value={g.specCompact ?? "auto"} onChange={(e) => fire("updateGroup", g.id, { specCompact: e.target.value as NonNullable<Group["specCompact"]> })}>
             <option value="auto">派成员压缩（默认）</option><option value="suggest">只派只读评估</option><option value="off">不处理</option>
           </select></label>

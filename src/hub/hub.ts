@@ -73,6 +73,7 @@ import { collectMilestones } from "../shared/milestones.js";
 import { ApiProviderStore, type SecretBox } from "./api-providers.js";
 import { ApiAdapter, detectFormats, sdkBaseUrl, testConnection } from "../adapters/api/index.js";
 import { AcpAdapter, probeAcpAgent } from "../adapters/acp.js";
+import { clock, validTimeZone, zoneLabel } from "../shared/time.js";
 import { ACP_PROVIDER_PREFIX, isAcpProviderId, type AcpAgentConfig, type AcpAgentInput, type AcpTestResult } from "../shared/acp-agents.js";
 import {
   API_DEFAULTS,
@@ -298,7 +299,7 @@ export class Hub implements HubApi, RunnerHost {
     this.store = new Store(opts.dbPath);
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
-      postMessage: (who, text, mentions, options, replyTo) => this.memberPost(who, text, mentions, options, replyTo),
+      postMessage: (who, text, mentions, options, replyTo, cc) => this.memberPost(who, text, mentions, options, replyTo, cc),
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
@@ -761,6 +762,9 @@ export class Hub implements HubApi, RunnerHost {
     if (c.replies.length && !unseen.length) return;
     // 没人回话、主持人在这个话题里后来又被叫醒过（比如你插了话）：它已经看到了，不再多叫一轮
     if (!c.replies.length && host.sawTopicAfter(c.topicId, askId)) return;
+    // 都正常处理完、谁也没回话（多半是「收到」一类知会）：没有新东西要主持人看，不叫它
+    const asked = (this.store.getEvent(askId)?.payload as MessagePayload | undefined)?.delivery;
+    if (!c.replies.length && !timedOut && c.waiting.every((id) => asked?.[id] === "done")) return;
     const used = this.hostCollectWakes.get(c.rootId) ?? 0;
     if (used >= MAX_HOST_COLLECT_WAKES) {
       this.system(g.id, c.topicId, `成员回复了主持人 #${askId}，但这条消息链已经自动叫回主持人 ${MAX_HOST_COLLECT_WAKES} 次，先停在这里；你说句话它就接着推进`);
@@ -839,7 +843,7 @@ export class Hub implements HubApi, RunnerHost {
     r.wake({
       kind: "scheduled",
       topicId,
-      reason: `到了你 ${hm(w.setAt)} 约的回来时间：${w.note}。看看情况（比如服务器上的任务跑完没有、结果对不对），接着推进或向大家汇报；还没好就再用 schedule_wake 约下一次，别在这一轮里反复轮询等待。`,
+      reason: `到了你 ${hm(w.setAt, g.workTimeZone)} 约的回来时间：${w.note}。看看情况（比如服务器上的任务跑完没有、结果对不对），接着推进或向大家汇报；还没好就再用 schedule_wake 约下一次，别在这一轮里反复轮询等待。`,
       rootId: null,
       hops: 0,
       triggerEventId: null,
@@ -853,7 +857,7 @@ export class Hub implements HubApi, RunnerHost {
     if (!Number.isFinite(minutes) || minutes < 0) throw new Error("minutes 要是 0–720 的数字");
     if (minutes === 0) {
       const had = this.clearScheduledWake(m.id);
-      if (had) this.system(m.groupId, r.turn?.req.topicId, `${m.name} 取消了约好的 ${hm(had.at)} 回来`);
+      if (had) this.system(m.groupId, r.turn?.req.topicId, `${m.name} 取消了约好的 ${hm(had.at, this.group(m.groupId).workTimeZone)} 回来`);
       return had ? "已取消约好的回来时间" : "你没有约好的回来时间";
     }
     if (minutes > MAX_SCHEDULE_WAKE_MIN) throw new Error(`最多约 ${MAX_SCHEDULE_WAKE_MIN} 分钟以后`);
@@ -869,14 +873,14 @@ export class Hub implements HubApi, RunnerHost {
     this.selfWakes.set(m.id, streak + 1);
     this.saveScheduledWake(m.id, w);
     this.armScheduledWake(w);
-    this.system(g.id, w.topicId, `⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at)} 的约定）` : ""}`, "info", { fold: "schedule", memberId: m.id });
-    return `好的，Hub 会在 ${hm(at)}（${Math.round(minutes)} 分钟后）叫醒你。现在可以结束这一轮了，不用在这一轮里等着。`;
+    this.system(g.id, w.topicId, `⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at, g.workTimeZone)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at, g.workTimeZone)} 的约定）` : ""}`, "info", { fold: "schedule", memberId: m.id });
+    return `好的，Hub 会在 ${hm(at, g.workTimeZone)}（${Math.round(minutes)} 分钟后）叫醒你。现在可以结束这一轮了，不用在这一轮里等着。`;
   }
 
   async cancelScheduledWake(memberId: string): Promise<void> {
     const m = this.member(memberId);
     const had = this.clearScheduledWake(memberId);
-    if (had) this.system(m.groupId, undefined, `你取消了 ${m.name} 约好的 ${hm(had.at)} 回来`);
+    if (had) this.system(m.groupId, undefined, `你取消了 ${m.name} 约好的 ${hm(had.at, this.group(m.groupId).workTimeZone)} 回来`);
   }
 
   registerCliApproval(eventId: number, runner: MemberRunner, requestId: string): void {
@@ -943,7 +947,11 @@ export class Hub implements HubApi, RunnerHost {
     const labels = new Map([...this.adapters.values()].map((a) => [a.id, a.label]));
     const targets = mentionTargets(members, labels);
     const p = event.payload as MessagePayload;
-    const mentioned = parseMentions(p.text, targets, explicitMentions, body);
+    // 知会的成员（cc）：正文里写了 @ 也不叫醒，下次醒来在增量里看到
+    const ccIds = new Set((p.cc ?? []).flatMap((n) => members.filter((m) => m.name === n).map((m) => m.id)));
+    const mentioned = parseMentions(p.text, targets, explicitMentions, body)
+      .map((t) => (ccIds.size ? { ...t, memberIds: t.memberIds.filter((id) => !ccIds.has(id)) } : t))
+      .filter((t) => !ccIds.size || t.memberIds.length);
     const names = mentioned.map((t) => t.name);
     // 给了选项就是在等你选：没写 @用户 也算
     const toUser = event.memberId !== null && !p.toUser && (mentionsUser(p.text, explicitMentions) || !!p.options?.length);
@@ -1221,18 +1229,18 @@ export class Hub implements HubApi, RunnerHost {
   private warnScopeOverlap(groupId: string, m: Member, scope: string[], topicId?: string): void {
     if (m.permissionTier === "readonly") return;
     // 主持人没声明范围、手上也没有带范围的任务：只是「未声明」，不和谁自动比（SPEC #9）
-    const hostId = this.group(groupId).hostMemberId;
-    if (m.id === hostId && scope.length === 0) return;
+    // 没声明范围（默认整个仓库）只是「未声明」，不和谁比；只在双方都有明确范围（手工设的或进行中任务的）且重叠时提醒
+    if (scope.length === 0) return;
     const others = this.store
       .listMembers(groupId)
       .filter((o) => !o.removed && o.id !== m.id && o.permissionTier !== "readonly")
       .map((o) => ({ o, s: this.effectiveScope(o) }))
-      .filter(({ o, s }) => !(o.id === hostId && s.length === 0) && scopesOverlap(scope, s));
+      .filter(({ s }) => s.length > 0 && scopesOverlap(scope, s));
     if (others.length) {
       this.system(
         groupId,
         topicId,
-        `${m.name} 的负责范围（${scope.join(", ") || "整个仓库"}）可能和 ${others.map(({ o, s }) => `${o.name}（${s.join(", ") || "整个仓库"}）`).join("、")} 重叠，合并时留意冲突`,
+        `${m.name} 的负责范围（${scope.join(", ")}）可能和 ${others.map(({ o, s }) => `${o.name}（${s.join(", ")}）`).join("、")} 重叠，合并时留意冲突`,
         "warn",
       );
     }
@@ -1456,7 +1464,7 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
@@ -1500,6 +1508,16 @@ export class Hub implements HubApi, RunnerHost {
       if (bad) throw new Error(`「${bad}」不行：只能写项目目录里的相对路径`);
     }
     if (patch.worktreeSetup !== undefined) next.worktreeSetup = patch.worktreeSetup.trim();
+    if ("workTimeZone" in patch) {
+      const tz = (patch.workTimeZone ?? "").trim();
+      if (tz && !validTimeZone(tz)) throw new Error(`「${tz}」不是有效的时区名，请写 IANA 名字，如 Asia/Shanghai`);
+      if (tz) next.workTimeZone = tz;
+      else delete next.workTimeZone;
+    }
+    if ("autoFreshAt" in patch) {
+      if (patch.autoFreshAt) next.autoFreshAt = whole(patch.autoFreshAt, 30, 95, "自动换新会话的阈值");
+      else next.autoFreshAt = 0;
+    }
     if (patch.hopLimit !== undefined) next.hopLimit = Math.max(0, Math.min(10, Math.round(patch.hopLimit)));
     if (patch.specLimit !== undefined) next.specLimit = whole(patch.specLimit, 2_000, 200_000, "SPEC 上限");
     if (patch.specTarget !== undefined) next.specTarget = whole(patch.specTarget, 1_000, 200_000, "压缩目标");
@@ -3491,23 +3509,29 @@ export class Hub implements HubApi, RunnerHost {
 
   // ======================= GroupBackend（成员经群聊 MCP 调用） =======================
 
-  private async memberPost(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number): Promise<string> {
+  private async memberPost(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[]): Promise<string> {
     const r = this.runnerOf(who);
     const req = r.turn?.req;
     const sources = req ? triggersOf(req) : [];
     if (replyTo !== undefined && !sources.includes(replyTo)) throw new Error("replyTo 只能指定本轮的触发消息编号");
+    // 知会：只认本群成员名，写进 mentions 的照样叫醒
+    const members = this.store.listMembers(r.member.groupId).filter((m) => !m.removed && m.id !== r.member.id);
+    const asked = new Set(mentions.map((n) => n.replace(/^@/, "").trim().toLowerCase()));
+    const ccNames = [...new Set((cc ?? []).map((n) => n.replace(/^@/, "").trim()))]
+      .map((n) => members.find((m) => m.name.toLowerCase() === n.toLowerCase())?.name)
+      .filter((n): n is string => !!n && !asked.has(n.toLowerCase()));
     const ev = this.appendEvent({
       groupId: r.member.groupId,
       topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
       memberId: r.member.id,
       kind: "message",
-      payload: { text, mentions: [], ...(sources.length ? { replyTo: replyTo ? [replyTo] : sources } : {}), ...(options?.length ? { options: options.map((o) => o.trim()).filter(Boolean).slice(0, 4) } : {}) },
+      payload: { text, mentions: [], ...(ccNames.length ? { cc: ccNames } : {}), ...(sources.length ? { replyTo: replyTo ? [replyTo] : sources } : {}), ...(options?.length ? { options: options.map((o) => o.trim()).filter(Boolean).slice(0, 4) } : {}) },
       rootId: req?.rootId ?? null,
       hops: req?.hops ?? 1,
     });
     r.markPosted(text);
     this.routeMessage(ev, mentions, "filtered");
-    return `已发到群里（#${ev.id}）`;
+    return `已发到群里（#${ev.id}）${ccNames.length ? `，已知会 ${ccNames.join("、")}（不叫醒）` : ""}`;
   }
 
   // 分享产物不算发言：这一轮最后的总结照常代发（只分享产物就把总结吞掉是 SPEC #11）
@@ -3780,12 +3804,10 @@ export class Hub implements HubApi, RunnerHost {
   }
 }
 
-/** 群里显示的钟点：今天的只写 HH:MM，别的天带上 M/D */
-function hm(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return d.toDateString() === new Date().toDateString() ? t : `${d.getMonth() + 1}/${d.getDate()} ${t}`;
+/** 群里显示的钟点：按群的工作时区（没设用本机），今天的只写 HH:MM，别的天带上 M/D；设了时区时标上时区名 */
+export function hm(ms: number, tz?: string): string {
+  const t = clock(ms, tz);
+  return tz ? `${zoneLabel(tz)} ${t}` : t;
 }
 
 /** 文件名里用的时间：MMDD-HHMMSS */
