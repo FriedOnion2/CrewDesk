@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Group, ThemeMode } from "../../../shared/types.js";
 import { selectGroup } from "../actions";
 import { bridge, isMock } from "../bridge";
+import { getLang, LANG_KEY, plural, tr, type Lang } from "../../../shared/i18n.js";
 import { useApp } from "../store";
 import { cx, fmtAgo, groupColor } from "../util";
 import { Kbd, MOD_KEY, Skeleton } from "./common";
@@ -15,23 +16,23 @@ function GroupRow({ g, active }: { g: Group; active: boolean }) {
   const live = useApp((s) => s.live[g.id]);
   const lastAt = useApp((s) => s.lastAt[g.id]);
   const running = live ? Object.values(live).filter((st) => st === "running" || st === "starting").length : 0;
-  const sub = g.status === "archived" ? "已归档" : (preview ?? g.rootDir);
+  const sub = g.status === "archived" ? tr("已归档", "Archived") : (preview ?? g.rootDir);
   return (
     <button className={cx("grp", active && "on", g.status === "archived" && "archived", unread > 0 && "has-unread")} onClick={() => void selectGroup(g.id)} title={g.rootDir} aria-current={active ? "page" : undefined}>
       <span className="grp-sq" style={{ background: groupColor(g.id) }}>
-        {g.name.trim().charAt(0) || "群"}
-        {running > 0 && <i className="grp-live" title={`${running} 位成员在干活`} />}
+        {g.name.trim().charAt(0) || tr("群", "G")}
+        {running > 0 && <i className="grp-live" title={tr(`${running} 位成员在干活`, `${plural(running, "member")} working`)} />}
       </span>
       <span className="grp-text">
         <span className="grp-line">
           <span className="grp-name">{g.name}</span>
           {g.frozen && g.status === "active" && (
-            <span className="grp-frozen" title="已急停冻结">
+            <span className="grp-frozen" title={tr("已急停冻结", "Frozen by emergency stop")}>
               <ISnow size={12} />
             </span>
           )}
           <span className="grow" />
-          {running > 0 ? <span className="grp-running">{running} 在干活</span> : lastAt ? <time className="grp-time">{fmtAgo(lastAt)}</time> : null}
+          {running > 0 ? <span className="grp-running">{tr(`${running} 在干活`, `${running} working`)}</span> : lastAt ? <time className="grp-time">{fmtAgo(lastAt)}</time> : null}
         </span>
         <span className="grp-line">
           <small className="grp-sub">{sub}</small>
@@ -53,30 +54,30 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
   const archived = groups.filter((g) => g.status !== "active").sort((a, b) => b.createdAt - a.createdAt);
 
   return (
-    <aside className="side" aria-label="群">
+    <aside className="side" aria-label={tr("群", "Groups")}>
       <div className="side-top">
         <div className="brand">
           <AppMark size={20} />
-          <span>群匠</span>
+          <span>{tr("群匠", "CrewDesk")}</span>
           {isMock && (
-            <span className="mock-tag" title="没有检测到 window.aiwg，正在用内存里的示例数据">
-              示例
+            <span className="mock-tag" title={tr("没有检测到 window.aiwg，正在用内存里的示例数据", "window.aiwg not found; using in-memory sample data")}>
+              {tr("示例", "Sample")}
             </span>
           )}
         </div>
-        <button className="icon-btn" onClick={onNewGroup} title="新建群" aria-label="新建群">
+        <button className="icon-btn" onClick={onNewGroup} title={tr("新建群", "New group")} aria-label={tr("新建群", "New group")}>
           <IPlus />
         </button>
       </div>
       <button className="side-search" onClick={onSwitcher}>
         <ISearch size={14} />
-        <span>跳到群或话题</span>
+        <span>{tr("跳到群或话题", "Jump to group or topic")}</span>
         <Kbd>{MOD_KEY}</Kbd>
         <Kbd>K</Kbd>
       </button>
 
       <nav className="grp-list">
-        <div className="side-label">进行中</div>
+        <div className="side-label">{tr("进行中", "Active")}</div>
         {!ready &&
           [0, 1, 2].map((i) => (
             <div key={i} className="grp skel-row" aria-hidden="true">
@@ -89,10 +90,10 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
           ))}
         {ready && active.length === 0 && (
           <div className="side-empty">
-            <p>还没有进行中的群。</p>
+            <p>{tr("还没有进行中的群。", "No active groups yet.")}</p>
             <button className="btn sm" onClick={onNewGroup}>
               <IPlus size={14} />
-              新建群
+              {tr("新建群", "New group")}
             </button>
           </div>
         )}
@@ -103,7 +104,7 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
           <>
             <button className={cx("side-label toggle", showArchived && "open")} onClick={() => setShowArchived((v) => !v)} aria-expanded={showArchived}>
               <IChevronRight size={12} />
-              已归档 <span className="count">{archived.length}</span>
+              {tr("已归档", "Archived")} <span className="count">{archived.length}</span>
             </button>
             {(showArchived || archived.some((g) => g.id === activeId)) && archived.map((g) => <GroupRow key={g.id} g={g} active={g.id === activeId} />)}
           </>
@@ -113,32 +114,58 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
       <div className="side-foot">
         <button className="side-link" onClick={() => onOpenPage("providers")}>
           <IPlug />
-          模型与接入
+          {tr("模型与接入", "Models & providers")}
         </button>
         <button className="side-link" onClick={() => onOpenPage("roles")}>
           <IRole />
-          角色库
+          {tr("角色库", "Roles")}
         </button>
         <button className="side-link" onClick={() => onOpenPage("cards")}>
           <ICard />
-          名片夹
+          {tr("名片夹", "Member cards")}
         </button>
-        <button className="side-link" onClick={() => onOpenPage("remote")} title="手机扫码，在手机上批准审批、确认派活、急停">
+        <button className="side-link" onClick={() => onOpenPage("remote")} title={tr("手机扫码，在手机上批准审批、确认派活、急停", "Scan with your phone to approve requests, confirm assignments and emergency-stop from there")}>
           <IPhone />
-          手机审批
-          {remoteOn && <span className="side-dot" title="已打开" />}
+          {tr("手机审批", "Phone approvals")}
+          {remoteOn && <span className="side-dot" title={tr("已打开", "On")} />}
         </button>
         <ThemeSwitch />
+        <LangSwitch />
       </div>
     </aside>
   );
 }
 
 const THEME_OPTS: { mode: ThemeMode; label: string; icon: ReactNode }[] = [
-  { mode: "system", label: "跟随系统", icon: <IMonitor size={14} /> },
-  { mode: "light", label: "日间", icon: <ISun size={14} /> },
-  { mode: "dark", label: "夜间", icon: <IMoon size={14} /> },
+  { mode: "system", label: tr("跟随系统", "System"), icon: <IMonitor size={14} /> },
+  { mode: "light", label: tr("日间", "Light"), icon: <ISun size={14} /> },
+  { mode: "dark", label: tr("夜间", "Dark"), icon: <IMoon size={14} /> },
 ];
+
+/** 中英切换：主进程记住（Hub 的群通知跟着变），界面整页重载换成新语言 */
+function LangSwitch() {
+  const lang = getLang();
+  const pick = (l: Lang) => {
+    if (l === lang) return;
+    void bridge.setLang(l).then(() => {
+      localStorage.setItem(LANG_KEY, l);
+      location.reload();
+    });
+  };
+  return (
+    <div className="theme-row lang-row">
+      <span className="theme-label">{tr("语言", "Language")}</span>
+      <div className="seg theme-seg" role="radiogroup" aria-label={tr("语言", "Language")}>
+        {([["zh", "中"], ["en", "EN"]] as const).map(([l, label]) => (
+          <button key={l} role="radio" aria-checked={lang === l} className={cx("seg-btn", lang === l && "on")} onClick={() => pick(l)}
+            title={l === "zh" ? "中文" : "English"} aria-label={l === "zh" ? "中文" : "English"}>
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 /** 外观切换：跟随系统 / 日间 / 夜间。主进程改 nativeTheme 并记住，下次启动直接用。 */
 function ThemeSwitch() {
@@ -153,8 +180,8 @@ function ThemeSwitch() {
   };
   return (
     <div className="theme-row">
-      <span className="theme-label">外观</span>
-      <div className="seg theme-seg" role="radiogroup" aria-label="外观">
+      <span className="theme-label">{tr("外观", "Appearance")}</span>
+      <div className="seg theme-seg" role="radiogroup" aria-label={tr("外观", "Appearance")}>
         {THEME_OPTS.map((o) => (
           <button
             key={o.mode}

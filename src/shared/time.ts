@@ -1,19 +1,21 @@
+import { tr } from "./i18n.js";
+
 // 群的工作时区：机器在哪个时区跑不要紧，群里说的钟点、⏰ 约定和唤醒提示里的「现在」都按这个时区。
 
-/** 设置里给的常用时区；也可以填别的 IANA 名字 */
-export const WORK_TIME_ZONES: { id: string; label: string }[] = [
-  { id: "Asia/Shanghai", label: "北京时间" },
-  { id: "Asia/Hong_Kong", label: "香港时间" },
-  { id: "Asia/Taipei", label: "台北时间" },
-  { id: "Asia/Tokyo", label: "东京时间" },
-  { id: "Asia/Singapore", label: "新加坡时间" },
-  { id: "Australia/Brisbane", label: "布里斯班时间" },
-  { id: "Australia/Sydney", label: "悉尼时间" },
-  { id: "Europe/London", label: "伦敦时间" },
-  { id: "America/New_York", label: "纽约时间" },
-  { id: "America/Los_Angeles", label: "洛杉矶时间" },
-  { id: "UTC", label: "UTC" },
-];
+/** 设置里给的常用时区；也可以填别的 IANA 名字。label 按当前界面语言取 */
+export const WORK_TIME_ZONES: { id: string; zh: string; en: string; readonly label: string }[] = ([
+  ["Asia/Shanghai", "北京时间", "Beijing time"],
+  ["Asia/Hong_Kong", "香港时间", "Hong Kong time"],
+  ["Asia/Taipei", "台北时间", "Taipei time"],
+  ["Asia/Tokyo", "东京时间", "Tokyo time"],
+  ["Asia/Singapore", "新加坡时间", "Singapore time"],
+  ["Australia/Brisbane", "布里斯班时间", "Brisbane time"],
+  ["Australia/Sydney", "悉尼时间", "Sydney time"],
+  ["Europe/London", "伦敦时间", "London time"],
+  ["America/New_York", "纽约时间", "New York time"],
+  ["America/Los_Angeles", "洛杉矶时间", "Los Angeles time"],
+  ["UTC", "UTC", "UTC"],
+] as const).map(([id, zh, en]) => ({ id, zh, en, get label() { return tr(zh, en); } }));
 
 export function validTimeZone(tz: string): boolean {
   try {
@@ -24,9 +26,10 @@ export function validTimeZone(tz: string): boolean {
   }
 }
 
-/** 时区的叫法：常用的给中文名，其余用 IANA 名字 */
-export function zoneLabel(tz: string): string {
-  return WORK_TIME_ZONES.find((z) => z.id === tz)?.label ?? tz;
+/** 时区的叫法：常用的按界面语言给名字，其余用 IANA 名字。zh：发给成员的提示固定用中文 */
+export function zoneLabel(tz: string, zh = false): string {
+  const z = WORK_TIME_ZONES.find((x) => x.id === tz);
+  return z ? (zh ? z.zh : z.label) : tz;
 }
 
 interface Parts {
@@ -79,7 +82,7 @@ export function dateTime(ms: number, tz?: string): string {
 /** 唤醒提示里的「现在」：设了工作时区才给，顺带写本机时间，免得成员自己换算 */
 export function nowLine(tz: string | undefined, now = Date.now()): string | undefined {
   if (!tz) return undefined;
-  const name = zoneLabel(tz);
+  const name = zoneLabel(tz, true);
   const local = utcOffset(now, undefined);
   const work = utcOffset(now, tz);
   const machine = local === work ? "本机也是这个时区" : `本机 ${clock(now, undefined, now)}（UTC${local}）`;

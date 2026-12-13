@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
 import { apiRoot, type ApiProviderConfig } from "../shared/api-providers.js";
+import { tr } from "../shared/i18n.js";
 import type { Store } from "./store.js";
 
 /** 加解密器：主进程用 Electron 的 safeStorage；单测注入一个假的。Hub 本身不碰明文落盘。 */
@@ -48,17 +49,17 @@ export class ApiProviderStore {
   key(id: string): string {
     // 密钥文件和 SQLite 无法一起原子提交。若上次换站时崩溃，拒绝把新 Key 交给旧地址。
     const site = this.cipher["site:" + id];
-    if (site && site !== binding(this.configs.get(id)?.baseUrl ?? "")) throw new Error("密钥与接入地址不一致，请重新填写对应的 API Key");
+    if (site && site !== binding(this.configs.get(id)?.baseUrl ?? "")) throw new Error(tr("密钥与接入地址不一致，请重新填写对应的 API Key", "The key doesn't match the provider URL. Enter the API key for this provider again."));
     const cached = this.plain.get(id);
     if (cached !== undefined) return cached;
     const c = this.cipher[id];
-    if (!c) throw new Error("这个接入还没有保存 Key，请在「模型与接入」里重新填");
-    if (!this.box) throw new Error("当前环境不能解密 API Key");
+    if (!c) throw new Error(tr("这个接入还没有保存 Key，请在「模型与接入」里重新填", "No key is saved for this provider. Enter it again in Models & providers."));
+    if (!this.box) throw new Error(tr("当前环境不能解密 API Key", "API keys can't be decrypted in this environment"));
     let k: string;
     try {
       k = this.box.decrypt(c);
     } catch {
-      throw new Error("API Key 解不开（可能换了电脑或系统账户），请在「模型与接入」里重新填");
+      throw new Error(tr("API Key 解不开（可能换了电脑或系统账户），请在「模型与接入」里重新填", "The API key can't be decrypted (maybe a different computer or system account). Enter it again in Models & providers."));
     }
     this.plain.set(id, k);
     return k;
@@ -70,7 +71,7 @@ export class ApiProviderStore {
 
   save(config: ApiProviderConfig, apiKey?: string): void {
     if (apiKey !== undefined) {
-      if (!this.box || !this.box.available()) throw new Error("当前系统不能加密保存 API Key（没有可用的系统钥匙串），为了安全不保存明文");
+      if (!this.box || !this.box.available()) throw new Error(tr("当前系统不能加密保存 API Key（没有可用的系统钥匙串），为了安全不保存明文", "This system can't store the API key encrypted (no system keychain available), and it won't be saved in plain text."));
       const next = { ...this.cipher, [config.id]: this.box.encrypt(apiKey), ["site:" + config.id]: binding(config.baseUrl) };
       this.writeKeys(next);
       this.cipher = next;

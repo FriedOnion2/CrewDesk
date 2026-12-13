@@ -1,3 +1,4 @@
+import { plural, tr } from "../../../../shared/i18n.js";
 import { useState, type ReactNode } from "react";
 import type { DeliveryState, GroupEvent, MessagePayload, StreamView, SystemPayload, TaskUpdatePayload, ToolCallPayload, WorklogPayload } from "../../../../shared/types.js";
 import { cx, fmtFull, fmtHM, prettyCommand, prettyPath, TASK_STATUS_LABEL } from "../../util";
@@ -17,10 +18,10 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
   if (p.recalledAt) {
     return (
       <div className="recalled">
-        你撤回了一条消息
+        {tr("你撤回了一条消息", "You recalled a message")}
         {p.text && (
-          <button type="button" className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => insertIntoComposer(p.text)} title="把原文放回输入框">
-            重新编辑
+          <button type="button" className="link-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => insertIntoComposer(p.text)} title={tr("把原文放回输入框", "Put the original text back in the message box")}>
+            {tr("重新编辑", "Edit again")}
           </button>
         )}
       </div>
@@ -39,28 +40,28 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
       {(p.fallback || p.steered || p.appendTo || p.toUser || !!p.cc?.length) && (
         <div className="msg-tags">
           {p.toUser && (
-            <Badge tone={p.userAckAt ? "mute" : "warn"} title={p.userAckAt ? "成员 @了你，你已经看过了" : "成员 @了你：已放进「等你处理」。在这个话题里回话或点「知道了」就算处理了"}>
-              @你{p.userAckAt ? " · 已看" : ""}
+            <Badge tone={p.userAckAt ? "mute" : "warn"} title={p.userAckAt ? tr("成员 @了你，你已经看过了", "A member @'d you; you've seen it") : tr("成员 @了你：已放进「等你处理」。在这个话题里回话或点「知道了」就算处理了", "A member @'d you: it's in \"Needs you\". Reply in this topic or click \"Got it\" to clear it")}>
+              {tr("@你", "@you")}{p.userAckAt ? tr(" · 已看", " · seen") : ""}
             </Badge>
           )}
           {p.appendTo && (
-            <Badge tone="mute" title={`给你之前发的 #${p.appendTo} 追加的补充`}>
-              追加 <EvRefLink id={p.appendTo} />
+            <Badge tone="mute" title={tr(`给你之前发的 #${p.appendTo} 追加的补充`, `Added to your earlier message #${p.appendTo}`)}>
+              {tr("追加", "Added to")} <EvRefLink id={p.appendTo} />
             </Badge>
           )}
           {p.fallback && (
-            <Badge tone="mute" title="这一轮成员没有调用 post_message，Hub 用它的最终回答代发">
-              代发
+            <Badge tone="mute" title={tr("这一轮成员没有调用 post_message，Hub 用它的最终回答代发", "The member didn't call post_message this turn, so the Hub posted its final answer for it")}>
+              {tr("代发", "Auto-posted")}
             </Badge>
           )}
           {!!p.cc?.length && (
-            <Badge tone="mute" title="知会：让这些成员知道但没叫醒，它们下次醒来会在增量里看到">
-              知会 {p.cc.join("、")}
+            <Badge tone="mute" title={tr("知会：让这些成员知道但没叫醒，它们下次醒来会在增量里看到", "cc: these members are informed but not woken; they'll see it in their digest next time they wake")}>
+              {tr("知会", "cc")} {p.cc.join(tr("、", ", "))}
             </Badge>
           )}
           {p.steered && (
-            <Badge tone="accent" title="成员干活时插的话：已直接塞进它正在跑的这一轮">
-              插话
+            <Badge tone="accent" title={tr("成员干活时插的话：已直接塞进它正在跑的这一轮", "Steering message sent while the member was working: delivered straight into its current turn")}>
+              {tr("插话", "Steer")}
             </Badge>
           )}
         </div>
@@ -70,24 +71,24 @@ export function MessageBody({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
 }
 
 const DELIVERY_LABEL: Record<DeliveryState, string> = {
-  queued: "排队中",
-  working: "处理中",
-  replied: "已回复",
-  done: "已处理",
-  failed: "没跑完",
-  suppressed: "没叫醒",
-  deferred: "稍后补叫",
-  cancelled: "已取消",
+  queued: tr("排队中", "queued"),
+  working: tr("处理中", "working"),
+  replied: tr("已回复", "replied"),
+  done: tr("已处理", "done"),
+  failed: tr("没跑完", "didn't finish"),
+  suppressed: tr("没叫醒", "not woken"),
+  deferred: tr("稍后补叫", "re-wake later"),
+  cancelled: tr("已取消", "cancelled"),
 };
 const DELIVERY_HINT: Record<DeliveryState, string> = {
-  queued: "已经叫醒，在它的队列里等着",
-  working: "这条消息已经在它这一轮的提示里，正在处理",
-  replied: "处理完了，并在群里回了话",
-  done: "处理完了，但没在群里公开回话（比如只改了文件或只更新了任务）",
-  failed: "那一轮出错或被打断了，看群里的系统提示；可以再 @ 它一次",
-  suppressed: "AI 互相 @ 的跳数用完了，没有叫醒；它下次醒来会看到",
-  deferred: "AI 互相 @ 的跳数用完了，先不叫醒；等这条消息链安静一会儿会补叫它一次",
-  cancelled: "你取消了这次唤醒，或急停清掉了排队；它下次醒来仍会在记录里看到这条消息",
+  queued: tr("已经叫醒，在它的队列里等着", "Woken; waiting in its queue"),
+  working: tr("这条消息已经在它这一轮的提示里，正在处理", "This message is in its current turn's prompt and being worked on"),
+  replied: tr("处理完了，并在群里回了话", "Done, and replied in the group"),
+  done: tr("处理完了，但没在群里公开回话（比如只改了文件或只更新了任务）", "Done, but didn't reply in the group (e.g. it only changed files or updated a task)"),
+  failed: tr("那一轮出错或被打断了，看群里的系统提示；可以再 @ 它一次", "That turn errored or was interrupted; see the system notice in the group. You can @ it again"),
+  suppressed: tr("AI 互相 @ 的跳数用完了，没有叫醒；它下次醒来会看到", "The hop limit for AI-to-AI @s was used up, so it wasn't woken; it'll see this next time it wakes"),
+  deferred: tr("AI 互相 @ 的跳数用完了，先不叫醒；等这条消息链安静一会儿会补叫它一次", "The hop limit for AI-to-AI @s was used up, so it isn't woken yet; it'll be re-woken once after this chain goes quiet"),
+  cancelled: tr("你取消了这次唤醒，或急停清掉了排队；它下次醒来仍会在记录里看到这条消息", "You cancelled this wake, or an emergency stop cleared the queue; it will still see this message in the history next time it wakes"),
 };
 
 /** 送达回执：@ 到的每个成员现在到哪一步 */
@@ -97,9 +98,9 @@ function Receipts({ delivery, ctx }: { delivery: Record<string, DeliveryState>; 
     .filter((r): r is { id: string; s: DeliveryState; name: string } => !!r.name);
   if (!rows.length) return null;
   return (
-    <div className="receipts" aria-label="送达状态">
+    <div className="receipts" aria-label={tr("送达状态", "Delivery status")}>
       {rows.map((r) => (
-        <span key={r.id} className={cx("receipt", `r-${r.s}`)} title={`${r.name}：${DELIVERY_HINT[r.s]}`}>
+        <span key={r.id} className={cx("receipt", `r-${r.s}`)} title={tr(`${r.name}：${DELIVERY_HINT[r.s]}`, `${r.name}: ${DELIVERY_HINT[r.s]}`)}>
           {r.s === "working" ? <ISpinner size={11} /> : r.s === "replied" || r.s === "done" ? <ICheck size={11} /> : r.s === "failed" ? <IX size={11} /> : <i className="receipt-dot" />}
           {r.name} {DELIVERY_LABEL[r.s]}
         </span>
@@ -110,9 +111,9 @@ function Receipts({ delivery, ctx }: { delivery: Record<string, DeliveryState>; 
 
 /** 打字气泡头上的状态：在写群消息 / 在想 / 在输入 */
 export function typingLabel(v: StreamView): string {
-  if (v.mode === "post") return "正在写群消息";
-  if (!v.text && v.thinking) return "正在想";
-  return "正在输入";
+  if (v.mode === "post") return tr("正在写群消息", "Writing a group message");
+  if (!v.text && v.thinking) return tr("正在想", "Thinking");
+  return tr("正在输入", "Typing");
 }
 
 /** 只留最后几十个字：思考和过程话只是让你看到它在干什么，完整内容结束后在工作日志里 */
@@ -126,14 +127,14 @@ export function StreamingBody({ view, ctx }: { view: StreamView; ctx: EvCtx }) {
   return (
     <div className="streaming">
       {view.thinking && (
-        <div className="stream-aside think" title="正在想的内容，想完后记在工作日志里">
+        <div className="stream-aside think" title={tr("正在想的内容，想完后记在工作日志里", "What it's thinking; saved to the work log when done")}>
           <IThought size={12} />
           <span>{lastBit(view.thinking, 160)}</span>
         </div>
       )}
       {view.process && (
-        <div className="stream-aside" title={view.mode === "post" ? "写这条群消息之前说的话，不会发到群里" : "过程话，不会发到群里"}>
-          <span className="stream-aside-label">过程</span>
+        <div className="stream-aside" title={view.mode === "post" ? tr("写这条群消息之前说的话，不会发到群里", "What it said before writing this group message; not posted to the group") : tr("过程话，不会发到群里", "Running commentary; not posted to the group")}>
+          <span className="stream-aside-label">{tr("过程", "Process")}</span>
           <span>{lastBit(view.process, 160)}</span>
         </div>
       )}
@@ -203,11 +204,11 @@ function clip(s: string, n: number) {
 function StepStatus({ p }: { p: ToolCallPayload }) {
   if (p.ok === undefined) return <span className="step-st run"><ISpinner size={14} /></span>;
   return p.ok ? (
-    <span className="step-st ok" title="成功">
+    <span className="step-st ok" title={tr("成功", "Succeeded")}>
       <ICheck size={14} />
     </span>
   ) : (
-    <span className="step-st bad" title="失败">
+    <span className="step-st bad" title={tr("失败", "Failed")}>
       <IX size={14} />
     </span>
   );
@@ -233,7 +234,7 @@ function ToolStep({ ev }: { ev: GroupEvent }) {
         <ToolIcon name={name} />
       </span>
       <div className="step-main">
-        <button className="step-line" onClick={() => setOpen((o) => !o)} aria-expanded={open} title="查看参数">
+        <button className="step-line" onClick={() => setOpen((o) => !o)} aria-expanded={open} title={tr("查看参数", "Show arguments")}>
           <span className="step-name">{name}</span>
           {arg && <span className="step-arg">{clip(arg, 120)}</span>}
           {p.summary && <span className="step-sum">→ {clip(p.summary, 80)}</span>}
@@ -261,7 +262,7 @@ function LogStep({ ev }: { ev: GroupEvent }) {
         <div className={cx("step-text", long && !open && "clamp")}>{text}</div>
         {long && (
           <button className="link-btn tiny" onClick={() => setOpen((o) => !o)}>
-            {open ? "收起" : "展开全文"}
+            {open ? tr("收起", "Show less") : tr("展开全文", "Show all")}
           </button>
         )}
       </div>
@@ -283,7 +284,7 @@ function Steps({ events }: { events: GroupEvent[] }) {
         <li key={`sub-${run[0]!.id}`} className="step-sub">
           <div className="sub-head">
             <ISubagent />
-            子代理 · {run.length} 步
+            {tr(`子代理 · ${run.length} 步`, `Subagent · ${plural(run.length, "step")}`)}
           </div>
           <ul className="steps">{run.map((e) => (e.kind === "tool_call" ? <ToolStep key={e.id} ev={e} /> : <LogStep key={e.id} ev={e} />))}</ul>
         </li>,
@@ -318,7 +319,7 @@ export function ActivityStrip({ events, live }: { events: GroupEvent[]; live: bo
     <div className={cx("act", open && "open", running && "running")}>
       <button className="act-head" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <span className={cx("act-ico", failed > 0 && "bad", running && "run")}>{running ? <ISpinner size={14} /> : failed > 0 ? <IAlert size={14} /> : <ICheck size={14} />}</span>
-        <span className="act-count">{running ? "进行中" : "过程"} · {events.length} 步</span>
+        <span className="act-count">{running ? tr("进行中", "In progress") : tr("过程", "Process")} · {tr(`${events.length} 步`, plural(events.length, "step"))}</span>
         {top.length > 0 && (
           <span className="act-tools">
             {top.slice(0, 3).map(([n, c]) => (
@@ -327,16 +328,16 @@ export function ActivityStrip({ events, live }: { events: GroupEvent[]; live: bo
                 {c > 1 && <em>×{c}</em>}
               </span>
             ))}
-            {top.length > 3 && <span className="act-more">等 {top.length} 种</span>}
+            {top.length > 3 && <span className="act-more">{tr(`等 ${top.length} 种`, `${top.length} kinds`)}</span>}
           </span>
         )}
         {subs > 0 && (
           <span className="act-sub">
             <ISubagent size={12} />
-            子代理 {subs}
+            {tr("子代理", "Subagent")} {subs}
           </span>
         )}
-        {failed > 0 && <span className="act-fail">{failed} 失败</span>}
+        {failed > 0 && <span className="act-fail">{tr(`${failed} 失败`, `${failed} failed`)}</span>}
         {!open && <span className="act-last">{clip(lastText, 90)}</span>}
         <span className="act-chev">
           <IChevronRight size={14} />
@@ -357,9 +358,9 @@ export function TailNotes({ events }: { events: GroupEvent[] }) {
         className="tail-note-head"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        title="这一轮发过言以后，最后的回答没有发到群里（一般是复述），收在这里备查"
+        title={tr("这一轮发过言以后，最后的回答没有发到群里（一般是复述），收在这里备查", "After posting this turn, the member's final answer wasn't sent to the group (usually a recap); it's kept here for reference")}
       >
-        <span>收尾备注（未发到群里）</span>
+        <span>{tr("收尾备注（未发到群里）", "Closing note (not posted to the group)")}</span>
         {!open && <span className="tail-note-last">{clip(texts[texts.length - 1]!, 60)}</span>}
         <span className="act-chev">
           <IChevronRight size={12} />
@@ -386,12 +387,12 @@ export function TaskUpdateLine({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         <TaskStatusIcon status={p.status} />
       </span>
       <div className="quiet-text">
-        <span className="quiet-who">{who}</span> 把
+        <span className="quiet-who">{who}</span> {tr("把", "marked ")}
         <span className="task-chip">
-          <span className="task-code">{task?.code ?? "任务"}</span>
+          <span className="task-code">{task?.code ?? tr("任务", "Task")}</span>
           {task?.title ?? p.taskId}
         </span>
-        标为 <span className={cx("tstatus", `ts-${p.status}`)}>{TASK_STATUS_LABEL[p.status] ?? p.status}</span>
+        {tr("标为", " as")} <span className={cx("tstatus", `ts-${p.status}`)}>{TASK_STATUS_LABEL[p.status] ?? p.status}</span>
         {p.note && <span className="quiet-note"> · {p.note}</span>}
       </div>
       <time className="quiet-time" title={`#${ev.id} · ${fmtFull(ev.createdAt)}`}>

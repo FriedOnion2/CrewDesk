@@ -1,7 +1,9 @@
 // 「等你处理」：把散在各个话题里、需要你拍板的事收在一处——成员 @你、审批、派活提议、待合并的 diff 卡、待采纳的讨论结论，
 // 还有任务完成、卡住、出错这些通知。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { topicLabel } from "../util.js";
 import type { GroupSnapshot, InboxItem } from "../../../shared/types.js";
+import { plural, tr } from "../../../shared/i18n.js";
 import { hub, jumpToEvent } from "../actions";
 import { dispatch } from "../store";
 import { cx, fmtTime, memberName } from "../util";
@@ -9,12 +11,12 @@ import { AskReply } from "./AskReply";
 import { IAlert, IAt, IDiff, IDiscuss, IShield, ITask } from "./icons";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
-  approval: "审批",
-  task: "派活",
-  diff: "合并",
-  conclusion: "结论",
-  mention: "@你",
-  notice: "通知",
+  approval: tr("审批", "Approval"),
+  task: tr("派活", "Assignment"),
+  diff: tr("合并", "Merge"),
+  conclusion: tr("结论", "Conclusion"),
+  mention: tr("@你", "@you"),
+  notice: tr("通知", "Notice"),
 };
 
 /** 需要你拍板或回话的排前面，通知排后面 */
@@ -102,32 +104,35 @@ export function InboxButton({ snap }: { snap: GroupSnapshot }) {
       /* 已弹 toast */
     }
   };
-  const topicName = (id: string) => snap.topics.find((t) => t.id === id)?.name ?? "主线";
+  const topicName = (id: string) => topicLabel(snap.topics.find((t) => t.id === id)?.name);
 
   return (
     <div className="pop-anchor" ref={box}>
       <button
         className={cx("btn sm inbox-btn", open && "on", items.length > 0 && "has")}
         onClick={() => setOpen((o) => !o)}
-        title="等你处理的事：成员 @你、审批、派活提议、待合并的改动、待采纳的讨论结论，以及任务完成、卡住、出错的通知"
+        title={tr(
+          "等你处理的事：成员 @你、审批、派活提议、待合并的改动、待采纳的讨论结论，以及任务完成、卡住、出错的通知",
+          "Things that need you: member @mentions, approvals, proposed assignments, changes to merge, discussion conclusions to adopt, plus notices when tasks finish, get blocked or fail",
+        )}
         aria-expanded={open}
       >
         <IShield size={14} />
-        <span className="btn-label">等你处理</span>
+        <span className="btn-label">{tr("等你处理", "Needs you")}</span>
         {todo.length > 0 ? <span className="inbox-count">{todo.length}</span> : notices.length > 0 && <span className="inbox-count soft">{notices.length}</span>}
       </button>
       {open && (
-        <div className="popover inbox-pop" role="dialog" aria-label="等你处理">
+        <div className="popover inbox-pop" role="dialog" aria-label={tr("等你处理", "Needs you")}>
           <div className="popover-title inbox-title-row">
-            <span>等你处理{todo.length ? ` · ${todo.length}` : ""}{notices.length ? `（另有 ${notices.length} 条通知）` : ""}</span>
+            <span>{tr("等你处理", "Needs you")}{todo.length ? ` · ${todo.length}` : ""}{notices.length ? tr(`（另有 ${notices.length} 条通知）`, ` (plus ${plural(notices.length, "notice")})`) : ""}</span>
             {items.some((x) => x.kind === "mention" || x.kind === "notice") && (
-              <button className="btn xs ghost" onClick={() => void ackAll()} title="把 @你 和通知都标成看过了（审批、合并这些还在）">
-                全部知道了
+              <button className="btn xs ghost" onClick={() => void ackAll()} title={tr("把 @你 和通知都标成看过了（审批、合并这些还在）", "Mark all @mentions and notices as seen (approvals and merges stay)")}>
+                {tr("全部知道了", "Mark all seen")}
               </button>
             )}
           </div>
           {items.length === 0 ? (
-            <p className="inbox-empty">没有等你处理的事。成员 @你、审批、派活提议、待合并的 diff 卡、讨论结论，以及任务完成、卡住、出错的通知都会出现在这里。</p>
+            <p className="inbox-empty">{tr("没有等你处理的事。成员 @你、审批、派活提议、待合并的 diff 卡、讨论结论，以及任务完成、卡住、出错的通知都会出现在这里。", "Nothing needs you. Member @mentions, approvals, proposed assignments, diff cards to merge, discussion conclusions, and notices when tasks finish, get blocked or fail all show up here.")}</p>
           ) : (
             <ul className="inbox-list">
               {[...todo, ...notices].map((it) => (
@@ -143,48 +148,48 @@ export function InboxButton({ snap }: { snap: GroupSnapshot }) {
                   </div>
                   <div className="inbox-title">{it.title}</div>
                   {it.detail && <div className="inbox-detail">{it.detail}</div>}
-                  {it.conflict && <div className="inbox-detail bad">试合并有冲突，先让成员解决</div>}
+                  {it.conflict && <div className="inbox-detail bad">{tr("试合并有冲突，先让成员解决", "Trial merge has conflicts; have the member resolve them first")}</div>}
                   {it.kind === "mention" && it.eventId !== undefined && (
                     <AskReply eventId={it.eventId} options={it.options} withInput onDone={() => setItems((l) => l.filter((x) => x.key !== it.key))} />
                   )}
                   <div className="inbox-acts">
                     <button className="btn xs ghost" onClick={() => goto(it)}>
-                      {it.kind === "mention" ? "去回复" : "去话题里看"}
+                      {it.kind === "mention" ? tr("去回复", "Reply") : tr("去话题里看", "View in topic")}
                     </button>
                     <span className="grow" />
                     {it.kind === "approval" && (
                       <>
                         <button className="btn xs" disabled={busy === it.key} onClick={() => void act(it, () => hub("decideApproval", it.eventId!, "deny"))}>
-                          拒绝
+                          {tr("拒绝", "Deny")}
                         </button>
                         <button className="btn xs primary" disabled={busy === it.key} onClick={() => void act(it, () => hub("decideApproval", it.eventId!, "allow"))}>
-                          批准
+                          {tr("批准", "Approve")}
                         </button>
                       </>
                     )}
                     {it.kind === "task" && (
                       <>
                         <button className="btn xs" disabled={busy === it.key} onClick={() => void act(it, () => hub("confirmTask", it.taskId!, false))}>
-                          不派
+                          {tr("不派", "Don't assign")}
                         </button>
                         <button className="btn xs primary" disabled={busy === it.key} onClick={() => void act(it, () => hub("confirmTask", it.taskId!, true))}>
-                          派出去
+                          {tr("派出去", "Assign")}
                         </button>
                       </>
                     )}
                     {it.kind === "diff" && !it.conflict && (
-                      <button className="btn xs primary" disabled={busy === it.key} onClick={() => void act(it, () => hub("mergeArtifact", it.eventId!))} title="合并前建议先去话题里看一眼 diff">
-                        合并
+                      <button className="btn xs primary" disabled={busy === it.key} onClick={() => void act(it, () => hub("mergeArtifact", it.eventId!))} title={tr("合并前建议先去话题里看一眼 diff", "Worth a look at the diff in the topic before merging")}>
+                        {tr("合并", "Merge")}
                       </button>
                     )}
                     {(it.kind === "mention" || it.kind === "notice") && (
-                      <button className="btn xs" disabled={busy === it.key} onClick={() => void act(it, () => hub("ackInbox", groupId, [it.eventId!]))} title="标成看过了；在那个话题里回话也会自动标掉">
-                        知道了
+                      <button className="btn xs" disabled={busy === it.key} onClick={() => void act(it, () => hub("ackInbox", groupId, [it.eventId!]))} title={tr("标成看过了；在那个话题里回话也会自动标掉", "Mark as seen; replying in that topic also clears it")}>
+                        {tr("知道了", "Got it")}
                       </button>
                     )}
                     {it.kind === "conclusion" && (
                       <button className="btn xs primary" disabled={busy === it.key} onClick={() => void act(it, () => hub("adoptConclusion", it.discussionId!))}>
-                        采纳进 SPEC
+                        {tr("采纳进 SPEC", "Adopt into SPEC")}
                       </button>
                     )}
                   </div>

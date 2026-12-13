@@ -4,7 +4,8 @@ import type { Card, Effort, MemberDraft, ModelInfo, PermissionTier, ProviderView
 import { PERMISSION_LABEL, PERMISSION_ORDER } from "../../../shared/types.js";
 import { hub } from "../actions";
 import { dispatch, useApp } from "../store";
-import { ALL_EFFORTS, cx, providerOptionLabel, splitGlobs, providerUsable, suggestedTierFor, setupDisclosure } from "../util";
+import { tr } from "../../../shared/i18n.js";
+import { ALL_EFFORTS, cx, providerOptionLabel, roleLabel, splitGlobs, providerUsable, suggestedTierFor, setupDisclosure } from "../util";
 import { Badge } from "./common";
 import { IRefresh, ISpinner } from "./icons";
 
@@ -99,11 +100,11 @@ export function draftFromCard(card: Card, taken: string[]): MemberDraft {
 /** 返回第一个问题，没问题返回 null */
 export function draftProblem(d: MemberDraft, taken: string[]): string | null {
   const name = d.name.trim();
-  if (!name) return "名字不能为空";
-  if (/[\s@]/.test(name)) return "名字里不能有空格或 @";
-  if (taken.includes(name)) return `名字「${name}」已被占用`;
-  if (!d.model) return "请选择模型";
-  if (d.roleIds.length === 0 && !d.roleExtra.trim()) return "一个角色都没选时，请手写清楚定位";
+  if (!name) return tr("名字不能为空", "Name can't be empty");
+  if (/[\s@]/.test(name)) return tr("名字里不能有空格或 @", "Name can't contain spaces or @");
+  if (taken.includes(name)) return tr(`名字「${name}」已被占用`, `The name “${name}” is already taken`);
+  if (!d.model) return tr("请选择模型", "Choose a model");
+  if (d.roleIds.length === 0 && !d.roleExtra.trim()) return tr("一个角色都没选时，请手写清楚定位", "With no role selected, describe the member's role in writing");
   return null;
 }
 
@@ -199,7 +200,7 @@ export function DraftFields({
     <div className="draft">
       {showCardPicker && cards.length > 0 && (
         <label className="field full">
-          <span>从名片夹填充</span>
+          <span>{tr("从名片夹填充", "Fill from member cards")}</span>
           <select
             value=""
             onChange={(e) => {
@@ -210,7 +211,7 @@ export function DraftFields({
               }
             }}
           >
-            <option value="">选一张名片…</option>
+            <option value="">{tr("选一张名片…", "Pick a member card…")}</option>
             {cards.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name} · {c.model} · {c.effort}
@@ -220,35 +221,35 @@ export function DraftFields({
         </label>
       )}
       <label className="field">
-        <span>接入方式</span>
+        <span>{tr("接入方式", "Provider")}</span>
         <select value={draft.providerId} disabled={lockProvider} onChange={(e) => changeProvider(e.target.value)}>
-          {!provider && <option value={draft.providerId}>{draft.providerId}（未接入）</option>}
+          {!provider && <option value={draft.providerId}>{draft.providerId}{tr("（未接入）", " (not connected)")}</option>}
           {providers.map((p) => (
             <option key={p.id} value={p.id} disabled={!providerUsable(p) && p.id !== draft.providerId}>
               {providerOptionLabel(p)}
-              {providerUsable(p) ? "" : "（不可用）"}
+              {providerUsable(p) ? "" : tr("（不可用）", " (unavailable)")}
             </option>
           ))}
         </select>
       </label>
       <label className="field">
-        <span>名字（群内唯一）</span>
+        <span>{tr("名字（群内唯一）", "Name (unique in group)")}</span>
         <input className={nameTaken ? "invalid" : undefined} value={draft.name} onChange={(e) => set({ name: e.target.value })} />
-        {nameTaken && <em className="field-err">这个名字已被占用</em>}
+        {nameTaken && <em className="field-err">{tr("这个名字已被占用", "This name is already taken")}</em>}
       </label>
       <div className="field">
         <span>
-          模型 {model?.source === "manual" && <Badge tone="warn">手动</Badge>}
-          {provider?.api && <Badge tone="info">{provider.label} · {provider.api.kind === "anthropic" ? "Anthropic" : "OpenAI"} 格式</Badge>}
-          {provider?.api && provider.api.toolSupport[draft.model] === "no" && <Badge tone="warn">只聊天</Badge>}
+          {tr("模型", "Model")} {model?.source === "manual" && <Badge tone="warn">{tr("手动", "Manual")}</Badge>}
+          {provider?.api && <Badge tone="info">{provider.label} · {tr(`${provider.api.kind === "anthropic" ? "Anthropic" : "OpenAI"} 格式`, `${provider.api.kind === "anthropic" ? "Anthropic" : "OpenAI"} format`)}</Badge>}
+          {provider?.api && provider.api.toolSupport[draft.model] === "no" && <Badge tone="warn">{tr("只聊天", "Chat only")}</Badge>}
         </span>
         <div className="row-gap model-row">
           <select value={draft.model} onChange={(e) => changeModel(e.target.value)}>
-            {!model && <option value={draft.model}>{draft.model ? `${draft.model}（不在列表里）` : "（没有可用模型）"}</option>}
+            {!model && <option value={draft.model}>{draft.model ? tr(`${draft.model}（不在列表里）`, `${draft.model} (not in list)`) : tr("（没有可用模型）", "(no models available)")}</option>}
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label && m.label !== m.id ? `${m.label}（${m.id}）` : m.id}
-                {m.source === "manual" ? " · 手动" : ""}
+                {m.label && m.label !== m.id ? tr(`${m.label}（${m.id}）`, `${m.label} (${m.id})`) : m.id}
+                {m.source === "manual" ? tr(" · 手动", " · manual") : ""}
               </option>
             ))}
           </select>
@@ -257,32 +258,36 @@ export function DraftFields({
             className="btn icon"
             disabled={!provider || refreshingModels}
             onClick={() => void refreshModels()}
-            title={provider?.discoveryError ? `上次获取失败：${provider.discoveryError}。点一下重新获取` : "重新获取模型列表"}
-            aria-label="刷新模型列表"
+            title={
+              provider?.discoveryError
+                ? tr(`上次获取失败：${provider.discoveryError}。点一下重新获取`, `Last fetch failed: ${provider.discoveryError}. Click to retry`)
+                : tr("重新获取模型列表", "Fetch the model list again")
+            }
+            aria-label={tr("刷新模型列表", "Refresh model list")}
           >
             {refreshingModels ? <ISpinner size={14} /> : <IRefresh size={14} />}
           </button>
         </div>
         {addingModel ? (
           <div className="row-gap">
-            <input autoFocus placeholder="模型 id，如 gpt-6.3-preview" value={manualId} onChange={(e) => setManualId(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void addModel()} />
+            <input autoFocus placeholder={tr("模型 id，如 gpt-6.3-preview", "Model id, e.g. gpt-6.3-preview")} value={manualId} onChange={(e) => setManualId(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void addModel()} />
             <button className="btn sm" onClick={() => void addModel()} disabled={!manualId.trim()}>
-              添加
+              {tr("添加", "Add")}
             </button>
             <button className="btn sm ghost" onClick={() => setAddingModel(false)}>
-              取消
+              {tr("取消", "Cancel")}
             </button>
           </div>
         ) : (
           <button className="link-btn" onClick={() => setAddingModel(true)} disabled={!provider}>
-            手动添加模型 id
+            {tr("手动添加模型 id", "Add a model id manually")}
           </button>
         )}
       </div>
       <label className="field">
-        <span>推理强度</span>
+        <span>{tr("推理强度", "Reasoning effort")}</span>
         <select value={draft.effort} onChange={(e) => set({ effort: e.target.value as Effort })}>
-          {!efforts.includes(draft.effort) && <option value={draft.effort}>{draft.effort}（该模型不支持）</option>}
+          {!efforts.includes(draft.effort) && <option value={draft.effort}>{draft.effort}{tr("（该模型不支持）", " (not supported by this model)")}</option>}
           {efforts.map((e) => (
             <option key={e} value={e}>
               {e}
@@ -291,28 +296,28 @@ export function DraftFields({
         </select>
       </label>
       <div className="field full">
-        <span>角色（可多选；一个都不选就是手写角色）</span>
-        <div className="role-checks" role="group" aria-label="角色">
+        <span>{tr("角色（可多选；一个都不选就是手写角色）", "Roles (pick any; pick none to write your own)")}</span>
+        <div className="role-checks" role="group" aria-label={tr("角色", "Roles")}>
           {[...builtin, ...custom].map((r) => {
             const on = draft.roleIds.includes(r.id);
             return (
               <label key={r.id} className={cx("role-check", on && "on")} title={r.prompt}>
                 <input type="checkbox" checked={on} onChange={(e) => toggleRole(r.id, e.target.checked)} />
-                {r.name}
-                {!r.builtin && <small>自定义</small>}
+                {roleLabel(r)}
+                {!r.builtin && <small>{tr("自定义", "Custom")}</small>}
               </label>
             );
           })}
           {unknownRoleIds.map((id) => (
-            <label key={id} className="role-check on unknown" title="这个角色已经从角色库删掉了">
+            <label key={id} className="role-check on unknown" title={tr("这个角色已经从角色库删掉了", "This role has been deleted from Roles")}>
               <input type="checkbox" checked onChange={() => toggleRole(id, false)} />
-              未知角色（{id}）
+              {tr(`未知角色（${id}）`, `Unknown role (${id})`)}
             </label>
           ))}
         </div>
       </div>
       <label className="field">
-        <span>权限</span>
+        <span>{tr("权限", "Permissions")}</span>
         <select value={draft.permissionTier} onChange={(e) => set({ permissionTier: e.target.value as PermissionTier })}>
           {PERMISSION_ORDER.map((t) => (
             <option key={t} value={t}>
@@ -322,12 +327,17 @@ export function DraftFields({
         </select>
       </label>
       <label className="field full">
-        <span>{draft.roleIds.length === 0 ? "角色定位（手写）" : "在角色上补充"}</span>
-        <textarea rows={2} value={draft.roleExtra} placeholder={draft.roleIds.length === 0 ? "这个成员负责什么、怎么做" : "可选，如：只管 src/pages 下的页面"} onChange={(e) => set({ roleExtra: e.target.value })} />
+        <span>{draft.roleIds.length === 0 ? tr("角色定位（手写）", "Role (written by you)") : tr("在角色上补充", "Additions to the role")}</span>
+        <textarea
+          rows={2}
+          value={draft.roleExtra}
+          placeholder={draft.roleIds.length === 0 ? tr("这个成员负责什么、怎么做", "What this member is responsible for and how it works") : tr("可选，如：只管 src/pages 下的页面", "Optional, e.g. only handles pages under src/pages")}
+          onChange={(e) => set({ roleExtra: e.target.value })}
+        />
       </label>
       {showScope && (
         <label className="field full">
-          <span>负责范围（glob，每行或逗号分隔一个；只读成员留空）</span>
+          <span>{tr("负责范围（glob，每行或逗号分隔一个；只读成员留空）", "Scope (globs, one per line or comma-separated; leave empty for read-only members)")}</span>
           <textarea
             rows={2}
             className="mono"
@@ -344,29 +354,37 @@ export function DraftFields({
         <div className="field full">
           <span className="hint">
             {provider.api.toolSupport[draft.model] === "no"
-              ? "这个模型测出来不支持工具调用：它只能发言，Hub 用它每轮的最终回答代发到群里。"
-              : "API 成员由应用自己调厂商接口、自己跑工具循环（群聊工具 + 工作目录里的文件工具，按权限档位开放），不经过本机 CLI。"}
+              ? tr(
+                  "这个模型测出来不支持工具调用：它只能发言，Hub 用它每轮的最终回答代发到群里。",
+                  "Testing showed this model doesn't support tool calls. It can only talk; the Hub auto-posts its final answer each turn to the group.",
+                )
+              : tr(
+                  "API 成员由应用自己调厂商接口、自己跑工具循环（群聊工具 + 工作目录里的文件工具，按权限档位开放），不经过本机 CLI。",
+                  "API members are run by the app itself: it calls the vendor API and runs the tool loop (group chat tools plus file tools in the working directory, enabled by permission tier), without a local CLI.",
+                )}
           </span>
         </div>
       ) : (
       <div className="field full">
         <label className="check">
-          <input type="checkbox" checked={draft.inheritPersonalSetup ?? true} onChange={(e) => set({ inheritPersonalSetup: e.target.checked })} /> 带上我的插件、MCP 和技能（推荐）
+          <input type="checkbox" checked={draft.inheritPersonalSetup ?? true} onChange={(e) => set({ inheritPersonalSetup: e.target.checked })} /> {tr("带上我的插件、MCP 和技能（推荐）", "Bring my plugins, MCP servers and skills (recommended)")}
         </label>
         <span className="hint">
           {setupDisclosure(draft.providerId, draft.inheritPersonalSetup ?? true)}
-          {draft.inheritPersonalSetup === false ? " 省 token，但成员用不了你装的插件和 MCP（比如 Codex 的电脑操作）。" : ""}
+          {draft.inheritPersonalSetup === false
+            ? tr(" 省 token，但成员用不了你装的插件和 MCP（比如 Codex 的电脑操作）。", " Saves tokens, but the member can't use your installed plugins and MCP servers (such as Codex computer use).")
+            : ""}
         </span>
       </div>
       )}
       <div className="field full">
         <div className="row-gap">
           <button className="btn sm" onClick={() => void showPreview()}>
-            预览角色卡
+            {tr("预览角色卡", "Preview role card")}
           </button>
           {preview !== null && (
             <button className="btn sm ghost" onClick={() => setPreview(null)}>
-              收起
+              {tr("收起", "Hide")}
             </button>
           )}
         </div>

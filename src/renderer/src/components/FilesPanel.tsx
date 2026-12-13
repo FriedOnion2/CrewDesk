@@ -6,6 +6,7 @@ import { cx, fmtBytes, fmtTime, memberName } from "../util";
 import { Modal } from "./common";
 import { IChevronDown, IChevronRight, IClip, ICopy, IDiff, IDoc, IFile, IFolder, IImage, IRefresh } from "./icons";
 import { copyText, Markdown } from "./Markdown";
+import { tr } from "../../../shared/i18n.js";
 
 /** 输入框监听这个事件，把文字插到光标处 */
 export const INSERT_EVENT = "aiwg:insert-composer";
@@ -47,18 +48,23 @@ export function FilesPanel({ snap }: { snap: GroupSnapshot }) {
 
   return (
     <div className="rail-body files">
-      <Section title="产物" count={artifacts.length} open={open.artifacts} onToggle={() => setOpen((o) => ({ ...o, artifacts: !o.artifacts }))}>
+      <Section title={tr("产物", "Artifacts")} count={artifacts.length} open={open.artifacts} onToggle={() => setOpen((o) => ({ ...o, artifacts: !o.artifacts }))}>
         {items === null ? (
-          <p className="files-empty">正在读取…</p>
+          <p className="files-empty">{tr("正在读取…", "Loading…")}</p>
         ) : artifacts.length === 0 ? (
-          <p className="files-empty">成员还没有分享产物。成员用 share_artifact 发的文件、改动清单和 diff 卡都会列在这里。</p>
+          <p className="files-empty">
+            {tr(
+              "成员还没有分享产物。成员用 share_artifact 发的文件、改动清单和 diff 卡都会列在这里。",
+              "No artifacts shared yet. Files members share with share_artifact, change lists and diff cards will show up here.",
+            )}
+          </p>
         ) : (
           artifacts.map((it) => <ArtifactRow key={it.eventId} it={it} snap={snap} onPreview={show} />)
         )}
       </Section>
-      <Section title="附件" count={attachments.length} open={open.attachments} onToggle={() => setOpen((o) => ({ ...o, attachments: !o.attachments }))}>
+      <Section title={tr("附件", "Attachments")} count={attachments.length} open={open.attachments} onToggle={() => setOpen((o) => ({ ...o, attachments: !o.attachments }))}>
         {attachments.length === 0 ? (
-          <p className="files-empty">你随消息上传的文件会列在这里。</p>
+          <p className="files-empty">{tr("你随消息上传的文件会列在这里。", "Files you upload with messages will show up here.")}</p>
         ) : (
           attachments.map((it, i) => (
             <FileRow
@@ -74,11 +80,11 @@ export function FilesPanel({ snap }: { snap: GroupSnapshot }) {
         )}
       </Section>
       <Section
-        title="项目文件"
+        title={tr("项目文件", "Project files")}
         open={open.tree}
         onToggle={() => setOpen((o) => ({ ...o, tree: !o.tree }))}
         action={
-          <button className="icon-btn xs" title="刷新" aria-label="刷新项目文件" onClick={() => setTreeKey((k) => k + 1)}>
+          <button className="icon-btn xs" title={tr("刷新", "Refresh")} aria-label={tr("刷新项目文件", "Refresh project files")} onClick={() => setTreeKey((k) => k + 1)}>
             <IRefresh size={12} />
           </button>
         }
@@ -136,7 +142,7 @@ function ArtifactRow({ it, snap, onPreview }: { it: GroupFileItem; snap: GroupSn
           <span className="files-ico">{expanded ? <IChevronDown size={14} /> : <IChevronRight size={14} />}</span>
           <span className="files-main">
             <span className="files-name">{changesTitle({ files })}</span>
-            <span className="files-meta" title="按这一轮前后的快照比对，不一定都是这位成员写的">
+            <span className="files-meta" title={tr("按这一轮前后的快照比对，不一定都是这位成员写的", "Compared against snapshots before and after this turn; not every change was necessarily made by this member")}>
               {meta}
             </span>
           </span>
@@ -146,7 +152,7 @@ function ArtifactRow({ it, snap, onPreview }: { it: GroupFileItem; snap: GroupSn
             <FileRow
               key={f.path}
               nested
-              icon={<span className={cx("chg", `chg-${f.change}`)}>{f.change === "added" ? "新" : f.change === "deleted" ? "删" : "改"}</span>}
+              icon={<span className={cx("chg", `chg-${f.change}`)}>{f.change === "added" ? tr("新", "A") : f.change === "deleted" ? tr("删", "D") : tr("改", "M")}</span>}
               name={f.path}
               path={f.path}
               groupId={groupId}
@@ -159,7 +165,7 @@ function ArtifactRow({ it, snap, onPreview }: { it: GroupFileItem; snap: GroupSn
   }
   if (it.type === "diff") {
     return (
-      <div className="files-row static" title="diff 卡在聊天里查看、合并">
+      <div className="files-row static" title={tr("diff 卡在聊天里查看、合并", "View and merge diff cards in the chat")}>
         <span className="files-ico">
           <IDiff size={14} />
         </span>
@@ -211,7 +217,7 @@ function FileRow({
 }) {
   return (
     <div className={cx("files-row", nested && "nested", dimmed && "dimmed")} style={indent ? { paddingLeft: 6 + indent * 14 } : undefined}>
-      <button className="files-hit" onClick={onOpen} disabled={disabled} title={disabled ? "文件已删除" : `预览 ${path}`}>
+      <button className="files-hit" onClick={onOpen} disabled={disabled} title={disabled ? tr("文件已删除", "File deleted") : tr(`预览 ${path}`, `Preview ${path}`)}>
         <span className="files-ico">{icon}</span>
         <span className="files-main">
           <span className="files-name">{name}</span>
@@ -226,13 +232,13 @@ function FileRow({
 function RowActions({ groupId, path, disabled }: { groupId: string; path: string; disabled?: boolean }) {
   return (
     <span className="files-acts">
-      <button className="icon-btn xs" title="复制路径" aria-label="复制路径" onClick={() => void copyText(path)}>
+      <button className="icon-btn xs" title={tr("复制路径", "Copy path")} aria-label={tr("复制路径", "Copy path")} onClick={() => void copyText(path)}>
         <ICopy size={12} />
       </button>
-      <button className="icon-btn xs" title="在资源管理器中显示" aria-label="在资源管理器中显示" disabled={disabled} onClick={() => void hub("openGroupFile", groupId, path, true).catch(() => undefined)}>
+      <button className="icon-btn xs" title={tr("在资源管理器中显示", "Show in File Explorer")} aria-label={tr("在资源管理器中显示", "Show in File Explorer")} disabled={disabled} onClick={() => void hub("openGroupFile", groupId, path, true).catch(() => undefined)}>
         <IFolder size={12} />
       </button>
-      <button className="icon-btn xs at" title="引用到输入框" aria-label="引用到输入框" onClick={() => insertIntoComposer(`\`${path}\` `)}>
+      <button className="icon-btn xs at" title={tr("引用到输入框", "Insert into message box")} aria-label={tr("引用到输入框", "Insert into message box")} onClick={() => insertIntoComposer(`\`${path}\` `)}>
         @
       </button>
     </span>
@@ -251,8 +257,8 @@ function Tree({ groupId, rel, depth, onPreview }: { groupId: string; rel: string
   }, [groupId, rel]);
   useEffect(load, [load]);
   if (error) return <p className="files-empty">{error}</p>;
-  if (!entries) return <p className="files-empty" style={{ paddingLeft: 6 + depth * 14 }}>正在读取…</p>;
-  if (entries.length === 0 && depth === 0) return <p className="files-empty">目录是空的。</p>;
+  if (!entries) return <p className="files-empty" style={{ paddingLeft: 6 + depth * 14 }}>{tr("正在读取…", "Loading…")}</p>;
+  if (entries.length === 0 && depth === 0) return <p className="files-empty">{tr("目录是空的。", "This folder is empty.")}</p>;
   return (
     <>
       {entries.map((e) =>
@@ -349,15 +355,15 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
         <>
           {isMd && data?.kind === "text" && (
             <button className="btn sm ghost" onClick={() => setSource((s) => !s)}>
-              {source ? "看排版" : "看源码"}
+              {source ? tr("看排版", "View rendered") : tr("看源码", "View source")}
             </button>
           )}
           <button className="btn sm ghost" onClick={() => setRev((r) => r + 1)}>
-            <IRefresh size={14} /> 刷新
+            <IRefresh size={14} /> {tr("刷新", "Refresh")}
           </button>
           <span className="fp-spacer" />
           <button className="btn sm" onClick={() => void copyText(path)}>
-            <ICopy size={14} /> 复制路径
+            <ICopy size={14} /> {tr("复制路径", "Copy path")}
           </button>
           <button
             className="btn sm"
@@ -366,13 +372,13 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
               onClose();
             }}
           >
-            引用到输入框
+            {tr("引用到输入框", "Insert into message box")}
           </button>
           <button className="btn sm" onClick={() => void hub("openGroupFile", groupId, path, true).catch(() => undefined)}>
-            <IFolder size={14} /> 在资源管理器中显示
+            <IFolder size={14} /> {tr("在资源管理器中显示", "Show in File Explorer")}
           </button>
           <button className="btn sm primary" onClick={() => void hub("openGroupFile", groupId, path, false).catch(() => undefined)}>
-            用默认程序打开
+            {tr("用默认程序打开", "Open with default app")}
           </button>
         </>
       }
@@ -380,20 +386,25 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
       {error ? (
         <div className="inline-alert">{error}</div>
       ) : !data ? (
-        <p className="mute">正在读取…</p>
+        <p className="mute">{tr("正在读取…", "Loading…")}</p>
       ) : data.kind === "image" ? (
         <div className="fp-image">
           <img src={data.dataUrl} alt={target.title} />
         </div>
       ) : data.kind === "text" ? (
         <>
-          {data.truncated && <div className="inline-alert">文件太大，只显示开头 512 KB。完整内容请用默认程序打开。</div>}
+          {data.truncated && <div className="inline-alert">{tr("文件太大，只显示开头 512 KB。完整内容请用默认程序打开。", "File is too large; showing the first 512 KB only. Open it with the default app to see everything.")}</div>}
           {isMd && !source ? <Markdown text={data.text ?? ""} className="fp-md" /> : <CodeView text={data.text ?? ""} />}
         </>
       ) : data.kind === "dir" ? (
-        <p className="mute">这是一个文件夹，点「在资源管理器中显示」打开它。</p>
+        <p className="mute">{tr("这是一个文件夹，点「在资源管理器中显示」打开它。", "This is a folder. Click \"Show in File Explorer\" to open it.")}</p>
       ) : (
-        <p className="mute">{data.kind === "too_big" ? "图片太大，不在应用里预览。" : "这是二进制文件，应用里没法预览。"}点「用默认程序打开」查看。</p>
+        <p className="mute">
+          {data.kind === "too_big"
+            ? tr("图片太大，不在应用里预览。", "The image is too large to preview in the app. ")
+            : tr("这是二进制文件，应用里没法预览。", "This is a binary file and can't be previewed in the app. ")}
+          {tr("点「用默认程序打开」查看。", "Click \"Open with default app\" to view it.")}
+        </p>
       )}
     </Modal>
   );
@@ -403,7 +414,7 @@ function CodeView({ text }: { text: string }) {
   const lines = text.split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   return (
-    <div className="fp-code mono" role="region" aria-label="文件内容">
+    <div className="fp-code mono" role="region" aria-label={tr("文件内容", "File contents")}>
       {lines.map((l, i) => (
         <div key={i} className="fp-line">
           <span className="fp-ln">{i + 1}</span>

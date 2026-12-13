@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { tr } from "../shared/i18n.js";
 
 /** 这个接入方式在继承模式下会读的本机配置文件 */
 export function personalConfigFiles(providerId: string): string[] {
@@ -70,6 +71,6 @@ export function ccRoute(provider: string, inherit: boolean, home = homedir(), fi
     }
     return createHash("sha256").update(JSON.stringify([provider, id, settings.enableLocalProxy, fields])).digest("hex");
   } catch {
-    throw new Error("CC Switch 或 CLI 配置暂不可读，未发送。请等切换完成后再试");
+    throw new Error(tr("CC Switch 或 CLI 配置暂不可读，未发送。请等切换完成后再试", "CC Switch or CLI config can't be read right now; not sent. Try again once the switch finishes."));
   }
 }

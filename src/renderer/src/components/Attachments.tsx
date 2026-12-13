@@ -1,3 +1,4 @@
+import { tr } from "../../../shared/i18n.js";
 // 附件：消息里已发出的附件条，和输入框里待发送的附件。
 import type { Attachment } from "../../../shared/types.js";
 import { hub, previewInApp } from "../actions";
@@ -10,7 +11,7 @@ export function AttachmentList({ items, groupId }: { items: Attachment[]; groupI
   return (
     <div className="att-list">
       {items.map((a) => (
-        <div key={a.path} className="att-chip" title={`${a.path}${groupId ? "\n点击在应用里预览 · Ctrl+点击用默认程序打开" : ""}`}>
+        <div key={a.path} className="att-chip" title={`${a.path}${groupId ? tr("\n点击在应用里预览 · Ctrl+点击用默认程序打开", "\nClick to preview in the app · Ctrl+click to open with the default program") : ""}`}>
           <button
             className="att-open"
             onClick={(e) => {
@@ -25,8 +26,8 @@ export function AttachmentList({ items, groupId }: { items: Attachment[]; groupI
           <button
             className="att-side"
             onClick={() => void hub("openAttachment", a.path, true).catch(() => undefined)}
-            title="在文件夹中显示"
-            aria-label={`在文件夹中显示 ${a.name}`}
+            title={tr("在文件夹中显示", "Show in folder")}
+            aria-label={tr(`在文件夹中显示 ${a.name}`, `Show ${a.name} in folder`)}
           >
             <IFolder size={13} />
           </button>
@@ -47,7 +48,7 @@ export interface PendingFile {
 export function PendingFiles({ files, onRemove }: { files: PendingFile[]; onRemove: (id: number) => void }) {
   if (!files.length) return null;
   return (
-    <div className="att-pending" aria-label="待发送的附件">
+    <div className="att-pending" aria-label={tr("待发送的附件", "Attachments to send")}>
       {files.map((f) => (
         <div key={f.id} className="att-pend" title={f.file.name}>
           {f.preview ? (
@@ -61,7 +62,7 @@ export function PendingFiles({ files, onRemove }: { files: PendingFile[]; onRemo
             <span className="att-name">{f.file.name}</span>
             <span className="att-size">{fmtBytes(f.file.size)}</span>
           </span>
-          <button className="att-remove" onClick={() => onRemove(f.id)} title="移除" aria-label={`移除 ${f.file.name}`}>
+          <button className="att-remove" onClick={() => onRemove(f.id)} title={tr("移除", "Remove")} aria-label={tr(`移除 ${f.file.name}`, `Remove ${f.file.name}`)}>
             <IX size={12} />
           </button>
         </div>

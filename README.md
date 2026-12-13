@@ -1,3 +1,5 @@
+简体中文 | [English](README.en.md)
+
 <p align="center"><img src="build/icons/128.png" width="96" alt=""></p>
 <h1 align="center">群匠 <sub>CrewDesk</sub></h1>
 
@@ -59,6 +61,7 @@
 | **附件** | 往群里拖文件或图片，成员能读到。输入框里能一键截取这个窗口发给成员，让只读的验收成员看到界面（API 成员只能拿到路径，看不到画面） |
 | **检查更新** | 每次启动查一次有没有新版本，有就在右上角提示，点「去下载」打开发布页。本机 Claude Code 太旧时也会提示你运行 `claude update` |
 | **亮色 / 暗色** | 跟随系统或手动切换 |
+| **中文 / English** | 界面支持中文和英文，在侧栏底部「外观」旁边的「中 / EN」切换 |
 
 <table>
   <tr>

@@ -1,5 +1,6 @@
 // 审批卡的一句话摘要：给群里其他成员的模型看、写进自动通过的记录。
 // 只从结构化字段里挑命令、路径、网址，先去掉凭据再压成一行，取不到就只用动作名。
+import { tr } from "../shared/i18n.js";
 
 const BEARER = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{4,}/gi;
 const SECRET_KV =
@@ -47,7 +48,7 @@ function pick(detail: string): string | null {
 /** 「动作：命令或路径」，单行、去凭据、最多 max 字 */
 export function approvalSummary(action: string, detail: string, max = 80): string {
   const what = pick(detail);
-  const raw = what ? `${action}：${what}` : action;
+  const raw = what ? tr(`${action}：${what}`, `${action}: ${what}`) : action;
   const one = redactSecrets(raw).replace(/\s+/g, " ").trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
 }

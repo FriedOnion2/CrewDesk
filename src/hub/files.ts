@@ -1,6 +1,7 @@
 // 文件区：列项目目录、预览文件。只读，而且只认几个根目录（项目目录、成员工作区、附件目录），符号链接解开后再判断。
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tr } from "../shared/i18n.js";
 import type { DirEntry, FilePreview } from "../shared/types.js";
 
 /** 文本预览最多读这么多（再大就截断） */
@@ -34,13 +35,13 @@ function inside(root: string, p: string): boolean {
  * 相对路径按第一个根（项目目录）解析。不在里面就抛错，不泄露目录外的内容。
  */
 export async function resolveAllowed(path: string, roots: string[]): Promise<string> {
-  if (!path.trim()) throw new Error("路径不能为空");
+  if (!path.trim()) throw new Error(tr("路径不能为空", "Path can't be empty"));
   const abs = isAbsolute(path) ? resolve(path) : resolve(roots[0]!, path);
   let real: string;
   try {
     real = await realpath(abs);
   } catch {
-    throw new Error(`文件不存在：${path}`);
+    throw new Error(tr(`文件不存在：${path}`, `File not found: ${path}`));
   }
   for (const r of roots) {
     let rr: string;
@@ -51,7 +52,7 @@ export async function resolveAllowed(path: string, roots: string[]): Promise<str
     }
     if (inside(rr, real)) return real;
   }
-  throw new Error("只能查看项目目录、成员工作区和群附件里的文件");
+  throw new Error(tr("只能查看项目目录、成员工作区和群附件里的文件", "Only files in the project folder, member workspaces and group attachments can be viewed"));
 }
 
 /** 路径后面的行号、列号（`a.ts:42`、`a.ts:42:7`、`a.ts#L42`）：打开文件时用不上，去掉 */

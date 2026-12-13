@@ -1,13 +1,19 @@
+import { tr } from "./i18n.js";
 import type { Group, Member, NotePriority, TeamNote, Topic, Usage, UsageBucket } from "./types.js";
 
 export const NOTE_KINDS = ["约定", "决策", "避坑", "进度"] as const;
 export const MEMORY_LIMIT = 1800;
 export const PRIORITIES: Record<NotePriority, string> = {
-  P0: "核心规则 · 每轮完整带入",
-  P1: "项目规范 · 优先",
-  P2: "决策与约定 · 常规",
-  P3: "历史经验 · 余量",
+  P0: tr("核心规则 · 每轮完整带入", "Core rule · sent in full every turn"),
+  P1: tr("项目规范 · 优先", "Project standard · preferred"),
+  P2: tr("决策与约定 · 常规", "Decisions & agreements · normal"),
+  P3: tr("历史经验 · 余量", "Lessons learned · if room"),
 };
+/** 记忆类型的显示名（NOTE_KINDS 本身是存进数据库的值，不能翻） */
+export function noteKindLabel(kind: string): string {
+  const en: Record<string, string> = { 约定: "Agreement", 决策: "Decision", 避坑: "Pitfall", 进度: "Progress" };
+  return tr(kind, en[kind] ?? kind);
+}
 
 export function coreRules(notes: TeamNote[] = [], topicId: string): TeamNote[] {
   return notes.filter((n) => n.priority === "P0" && (!n.topicId || n.topicId === topicId));
@@ -80,9 +86,16 @@ export function planRoute(group: Group, topic: Topic, members: Member[], text: s
     instruction: `请只读处理，直接回答。发现需要改文件、跑命令或派活时，在 post_message 里 @${hostName} 说明原因，由主持人决定。` };
 }
 
+/** 按问题分流的方式名（planRoute 的 label 也写进成员提示，保持中文）：界面上按语言显示 */
+export function routeLabel(label: string): string {
+  const en: Record<string, string> = { 主持人统筹: "Host coordinates", 独立审阅: "Independent review", 单人调研: "Solo research", 单人答疑: "Quick answer" };
+  return tr(label, en[label] ?? label);
+}
+
 export const REASONS: Record<string, string> = {
-  message: "消息", task: "任务", review: "验收", host_task: "任务回报", host_collect: "汇总回复",
-  scheduled: "定时唤醒", discussion: "讨论", resume: "恢复", other: "其他",
+  message: tr("消息", "Message"), task: tr("任务", "Task"), review: tr("验收", "Review"), host_task: tr("任务回报", "Task report"),
+  host_collect: tr("汇总回复", "Collected replies"), scheduled: tr("定时唤醒", "Scheduled wake"), discussion: tr("讨论", "Discussion"),
+  resume: tr("恢复", "Resume"), handoff: tr("交接摘要", "Handoff summary"), other: tr("其他", "Other"),
 };
 
 export function addUsage(previous: UsageBucket | undefined, usage: Usage | undefined, promptChars: number): UsageBucket {

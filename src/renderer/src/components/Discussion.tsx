@@ -1,6 +1,8 @@
 // 讨论模式：发起对话框、讨论话题顶部的进度条、状态徽标。
 import { useState } from "react";
+import { topicLabel } from "../util.js";
 import type { Discussion, DiscussionStatus, GroupSnapshot, Topic } from "../../../shared/types.js";
+import { plural, tr } from "../../../shared/i18n.js";
 import { fire, hub } from "../actions";
 import { dispatch } from "../store";
 import { cx, initials, memberColor } from "../util";
@@ -8,10 +10,10 @@ import { Avatar, Badge, Modal, Segmented, type Tone } from "./common";
 import { ICheck, IDiscuss, IStar, IStop } from "./icons";
 
 export const DISCUSSION_STATUS_LABEL: Record<DiscussionStatus, string> = {
-  running: "进行中",
-  concluding: "写结论中",
-  done: "已结束",
-  stopped: "已叫停",
+  running: tr("进行中", "In progress"),
+  concluding: tr("写结论中", "Writing conclusion"),
+  done: tr("已结束", "Ended"),
+  stopped: tr("已叫停", "Stopped"),
 };
 const STATUS_TONE: Record<DiscussionStatus, Tone> = {
   running: "accent",
@@ -19,7 +21,7 @@ const STATUS_TONE: Record<DiscussionStatus, Tone> = {
   done: "ok",
   stopped: "mute",
 };
-export const ORDER_LABEL: Record<Discussion["order"], string> = { round: "轮流发言", free: "同时发言" };
+export const ORDER_LABEL: Record<Discussion["order"], string> = { round: tr("轮流发言", "Taking turns"), free: tr("同时发言", "All at once") };
 
 export function DiscussionStatusBadge({ status }: { status: DiscussionStatus }) {
   return (
@@ -34,7 +36,9 @@ export function isLive(status: DiscussionStatus): boolean {
 }
 
 function progressText(round: number, maxRounds: number): string {
-  return round > 0 ? `第 ${Math.min(round, maxRounds)} / ${maxRounds} 轮` : `共 ${maxRounds} 轮，尚未开始`;
+  return round > 0
+    ? tr(`第 ${Math.min(round, maxRounds)} / ${maxRounds} 轮`, `Round ${Math.min(round, maxRounds)} / ${maxRounds}`)
+    : tr(`共 ${maxRounds} 轮，尚未开始`, `${plural(maxRounds, "round")}, not started yet`);
 }
 
 /** 有共识提前收场：正常结束但没跑满轮数 */
@@ -44,7 +48,7 @@ export function endedEarly(v: { status: DiscussionStatus; round: number; maxRoun
 
 /** 进度文字；提前收场时换成「第 r 轮达成共识，提前收场」 */
 export function discussionProgress(v: { status: DiscussionStatus; round: number; maxRounds: number }): string {
-  return endedEarly(v) ? `第 ${v.round} 轮达成共识，提前收场` : progressText(v.round, v.maxRounds);
+  return endedEarly(v) ? tr(`第 ${v.round} 轮达成共识，提前收场`, `Consensus in round ${v.round}, ended early`) : progressText(v.round, v.maxRounds);
 }
 
 /** 分格的轮次进度：已完成的实心，进行中的那一格闪动 */
@@ -80,19 +84,19 @@ export function DiscussionBar({ snap, topic }: { snap: GroupSnapshot; topic: Top
           <RoundMeter round={d.round} maxRounds={d.maxRounds} status={d.status} />
           <span className={cx(endedEarly(d) && "early")}>{discussionProgress(d)}</span>
           <span>· {ORDER_LABEL[d.order]}</span>
-          {d.earlyStop && host && <span>· 有共识提前收场</span>}
+          {d.earlyStop && host && <span>{tr("· 有共识提前收场", "· Ends early on consensus")}</span>}
         </div>
       </div>
       <DiscussionStatusBadge status={d.status} />
       {isLive(d.status) && (
         <button className="btn sm danger-ghost" onClick={() => fire("stopDiscussion", d.id)}>
           <IStop size={14} />
-          叫停
+          {tr("叫停", "Stop")}
         </button>
       )}
       {parent && (
-        <button className="btn sm ghost" onClick={() => dispatch({ type: "select_topic", topicId: parent.id })} title="讨论卡和结论在这个话题里">
-          回到 # {parent.name}
+        <button className="btn sm ghost" onClick={() => dispatch({ type: "select_topic", topicId: parent.id })} title={tr("讨论卡和结论在这个话题里", "The discussion card and conclusion are in this topic")}>
+          {tr("回到 # ", "Back to # ")}{topicLabel(parent.name)}
         </button>
       )}
     </div>
@@ -121,8 +125,8 @@ export function StartDiscussionDialog({
 
   // 在讨论话题里发起时，讨论卡放回那场讨论的上级话题
   const parentTopicId = topic.discussionId ? (snap.discussions.find((d) => d.id === topic.discussionId)?.parentTopicId ?? topic.id) : topic.id;
-  const parentName = snap.topics.find((t) => t.id === parentTopicId)?.name ?? topic.name;
-  const problem = !question.trim() ? "请写下要讨论的问题" : picked.length === 0 ? "至少选一位参与者" : null;
+  const parentName = topicLabel(snap.topics.find((t) => t.id === parentTopicId)?.name ?? topic.name);
+  const problem = !question.trim() ? tr("请写下要讨论的问题", "Write the question to discuss") : picked.length === 0 ? tr("至少选一位参与者", "Pick at least one participant") : null;
 
   const submit = async () => {
     if (problem) return;
@@ -146,36 +150,39 @@ export function StartDiscussionDialog({
 
   return (
     <Modal
-      title="发起讨论"
-      subtitle={`几位成员围着一个问题多轮讨论，主持人写结论卡，你采纳才写进 SPEC。讨论卡放在 # ${parentName}。`}
+      title={tr("发起讨论", "Start a discussion")}
+      subtitle={tr(
+        `几位成员围着一个问题多轮讨论，主持人写结论卡，你采纳才写进 SPEC。讨论卡放在 # ${parentName}。`,
+        `Several members discuss one question over multiple rounds. The host writes a conclusion card, which goes into SPEC only if you adopt it. The discussion card goes in # ${parentName}.`,
+      )}
       onClose={onClose}
       footer={
         <>
           {problem && <span className="foot-err">{problem}</span>}
           <span className="grow" />
           <button className="btn" onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button className="btn primary" disabled={busy || problem !== null} onClick={() => void submit()}>
-            {busy ? "发起中…" : "开始讨论"}
+            {busy ? tr("发起中…", "Starting…") : tr("开始讨论", "Start discussion")}
           </button>
         </>
       }
     >
       <label className="field">
-        <span className="label">问题</span>
+        <span className="label">{tr("问题", "Question")}</span>
         <textarea
           rows={3}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
-          placeholder="如：同步用轮询还是推送？"
+          placeholder={tr("如：同步用轮询还是推送？", "e.g. Should sync use polling or push?")}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) void submit();
           }}
         />
       </label>
       <div className="field">
-        <span className="label">参与者</span>
+        <span className="label">{tr("参与者", "Participants")}</span>
         <div className="chips">
           {active.map((m) => {
             const on = picked.includes(m.id);
@@ -190,27 +197,31 @@ export function StartDiscussionDialog({
             );
           })}
         </div>
-        <em className="hint">{host ? `主持人 ${host.name} 也参与发言，讨论结束后由它写结论。` : "这个群没有主持人：讨论结束后不会生成结论。"}</em>
+        <em className="hint">
+          {host
+            ? tr(`主持人 ${host.name} 也参与发言，讨论结束后由它写结论。`, `The host, ${host.name}, also takes part and writes the conclusion when the discussion ends.`)
+            : tr("这个群没有主持人：讨论结束后不会生成结论。", "This group has no host, so no conclusion will be written when the discussion ends.")}
+        </em>
       </div>
       <div className="field-row">
         <div className="field">
-          <span className="label">轮数</span>
+          <span className="label">{tr("轮数", "Rounds")}</span>
           <Segmented
-            label="轮数"
+            label={tr("轮数", "Rounds")}
             value={rounds}
             onChange={setRounds}
             options={Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: String(i + 1) }))}
           />
         </div>
         <div className="field">
-          <span className="label">发言顺序</span>
+          <span className="label">{tr("发言顺序", "Speaking order")}</span>
           <Segmented
-            label="发言顺序"
+            label={tr("发言顺序", "Speaking order")}
             value={order}
             onChange={setOrder}
             options={[
-              { value: "round", label: "轮流", title: "每轮每人依次说一次，后说的能看到前面的" },
-              { value: "free", label: "同时", title: "每轮所有人同时说" },
+              { value: "round", label: tr("轮流", "In turn"), title: tr("每轮每人依次说一次，后说的能看到前面的", "Each round, everyone speaks once in order; later speakers see earlier replies") },
+              { value: "free", label: tr("同时", "Together"), title: tr("每轮所有人同时说", "Each round, everyone speaks at the same time") },
             ]}
           />
         </div>
@@ -218,11 +229,11 @@ export function StartDiscussionDialog({
       <label className={cx("check", !host && "disabled")}>
         <input type="checkbox" checked={host !== null && earlyStop} disabled={!host} onChange={(e) => setEarlyStop(e.target.checked)} />
         <span>
-          有共识就提前收场
-          <em className="hint">每轮结束请主持人判断一次，省额度；没有主持人时不起作用</em>
+          {tr("有共识就提前收场", "End early on consensus")}
+          <em className="hint">{tr("每轮结束请主持人判断一次，省额度；没有主持人时不起作用", "The host checks after each round, saving quota. Has no effect without a host.")}</em>
         </span>
       </label>
-      <p className="hint">会新开一个讨论话题。你在讨论话题里说的话不会唤醒成员，参与者下一轮会看到。</p>
+      <p className="hint">{tr("会新开一个讨论话题。你在讨论话题里说的话不会唤醒成员，参与者下一轮会看到。", "This opens a new discussion topic. What you say there won't wake members; participants see it in the next round.")}</p>
     </Modal>
   );
 }

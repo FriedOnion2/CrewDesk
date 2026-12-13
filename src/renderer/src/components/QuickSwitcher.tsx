@@ -1,5 +1,7 @@
 // Ctrl/Cmd+K：跳到任意群，或当前群里的任意话题。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { stripDiscussion, topicLabel } from "../util.js";
+import { tr } from "../../../shared/i18n.js";
 import { selectGroup } from "../actions";
 import { dispatch, useApp } from "../store";
 import { cx, groupColor } from "../util";
@@ -33,10 +35,10 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
         if (t.id === activeTopicId) continue;
         out.push({
           key: `t-${t.id}`,
-          label: t.discussionId ? t.name.replace(/^讨论[：:]\s*/, "") : t.name,
-          sub: t.discussionId ? `讨论 · ${snap.group.name}` : snap.group.name,
+          label: t.discussionId ? stripDiscussion(t.name) : topicLabel(t.name),
+          sub: t.discussionId ? tr(`讨论 · ${snap.group.name}`, `Discussion · ${snap.group.name}`) : snap.group.name,
           icon: t.discussionId ? <IDiscuss /> : <IHash />,
-          section: "当前群的话题",
+          section: tr("当前群的话题", "Topics in this group"),
           go: () => dispatch({ type: "select_topic", topicId: t.id }),
         });
       }
@@ -46,13 +48,13 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
       out.push({
         key: `g-${g.id}`,
         label: g.name,
-        sub: g.status === "archived" ? `已归档 · ${g.rootDir}` : g.rootDir,
+        sub: g.status === "archived" ? tr(`已归档 · ${g.rootDir}`, `Archived · ${g.rootDir}`) : g.rootDir,
         icon: (
           <span className="qs-sq" style={{ background: groupColor(g.id) }}>
-            {g.name.trim().charAt(0) || "群"}
+            {g.name.trim().charAt(0) || tr("群", "G")}
           </span>
         ),
-        section: "群",
+        section: tr("群", "Groups"),
         go: () => void selectGroup(g.id),
       });
     }
@@ -74,13 +76,13 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
   let lastSection = "";
   return (
     <div className="overlay qs-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="qs" role="dialog" aria-modal="true" aria-label="快速跳转">
+      <div className="qs" role="dialog" aria-modal="true" aria-label={tr("快速跳转", "Quick switcher")}>
         <div className="qs-input">
           <ISearch />
           <input
             ref={input}
             value={q}
-            placeholder="跳到群或话题…"
+            placeholder={tr("跳到群或话题…", "Jump to a group or topic…")}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
@@ -101,7 +103,7 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
           />
         </div>
         <div className="qs-list" ref={list} role="listbox">
-          {items.length === 0 && <div className="qs-empty">没有匹配的群或话题</div>}
+          {items.length === 0 && <div className="qs-empty">{tr("没有匹配的群或话题", "No matching groups or topics")}</div>}
           {items.map((it, i) => {
             const head = it.section !== lastSection ? it.section : null;
             lastSection = it.section;
@@ -119,7 +121,7 @@ export function QuickSwitcher({ onClose }: { onClose: () => void }) {
         </div>
         <div className="qs-foot">
           <Kbd>↑</Kbd>
-          <Kbd>↓</Kbd> 选择　<Kbd>Enter</Kbd> 打开　<Kbd>Esc</Kbd> 关闭
+          <Kbd>↓</Kbd> {tr("选择", "Select")}　<Kbd>Enter</Kbd> {tr("打开", "Open")}　<Kbd>Esc</Kbd> {tr("关闭", "Close")}
         </div>
       </div>
     </div>

@@ -4701,6 +4701,14 @@ input[type="radio"] {
 .theme-seg .seg-btn .ico {
   color: inherit;
 }
+.lang-row {
+  margin-top: 0;
+  border-top: none;
+}
+.lang-row .seg-btn {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
 
 /* ---------- 附件 ---------- */
 .composer.drop {
@@ -6358,7 +6366,7 @@ button.queue.on {
 .team-panel .hint { line-height: 1.65; }
 .team-tabs, .team-row, .route-preview { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .team-tabs { border-bottom: 1px solid var(--line); padding-bottom: 10px; }
-.team-tabs [aria-pressed=true] { background: var(--accent); color: white; border-color: var(--accent); }
+.team-tabs [aria-pressed=true], .team-tabs [aria-pressed=true]:hover { background: var(--accent); color: white; border-color: var(--accent); }
 .team-row .hint { flex: 1; }
 .team-editor { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .team-editor > * { min-width: 0; }
@@ -6407,4 +6415,36 @@ button.queue.on {
   color: var(--ink-4);
   line-height: 18px;
   padding: 1px 0;
+}
+
+/* 聊天区不到 880 宽时头部按钮只留图标（中文也会挤掉急停按钮） */
+@container chat (max-width: 880px) {
+  .chead-actions .btn-label {
+    display: none;
+  }
+}
+/* 英文界面：头部按钮文字更长，提早收成图标 */
+@container chat (max-width: 1120px) {
+  :lang(en) .chead-actions .btn-label,
+  :lang(en) .mode-select > span {
+    display: none;
+  }
+}
+@container chat (max-width: 900px) {
+  :lang(en) .mode-select select {
+    max-width: 140px;
+    text-overflow: ellipsis;
+  }
+}
+/* 英文界面：成员卡的标签列按内容宽；右栏页签收紧一点 */
+:lang(en) .mem-kv {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+:lang(en) .rail-tabs {
+  gap: 2px;
+  padding: 0 8px;
+}
+:lang(en) .rail-tabs button {
+  padding: 0 8px;
+  gap: 4px;
 }

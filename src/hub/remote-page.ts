@@ -1,12 +1,56 @@
+import { getLang, tr } from "../shared/i18n.js";
+
 // 手机上打开的页面：单文件、不引外部资源。所有文字都用 textContent 填，不拼 HTML。
-export const MOBILE_PAGE = String.raw`<!doctype html>
-<html lang="zh-CN">
+// 文字按请求那一刻的界面语言生成，所以是函数而不是模块常量。
+function pageStrings() {
+  return {
+    title: tr("群匠 · 等你处理", "CrewDesk · Needs you"),
+    heading: tr("等你处理", "Needs you"),
+    connecting: tr("连接中…", "Connecting…"),
+    kindApproval: tr("审批", "Approval"),
+    kindTask: tr("派活", "Assign"),
+    kindDiff: tr("合并", "Merge"),
+    kindConclusion: tr("结论", "Conclusion"),
+    error: tr("出错了（{n}）", "Something went wrong ({n})"),
+    stopped: tr("已急停", "Stopped"),
+    stop: tr("急停", "Emergency stop"),
+    stopConfirm: tr(
+      "急停「{name}」？会打断所有成员、清空排队、拒绝待批的请求，并冻结这个群，之后要在电脑上解除。",
+      'Emergency stop "{name}"? This interrupts every member, clears the queue, denies pending requests and freezes the group. You will need to unfreeze it on the computer.',
+    ),
+    deny: tr("拒绝", "Deny"),
+    denied: tr("已拒绝", "Denied"),
+    approve: tr("批准", "Approve"),
+    approved: tr("已批准", "Approved"),
+    reject: tr("不派", "Don't assign"),
+    rejected: tr("已撤回", "Withdrawn"),
+    confirm: tr("派出去", "Assign"),
+    confirmed: tr("已派出", "Assigned"),
+    empty: tr("现在没有要你批的事", "Nothing needs your approval right now"),
+    note: tr("这一页每几秒自动刷新；手机锁屏或切到后台时不会提醒。", "This page refreshes every few seconds. It won't alert you while the phone is locked or the browser is in the background."),
+    otherOne: tr("\n另有 {n} 件（合并改动、采纳结论）需要在电脑上看了再处理。", "\n{n} more item (merges, adopting conclusions) needs a look on the computer."),
+    otherMany: tr("\n另有 {n} 件（合并改动、采纳结论）需要在电脑上看了再处理。", "\n{n} more items (merges, adopting conclusions) need a look on the computer."),
+    expires: tr("\n链接 {t} 自动失效。", "\nThis link expires at {t}."),
+    connected: tr("已连接", "Connected"),
+    linkExpired: tr("链接已失效", "Link expired"),
+    offline: tr("连不上电脑", "Can't reach the computer"),
+    expiredBody: tr("链接已失效：在电脑上重新打开「手机审批」扫码。", "This link has expired. Open Phone approvals on the computer again and rescan the code."),
+  };
+}
+
+/** 手机页面，按当前界面语言 */
+export function mobilePage(): string {
+  const S = pageStrings();
+  // 放进 <script> 里的 JSON：把 < 转义，免得出现 </script>
+  const json = JSON.stringify(S).replace(/</g, "\\u003c");
+  return String.raw`<!doctype html>
+<html lang="${getLang() === "en" ? "en" : "zh-CN"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16181c" media="(prefers-color-scheme: dark)">
-<title>群匠 · 等你处理</title>
+<title>${S.title}</title>
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2127;--ink2:#545c66;--ink3:#8a929c;--line:#e3e6ea;--accent:#3b6ef5;--ok:#1f9d55;--warn:#b7791f;--warnbg:#fdf6e7;--bad:#d64545;--badbg:#fdecec}
 @media (prefers-color-scheme:dark){:root{--bg:#16181c;--card:#1f2228;--ink:#e8eaed;--ink2:#b3b9c2;--ink3:#7d848e;--line:#2e323a;--accent:#6b93ff;--ok:#3ec27a;--warn:#e0a640;--warnbg:#2d2617;--bad:#f07070;--badbg:#341d1f}}
@@ -40,11 +84,12 @@ button:disabled{opacity:.5}
 </style>
 </head>
 <body>
-<header><h1>等你处理</h1><span class="count" id="count" hidden></span><span class="state" id="state">连接中…</span></header>
+<header><h1>${S.heading}</h1><span class="count" id="count" hidden></span><span class="state" id="state">${S.connecting}</span></header>
 <main id="main"></main>
 <div class="toast" id="toast"></div>
 <script>
 (function () {
+  var S = ${json};
   var token = location.pathname.split("/").pop();
   var main = document.getElementById("main");
   var stateEl = document.getElementById("state");
@@ -52,7 +97,7 @@ button:disabled{opacity:.5}
   var toastEl = document.getElementById("toast");
   var busy = {};
   var dead = false;
-  var KIND = { approval: "审批", task: "派活", diff: "合并", conclusion: "结论" };
+  var KIND = { approval: S.kindApproval, task: S.kindTask, diff: S.kindDiff, conclusion: S.kindConclusion };
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -78,7 +123,7 @@ button:disabled{opacity:.5}
       cache: "no-store",
     }).then(function (r) {
       return r.json().then(function (j) {
-        if (!r.ok) { var err = new Error(j.error || ("出错了（" + r.status + "）")); err.status = r.status; throw err; }
+        if (!r.ok) { var err = new Error(j.error || S.error.replace("{n}", String(r.status))); err.status = r.status; throw err; }
         return j;
       });
     });
@@ -105,12 +150,12 @@ button:disabled{opacity:.5}
       if (!mine.length && !g.running) return;
       var head = el("div", "group");
       head.appendChild(el("b", null, g.name));
-      if (g.frozen) head.appendChild(el("span", "tag", "已急停"));
+      if (g.frozen) head.appendChild(el("span", "tag", S.stopped));
       else {
-        var stop = el("button", "stop", "急停");
+        var stop = el("button", "stop", S.stop);
         stop.disabled = !!busy[g.id];
         stop.onclick = function () {
-          if (confirm("急停「" + g.name + "」？会打断所有成员、清空排队、拒绝待批的请求，并冻结这个群，之后要在电脑上解除。")) act({ groupId: g.id, action: "stop" }, "已急停");
+          if (confirm(S.stopConfirm.replace("{name}", function () { return g.name; }))) act({ groupId: g.id, action: "stop" }, S.stopped);
         };
         head.appendChild(stop);
       }
@@ -126,32 +171,32 @@ button:disabled{opacity:.5}
         var acts = el("div", "acts");
         var b = !!busy[it.key];
         if (it.kind === "approval") {
-          var no = el("button", "danger", "拒绝"); no.disabled = b;
-          no.onclick = function () { act({ key: it.key, action: "deny" }, "已拒绝"); };
-          var yes = el("button", "primary", "批准"); yes.disabled = b;
-          yes.onclick = function () { act({ key: it.key, action: "allow" }, "已批准"); };
+          var no = el("button", "danger", S.deny); no.disabled = b;
+          no.onclick = function () { act({ key: it.key, action: "deny" }, S.denied); };
+          var yes = el("button", "primary", S.approve); yes.disabled = b;
+          yes.onclick = function () { act({ key: it.key, action: "allow" }, S.approved); };
           acts.appendChild(no); acts.appendChild(yes);
         } else {
-          var rj = el("button", "danger", "不派"); rj.disabled = b;
-          rj.onclick = function () { act({ key: it.key, action: "reject" }, "已撤回"); };
-          var ok = el("button", "primary", "派出去"); ok.disabled = b;
-          ok.onclick = function () { act({ key: it.key, action: "confirm" }, "已派出"); };
+          var rj = el("button", "danger", S.reject); rj.disabled = b;
+          rj.onclick = function () { act({ key: it.key, action: "reject" }, S.rejected); };
+          var ok = el("button", "primary", S.confirm); ok.disabled = b;
+          ok.onclick = function () { act({ key: it.key, action: "confirm" }, S.confirmed); };
           acts.appendChild(rj); acts.appendChild(ok);
         }
         card.appendChild(acts);
         main.appendChild(card);
       });
     });
-    if (!items.length) main.appendChild(el("div", "empty", "现在没有要你批的事"));
-    var note = "这一页每几秒自动刷新；手机锁屏或切到后台时不会提醒。";
-    if (other) note += "\n另有 " + other + " 件（合并改动、采纳结论）需要在电脑上看了再处理。";
-    note += "\n链接 " + hm(data.expiresAt) + " 自动失效。";
+    if (!items.length) main.appendChild(el("div", "empty", S.empty));
+    var note = S.note;
+    if (other) note += (other === 1 ? S.otherOne : S.otherMany).replace("{n}", String(other));
+    note += S.expires.replace("{t}", hm(data.expiresAt));
     main.appendChild(el("div", "note", note));
   }
   function load() {
     if (dead) return Promise.resolve();
     return api("/api/inbox").then(function (d) {
-      stateEl.textContent = "已连接";
+      stateEl.textContent = S.connected;
       stateEl.className = "state";
       // 数据没变就不重画：整页重建会吞掉正好落在刷新瞬间的点按
       var sig = JSON.stringify(d);
@@ -159,12 +204,12 @@ button:disabled{opacity:.5}
       load.sig = sig;
       render(d);
     }).catch(function (e) {
-      stateEl.textContent = e.status === 401 || e.status === 404 ? "链接已失效" : "连不上电脑";
+      stateEl.textContent = e.status === 401 || e.status === 404 ? S.linkExpired : S.offline;
       stateEl.className = "state bad";
       if (e.status === 401 || e.status === 404) {
         dead = true;
         main.textContent = "";
-        main.appendChild(el("div", "empty", "链接已失效：在电脑上重新打开「手机审批」扫码。"));
+        main.appendChild(el("div", "empty", S.expiredBody));
       }
     });
   }
@@ -175,3 +220,4 @@ button:disabled{opacity:.5}
 </script>
 </body>
 </html>`;
+}

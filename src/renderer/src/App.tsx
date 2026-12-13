@@ -15,6 +15,7 @@ import { QuickSwitcher } from "./components/QuickSwitcher";
 import { Sidebar, type GlobalPage } from "./components/Sidebar";
 import { DiffStat } from "./components/events/shared";
 import { providerColor } from "./util";
+import { getLang, tr } from "../../shared/i18n.js";
 
 const RAIL_KEY = "aiwg.rail";
 
@@ -72,10 +73,10 @@ export function App() {
       ) : hasGroups ? (
         <section className="chat">
           <div className="center-note">
-            <p>从左边选一个群，或者新建一个。</p>
+            <p>{tr("从左边选一个群，或者新建一个。", "Pick a group on the left, or create one.")}</p>
             <button className="btn primary" onClick={() => setWizard(true)}>
               <IPlus size={14} />
-              新建群
+              {tr("新建群", "New group")}
             </button>
           </div>
         </section>
@@ -97,7 +98,7 @@ export function App() {
 
 function ChatSkeleton() {
   return (
-    <section className="chat" aria-busy="true" aria-label="加载中">
+    <section className="chat" aria-busy="true" aria-label={tr("加载中", "Loading")}>
       <header className="chead">
         <div className="chead-title">
           <Skeleton w={180} h={16} />
@@ -120,9 +121,30 @@ function ChatSkeleton() {
 }
 
 const STEPS = [
-  { n: "1", t: "选项目目录", d: "可以建成 git 仓库，成员各自在分支上改；也可以不用 git，成员直接改目录。" },
-  { n: "2", t: "拉几位 AI 进群", d: "本机的 Claude Code、Codex、Antigravity，或者导入的任意厂商 API 模型。每家可以开好几位，各用各的模型、角色和权限。" },
-  { n: "3", t: "写下目标，@ 谁派活", d: "不 @ 人就交给主持人分派。git 模式下改动以 diff 卡交给你，你点合并才进主分支。" },
+  {
+    n: "1",
+    t: tr("选项目目录", "Pick a project folder"),
+    d: tr(
+      "可以建成 git 仓库，成员各自在分支上改；也可以不用 git，成员直接改目录。",
+      "Make it a git repo and each member works on its own branch, or skip git and members edit the folder directly.",
+    ),
+  },
+  {
+    n: "2",
+    t: tr("拉几位 AI 进群", "Add a few AIs to the group"),
+    d: tr(
+      "本机的 Claude Code、Codex、Antigravity，或者导入的任意厂商 API 模型。每家可以开好几位，各用各的模型、角色和权限。",
+      "Claude Code, Codex and Antigravity on this machine, or API models you import from any vendor. Add several of each, every one with its own model, role and permissions.",
+    ),
+  },
+  {
+    n: "3",
+    t: tr("写下目标，@ 谁派活", "Write the goal, @ someone to assign"),
+    d: tr(
+      "不 @ 人就交给主持人分派。git 模式下改动以 diff 卡交给你，你点合并才进主分支。",
+      "Without an @, the host assigns the work. In git mode, changes come to you as diff cards and only reach the main branch when you merge.",
+    ),
+  },
 ];
 
 function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () => void }) {
@@ -131,11 +153,16 @@ function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () =>
       <div className="welcome-inner">
         <div className="welcome-copy">
           <h1>
-            把几位 AI 拉进一个群，
+            {tr("把几位 AI 拉进一个群，", "Put a few AIs in one group,")}
             <br />
-            你来当主编。
+            {tr("你来当主编。", "and you're the editor-in-chief.")}
           </h1>
-          <p className="welcome-lede">本机的 Claude Code、Codex、Antigravity，和你导入的 DeepSeek、Kimi、通义、GLM 等 API 模型，在同一个群里分工、讨论、交付。你看得到每一家的过程和产出，随时插话、批准、合并或急停。</p>
+          <p className="welcome-lede">
+            {tr(
+              "本机的 Claude Code、Codex、Antigravity，和你导入的 DeepSeek、Kimi、通义、GLM 等 API 模型，在同一个群里分工、讨论、交付。你看得到每一家的过程和产出，随时插话、批准、合并或急停。",
+              "Claude Code, Codex and Antigravity on this machine, plus API models you import such as DeepSeek, Kimi, Qwen and GLM, split the work, discuss and deliver in one group. You see every member's process and output, and can steer, approve, merge or emergency-stop at any time.",
+            )}
+          </p>
           <ol className="welcome-steps">
             {STEPS.map((s) => (
               <li key={s.n}>
@@ -150,15 +177,23 @@ function Welcome({ onNew, onProviders }: { onNew: () => void; onProviders: () =>
           <div className="welcome-cta">
             <button className="btn primary lg" onClick={onNew}>
               <IPlus size={16} />
-              新建第一个群
+              {tr("新建第一个群", "Create your first group")}
             </button>
             <button className="btn lg ghost" onClick={onProviders}>
               <IPlug size={16} />
-              接入 CLI 或导入 API 模型
+              {tr("接入 CLI 或导入 API 模型", "Connect a CLI or import an API model")}
             </button>
           </div>
           <p className="welcome-foot">
-            随时按 <Kbd>{MOD_KEY}</Kbd> <Kbd>K</Kbd> 跳到任意群或话题。
+            {getLang() === "en" ? (
+              <>
+                Press <Kbd>{MOD_KEY}</Kbd> <Kbd>K</Kbd> anytime to jump to any group or topic.
+              </>
+            ) : (
+              <>
+                随时按 <Kbd>{MOD_KEY}</Kbd> <Kbd>K</Kbd> 跳到任意群或话题。
+              </>
+            )}
           </p>
         </div>
         <Specimen />
@@ -172,7 +207,7 @@ function Specimen() {
   return (
     <div className="specimen" aria-hidden="true">
       <div className="spec-bar">
-        <span className="spec-title">待办 App 重构</span>
+        <span className="spec-title">{tr("待办 App 重构", "Todo app refactor")}</span>
         <span className="spec-path mono">
           <IFolder size={12} />
           ~/work/todo-app
@@ -181,7 +216,15 @@ function Specimen() {
       <div className="spec-body">
         <div className="spec-me">
           <div className="bubble">
-            <span className="mention">@Neon</span> 先通读仓库画模块地图，<span className="mention">@Astra</span> 等地图出来做登录页。
+            {getLang() === "en" ? (
+              <>
+                <span className="mention">@Neon</span> read through the repo and map the modules first; <span className="mention">@Astra</span> build the login page once the map is ready.
+              </>
+            ) : (
+              <>
+                <span className="mention">@Neon</span> 先通读仓库画模块地图，<span className="mention">@Astra</span> 等地图出来做登录页。
+              </>
+            )}
           </div>
         </div>
         <div className="spec-msg">
@@ -193,12 +236,18 @@ function Specimen() {
               <span className="model">gemini-4-neon</span>
             </div>
             <div className="act-mini">
-              <ICheck size={12} /> 过程 · 6 步 <span className="act-tool">read_file<em>×3</em></span>
+              <ICheck size={12} /> {tr("过程 · 6 步", "Process · 6 steps")} <span className="act-tool">read_file<em>×3</em></span>
               <span className="act-tool">grep</span>
             </div>
-            <p>
-              auth 和 sync 耦合在 <code className="md-code">store/index.ts</code>，建议先拆开。
-            </p>
+            {getLang() === "en" ? (
+              <p>
+                auth and sync are coupled in <code className="md-code">store/index.ts</code>; I suggest splitting them first.
+              </p>
+            ) : (
+              <p>
+                auth 和 sync 耦合在 <code className="md-code">store/index.ts</code>，建议先拆开。
+              </p>
+            )}
           </div>
         </div>
         <div className="spec-msg">
@@ -211,7 +260,7 @@ function Specimen() {
             </div>
             <div className="spec-card">
               <div className="spec-card-row">
-                <b>实现登录表单</b>
+                <b>{tr("实现登录表单", "Build the login form")}</b>
                 <DiffStat add={13} del={4} />
               </div>
               <div className="spec-card-row sub">
@@ -221,7 +270,7 @@ function Specimen() {
                 </span>
                 <span className="spec-merge">
                   <IMerge size={12} />
-                  合并
+                  {tr("合并", "Merge")}
                 </span>
               </div>
             </div>
@@ -236,9 +285,10 @@ function Specimen() {
               <span className="model">claude-opus</span>
             </div>
             <div className="spec-approve">
-              <IShield size={12} /> 请求批准：<span className="mono">npm install zod</span>
+              <IShield size={12} /> {tr("请求批准：", "Requests approval: ")}
+              <span className="mono">npm install zod</span>
               <span className="grow" />
-              <span className="spec-btn">批准</span>
+              <span className="spec-btn">{tr("批准", "Approve")}</span>
             </div>
           </div>
         </div>

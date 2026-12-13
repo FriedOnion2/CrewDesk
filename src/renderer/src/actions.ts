@@ -4,6 +4,7 @@ import { PERMISSION_LABEL } from "../../shared/types.js";
 import { bridge } from "./bridge";
 import { dispatch, EARLIER_PAGE, getState, updateGroupId } from "./store";
 import { errMsg, suggestedTierFor } from "./util";
+import { tr } from "../../shared/i18n.js";
 
 let toastSeq = 1;
 /** 聊天里点文件：先在应用里预览（ChatView 里的 FilePreviewHost 接这个事件） */
@@ -44,8 +45,8 @@ export function confirmDialog(opts: { title: string; message: string; okText?: s
         id: confirmSeq++,
         title: opts.title,
         message: opts.message,
-        okText: opts.okText ?? "确定",
-        cancelText: opts.cancelText ?? "取消",
+        okText: opts.okText ?? tr("确定", "OK"),
+        cancelText: opts.cancelText ?? tr("取消", "Cancel"),
         danger: opts.danger ?? false,
         resolve: (ok) => {
           dispatch({ type: "confirm", req: null });
@@ -89,7 +90,7 @@ export async function init(): Promise<void> {
     if (first) await selectGroup(first.id);
   } catch (e) {
     dispatch({ type: "init", groups: [], providers: [], roles: [], cards: [] });
-    toast(`连接 Hub 失败：${errMsg(e)}`);
+    toast(tr(`连接 Hub 失败：${errMsg(e)}`, `Couldn't connect to the Hub: ${errMsg(e)}`));
   }
 }
 
@@ -108,7 +109,7 @@ export async function selectGroup(groupId: string): Promise<void> {
     for (const u of replay) dispatch({ type: "hub", u });
   } catch (e) {
     if (loadingGroupId === groupId) loadingGroupId = null;
-    toast(`打开群失败：${errMsg(e)}`);
+    toast(tr(`打开群失败：${errMsg(e)}`, `Couldn't open the group: ${errMsg(e)}`));
   }
 }
 
@@ -128,7 +129,7 @@ export async function loadEarlier(topicId: string): Promise<boolean> {
     dispatch({ type: "earlier", topicId, events, more: events.length >= EARLIER_PAGE });
     return events.length > 0;
   } catch (e) {
-    toast(`加载更早的消息失败：${errMsg(e)}`);
+    toast(tr(`加载更早的消息失败：${errMsg(e)}`, `Couldn't load earlier messages: ${errMsg(e)}`));
     return false;
   } finally {
     loadingEarlier.delete(topicId);
@@ -165,7 +166,7 @@ export async function jumpToEvent(ev: Pick<GroupEvent, "id" | "topicId" | "group
     setTimeout(() => el.classList.remove("flash"), 2200);
     return true;
   }
-  toast(`界面上找不到 #${ev.id}`, "info");
+  toast(tr(`界面上找不到 #${ev.id}`, `Can't find #${ev.id} on screen`), "info");
   return false;
 }
 
@@ -186,7 +187,7 @@ export async function jumpToRef(id: number): Promise<void> {
     return;
   }
   if (hit) await jumpToEvent(hit);
-  else toast(`这个群里没有 #${id}`, "info");
+  else toast(tr(`这个群里没有 #${id}`, `No #${id} in this group`), "info");
 }
 
 /** 把 Hub 返回的新版事件直接落地（不等推送） */
@@ -214,16 +215,22 @@ export async function updateMemberWithConfirm(
     const target = patch.permissionTier ?? (patch.roleIds ? suggestedTierFor(roles, patch.roleIds) : undefined);
     const cur = PERMISSION_LABEL[member.permissionTier];
     const ok = await confirmDialog({
-      title: "需要提高权限",
+      title: tr("需要提高权限", "Higher permission needed"),
       message: target
-        ? `${member.name} 的新配置需要「${PERMISSION_LABEL[target]}」权限，比现在的「${cur}」高。确定提权并保存吗？\n取消的话什么都不会改。`
-        : `${member.name} 的新配置需要比现在的「${cur}」更高的权限。确定提权并保存吗？\n取消的话什么都不会改。`,
-      okText: "提权并保存",
-      cancelText: "取消",
+        ? tr(
+            `${member.name} 的新配置需要「${PERMISSION_LABEL[target]}」权限，比现在的「${cur}」高。确定提权并保存吗？\n取消的话什么都不会改。`,
+            `${member.name}'s new settings need the "${PERMISSION_LABEL[target]}" permission, higher than the current "${cur}". Raise the permission and save?\nIf you cancel, nothing changes.`,
+          )
+        : tr(
+            `${member.name} 的新配置需要比现在的「${cur}」更高的权限。确定提权并保存吗？\n取消的话什么都不会改。`,
+            `${member.name}'s new settings need a higher permission than the current "${cur}". Raise the permission and save?\nIf you cancel, nothing changes.`,
+          ),
+      okText: tr("提权并保存", "Raise and save"),
+      cancelText: tr("取消", "Cancel"),
       danger: true,
     });
     if (!ok) {
-      toast(`没有修改 ${member.name}`, "info");
+      toast(tr(`没有修改 ${member.name}`, `${member.name} was not changed`), "info");
       return null;
     }
     const r2 = await hub("updateMember", member.id, patch, { applyNow: opts.applyNow, confirmEscalation: true });

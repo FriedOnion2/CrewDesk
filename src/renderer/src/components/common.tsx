@@ -4,6 +4,7 @@ import { bridge } from "../bridge";
 import { getState, useApp } from "../store";
 import { cx, providerFamily, STATE_LABEL, STATE_TONE, VENDOR_SHORT, type VendorFamily } from "../util";
 import { IAlert, ICheck, ICopy, IInfo, IMore, IX } from "./icons";
+import { tr } from "../../../shared/i18n.js";
 
 /** 每家的小几何标记（不是任何公司的商标）：Claude 圆、Codex 菱形、AGY 三角、其他六边形 */
 export function VendorGlyph({ family, size = 10 }: { family: VendorFamily; size?: number }) {
@@ -105,7 +106,7 @@ export function Modal({
             <h2>{title}</h2>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <button className="icon-btn" onClick={onClose} aria-label="关闭" title="关闭（Esc）">
+          <button className="icon-btn" onClick={onClose} aria-label={tr("关闭", "Close")} title={tr("关闭（Esc）", "Close (Esc)")}>
             <IX />
           </button>
         </div>
@@ -185,7 +186,7 @@ export function UpdateNotices() {
             {n.command && (
               <button
                 className="update-cmd"
-                title="复制命令"
+                title={tr("复制命令", "Copy command")}
                 onClick={() => {
                   void navigator.clipboard.writeText(n.command!).then(() => setCopied(n.id));
                 }}
@@ -200,7 +201,7 @@ export function UpdateNotices() {
               </button>
             )}
           </div>
-          <button className="update-x" aria-label="关闭" title="关闭" onClick={() => close(n.id)}>
+          <button className="update-x" aria-label={tr("关闭", "Close")} title={tr("关闭", "Close")} onClick={() => close(n.id)}>
             <IX size={14} />
           </button>
         </div>
@@ -223,7 +224,7 @@ export function Badge({ children, tone, title, dot }: { children: ReactNode; ton
 /** 点击打开的小菜单：点外面或 Esc 关闭 */
 export function Menu({
   items,
-  label = "更多操作",
+  label = tr("更多操作", "More actions"),
   align = "right",
   trigger,
 }: {

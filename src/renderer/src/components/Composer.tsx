@@ -1,10 +1,12 @@
-import { planRoute } from "../../../shared/team.js";
+import { plural, tr } from "../../../shared/i18n.js";
+import { topicLabel } from "../util.js";
+import { planRoute, routeLabel } from "../../../shared/team.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { AttachmentUpload, GroupSnapshot, Topic } from "../../../shared/types.js";
 import { ATTACHMENT_LIMITS, PERMISSION_LABEL } from "../../../shared/types.js";
 import { hub, toast, updateMemberWithConfirm } from "../actions";
 import { dispatch, getState, useApp } from "../store";
-import { cx, fmtBytes, fmtHM, initials, memberColor, roleName } from "../util";
+import { cx, fmtBytes, fmtHM, initials, memberColor, roleLabel, roleName } from "../util";
 import { PendingFiles, type PendingFile } from "./Attachments";
 import { INSERT_EVENT } from "./FilesPanel";
 import { APPEND_EVENT } from "./EvRef";
@@ -31,20 +33,28 @@ function findMention(text: string, caret: number): MentionState | null {
   return { start: at, query };
 }
 
-const ROLE_CMD = /^\/角色\s+@(\S+)\s+(.+)$/;
-const STEER_CMD = /^\/插话\s+@(\S+)\s+([\s\S]+)$/;
+// 命令名中英文都认：/插话 和 /steer 一样
+const ROLE_CMD = /^\/(?:角色|role)\s+@(\S+)\s+(.+)$/i;
+const STEER_CMD = /^\/(?:插话|steer)\s+@(\S+)\s+([\s\S]+)$/i;
+const DISCUSS_CMD = /^\/(?:讨论|discuss)(?:\s+([\s\S]*))?$/i;
+const IS_STEER = /^\/(?:插话|steer\b)/i;
+const IS_ROLE = /^\/(?:角色|role\b)/i;
+/** 「手写」：不用预设角色 */
+const MANUAL_ROLE = ["手写", "manual"];
 
 interface Command {
   name: string;
+  /** 英文别名 */
+  alias: string;
   insert: string;
   usage: string;
   desc: string;
   icon: ReactNode;
 }
 const COMMANDS: Command[] = [
-  { name: "讨论", insert: "/讨论 ", usage: "/讨论 问题", desc: "几位成员多轮讨论，主持人写结论", icon: <IDiscuss /> },
-  { name: "插话", insert: "/插话 @", usage: "/插话 @名字 内容", desc: "塞进正在干活的成员这一轮", icon: <ITerminal /> },
-  { name: "角色", insert: "/角色 @", usage: "/角色 @名字 角色名、角色名", desc: "给成员换角色，可以同时担任几个（「手写」不用预设）", icon: <IRole /> },
+  { name: "讨论", alias: "discuss", insert: tr("/讨论 ", "/discuss "), usage: tr("/讨论 问题", "/discuss question"), desc: tr("几位成员多轮讨论，主持人写结论", "Several members discuss over multiple rounds; the host writes the conclusion"), icon: <IDiscuss /> },
+  { name: "插话", alias: "steer", insert: tr("/插话 @", "/steer @"), usage: tr("/插话 @名字 内容", "/steer @name message"), desc: tr("塞进正在干活的成员这一轮", "Steer a working member mid-turn"), icon: <ITerminal /> },
+  { name: "角色", alias: "role", insert: tr("/角色 @", "/role @"), usage: tr("/角色 @名字 角色名、角色名", "/role @name role, role"), desc: tr("给成员换角色，可以同时担任几个（「手写」不用预设）", "Change a member's roles; it can hold several (\"manual\" skips the presets)"), icon: <IRole /> },
 ];
 
 type Pop =
@@ -83,21 +93,21 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     const next = [...files];
     for (const raw of list) {
       if (next.length >= count) {
-        toast(`一条消息最多带 ${count} 个附件`);
+        toast(tr(`一条消息最多带 ${count} 个附件`, `A message can carry at most ${plural(count, "attachment")}`));
         break;
       }
       if (raw.size > fileBytes) {
-        toast(`「${raw.name}」超过 ${fmtBytes(fileBytes)}`);
+        toast(tr(`「${raw.name}」超过 ${fmtBytes(fileBytes)}`, `"${raw.name}" is larger than ${fmtBytes(fileBytes)}`));
         continue;
       }
       if (next.reduce((n, f) => n + f.file.size, 0) + raw.size > totalBytes) {
-        toast(`附件一共不能超过 ${fmtBytes(totalBytes)}`);
+        toast(tr(`附件一共不能超过 ${fmtBytes(totalBytes)}`, `Attachments can't exceed ${fmtBytes(totalBytes)} in total`));
         break;
       }
       // 截图直接粘贴时浏览器给的名字都是 image.png：换成带时间的名字，免得重名
       const file =
         raw.type.startsWith("image/") && /^image\.\w+$/i.test(raw.name)
-          ? new File([raw], `粘贴的图片 ${fmtHM(Date.now()).replace(":", "")}-${fileSeq.current + 1}.${raw.name.split(".").pop()}`, { type: raw.type })
+          ? new File([raw], `${tr("粘贴的图片", "Pasted image")} ${fmtHM(Date.now()).replace(":", "")}-${fileSeq.current + 1}.${raw.name.split(".").pop()}`, { type: raw.type })
           : raw;
       next.push({ id: ++fileSeq.current, file, preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
     }
@@ -111,7 +121,10 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       addFiles([new File([up.data as Uint8Array<ArrayBuffer>], up.name, { type: up.mime ?? "image/png" })]);
       const blind = snap.members.filter((m) => !m.removed && m.providerId.startsWith("api-"));
       toast(
-        `已截取当前窗口，放进了待发附件。发之前看一眼有没有不想给成员看的内容。${blind.length ? `API 成员（${blind.map((m) => m.name).join("、")}）只能拿到图片路径，看不到画面。` : ""}`,
+        tr(
+          `已截取当前窗口，放进了待发附件。发之前看一眼有没有不想给成员看的内容。${blind.length ? `API 成员（${blind.map((m) => m.name).join("、")}）只能拿到图片路径，看不到画面。` : ""}`,
+          `Captured this window and added it to your pending attachments. Check it for anything you don't want members to see before sending.${blind.length ? ` API members (${blind.map((m) => m.name).join(", ")}) only get the image path and can't see the picture.` : ""}`,
+        ),
         "info",
       );
     } catch {
@@ -121,7 +134,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const [preview, setPreview] = useState(false);
   const attachShot = (up: AttachmentUpload) => {
     addFiles([new File([up.data as Uint8Array<ArrayBuffer>], up.name, { type: up.mime ?? "image/png" })]);
-    toast("网页截图放进了待发附件，看过再发", "info");
+    toast(tr("网页截图放进了待发附件，看过再发", "Page screenshot added to your pending attachments. Review it before sending"), "info");
   };
   const removeFile = (id: number) =>
     setFiles((fs) => {
@@ -165,7 +178,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const items: Item[] = useMemo(() => {
     if (!pop) return [];
     if (pop.kind === "cmd") {
-      return COMMANDS.filter((c) => c.name.startsWith(pop.query) || c.insert.includes(pop.query)).map((c) => ({
+      const ql = pop.query.toLowerCase();
+      return COMMANDS.filter((c) => c.name.startsWith(pop.query) || c.alias.startsWith(ql) || c.insert.includes(pop.query)).map((c) => ({
         key: c.name,
         label: <span className="mono">{c.usage}</span>,
         sub: c.desc,
@@ -175,7 +189,10 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     }
     if (pop.kind === "role") {
       const q = pop.query.toLowerCase();
-      const list = [...roles.map((r) => ({ id: r.id, name: r.name, sub: `建议权限：${PERMISSION_LABEL[r.suggestedTier]}` })), { id: "", name: "手写", sub: "不用预设，用补充里写的定位" }];
+      const list = [
+        ...roles.map((r) => ({ id: r.id, name: roleLabel(r), sub: tr(`建议权限：${PERMISSION_LABEL[r.suggestedTier]}`, `Suggested permission: ${PERMISSION_LABEL[r.suggestedTier]}`) })),
+        { id: "", name: tr("手写", "manual"), sub: tr("不用预设，用补充里写的定位", "No preset; use the role described in the member's notes") },
+      ];
       return list
         .filter((r) => r.name.toLowerCase().includes(q))
         .map((r) => ({
@@ -280,9 +297,9 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     const before = value.slice(0, caret);
     if (/^\/\S*$/.test(before) && !value.slice(caret).trim()) {
       const q = before.slice(1);
-      if (!COMMANDS.some((c) => c.name === q)) return setPop({ kind: "cmd", query: q });
+      if (!COMMANDS.some((c) => c.name === q || c.alias === q.toLowerCase())) return setPop({ kind: "cmd", query: q });
     }
-    const rm = /^\/角色\s+@\S+\s+(\S*)$/.exec(before);
+    const rm = /^\/(?:角色|role)\s+@\S+\s+(\S*)$/i.exec(before);
     if (rm) return setPop({ kind: "role", start: caret - (rm[1] ?? "").length, query: rm[1] ?? "" });
     const m = findMention(value, caret);
     setPop(m ? { kind: "mention", m } : null);
@@ -310,7 +327,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     setText(next);
     setCaret(pos);
     const before = next.slice(0, pos);
-    if (/^\/角色\s+@\S+\s$/.test(before)) setPop({ kind: "role", start: pos, query: "" });
+    if (/^\/(?:角色|role)\s+@\S+\s$/i.test(before)) setPop({ kind: "role", start: pos, query: "" });
     else setPop(null);
     setSel(0);
   };
@@ -318,34 +335,37 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const runRoleCommand = async (raw: string): Promise<boolean> => {
     const m = ROLE_CMD.exec(raw.trim());
     if (!m) {
-      toast("用法：/角色 @名字 角色名（几个角色用「、」隔开；写「手写」表示不用预设）");
+      toast(tr("用法：/角色 @名字 角色名（几个角色用「、」隔开；写「手写」表示不用预设）", "Usage: /role @name role (separate several roles with commas; write \"manual\" for no preset)"));
       return false;
     }
     const [, who, roleText] = m;
     const member = snap.members.find((x) => !x.removed && x.name === who);
     if (!member) {
-      toast(`群里没有叫「${who}」的成员`);
+      toast(tr(`群里没有叫「${who}」的成员`, `No member named "${who}" in this group`));
       return false;
     }
     const rn = (roleText ?? "").trim();
     const { roles } = getState();
     const roleIds: string[] = [];
-    if (rn !== "手写") {
-      for (const part of rn.split(/[、,，+s]+/).filter(Boolean)) {
-        const role = roles.find((r) => r.name === part) ?? roles.find((r) => r.id === part);
+    if (!MANUAL_ROLE.includes(rn.toLowerCase())) {
+      for (const part of rn.split(/\s*[、,，+]\s*/).filter(Boolean)) {
+        const role =
+          roles.find((r) => r.name === part) ??
+          roles.find((r) => roleLabel(r).toLowerCase() === part.toLowerCase()) ??
+          roles.find((r) => r.id === part);
         if (!role) {
-          toast(`没有叫「${part}」的角色。可用：${roles.map((r) => r.name).join("、")}`);
+          toast(tr(`没有叫「${part}」的角色。可用：${roles.map((r) => r.name).join("、")}`, `No role named "${part}". Available: ${roles.map((r) => roleLabel(r)).join(", ")}`));
           return false;
         }
         if (!roleIds.includes(role.id)) roleIds.push(role.id);
       }
     }
     if (roleIds.length === member.roleIds.length && roleIds.every((id) => member.roleIds.includes(id))) {
-      toast(`${member.name} 已经是「${roleName(roles, roleIds, member.roleExtra)}」了`, "info");
+      toast(tr(`${member.name} 已经是「${roleName(roles, roleIds, member.roleExtra)}」了`, `${member.name} is already "${roleName(roles, roleIds, member.roleExtra)}"`), "info");
       return true;
     }
     const updated = await updateMemberWithConfirm(member, { roleIds });
-    if (updated) toast(`${member.name} 的角色已换成「${roleName(roles, updated.roleIds, updated.roleExtra)}」`, "info");
+    if (updated) toast(tr(`${member.name} 的角色已换成「${roleName(roles, updated.roleIds, updated.roleExtra)}」`, `${member.name}'s role is now "${roleName(roles, updated.roleIds, updated.roleExtra)}"`), "info");
     return updated !== null;
   };
 
@@ -353,23 +373,23 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     const value = text;
     if ((!value.trim() && !files.length) || sending) return;
     if (files.length && value.trim().startsWith("/")) {
-      toast("附件只能随普通消息发送：先去掉命令，或者把附件移除");
+      toast(tr("附件只能随普通消息发送：先去掉命令，或者把附件移除", "Attachments can only go with a regular message. Remove the command or the attachments first"));
       return;
     }
     setSending(true);
     setPop(null);
     try {
-      const discussCmd = /^\/讨论(?:\s+([\s\S]*))?$/.exec(value.trim());
+      const discussCmd = DISCUSS_CMD.exec(value.trim());
       if (discussCmd) {
         onDiscuss((discussCmd[1] ?? "").trim());
         setText("");
         return;
       }
-      if (value.trim().startsWith("/插话")) {
+      if (IS_STEER.test(value.trim())) {
         const sc = STEER_CMD.exec(value.trim());
         const member = sc ? topicMembers.find((x) => x.name === sc[1]) : undefined;
-        if (!sc) toast("用法：/插话 @名字 内容（成员正在干活时直接塞进它这一轮）");
-        else if (!member) toast(`这个话题里没有叫「${sc[1]}」的成员`);
+        if (!sc) toast(tr("用法：/插话 @名字 内容（成员正在干活时直接塞进它这一轮）", "Usage: /steer @name message (goes straight into the member's current turn while it's working)"));
+        else if (!member) toast(tr(`这个话题里没有叫「${sc[1]}」的成员`, `No member named "${sc[1]}" in this topic`));
         else {
           const ev = await hub("steerMember", member.id, topic.id, sc[2] ?? "");
           dispatch({ type: "hub", u: { type: "event", event: ev } });
@@ -377,7 +397,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
         }
         return;
       }
-      if (value.trim().startsWith("/角色")) {
+      if (IS_ROLE.test(value.trim())) {
         if (await runRoleCommand(value)) setText("");
         return;
       }
@@ -385,7 +405,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
         files.map(async (f) => ({ name: f.file.name, mime: f.file.type || undefined, data: new Uint8Array(await f.file.arrayBuffer()) })),
       );
       if (appendTo !== null && appendRecipients.length && !appendPicked.length && !/@\S/.test(value)) {
-        toast("至少选一个人，或者在正文里 @ 要叫的人");
+        toast(tr("至少选一个人，或者在正文里 @ 要叫的人", "Pick at least one person, or @ whoever you want in the message"));
         return;
       }
       const ev =
@@ -465,13 +485,13 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
 
   const isCmd = text.trimStart().startsWith("/");
   const placeholder = appendTo !== null
-    ? "补充给这条消息叫醒的成员：还在干的直接塞进它这一轮，Esc 取消"
+    ? tr("补充给这条消息叫醒的成员：还在干的直接塞进它这一轮，Esc 取消", "Add to the members this message woke; anyone still working gets it mid-turn. Esc to cancel")
     : topic.discussionId
-    ? "在讨论里补充：你说的话不会唤醒成员，参与者下一轮会看到"
+    ? tr("在讨论里补充：你说的话不会唤醒成员，参与者下一轮会看到", "Add to the discussion: this won't wake members; participants see it next round")
     : topic.memberIds?.length === 1 && topicMembers.length === 1
-    ? `和 ${topicMembers[0]!.name} 私聊：不用 @ 它就会回，/ 打开命令`
-    : `发到 # ${topic.name}　@ 成员派活，/ 打开命令`;
-  const popTitle = pop?.kind === "cmd" ? "命令" : pop?.kind === "role" ? "角色" : "成员";
+    ? tr(`和 ${topicMembers[0]!.name} 私聊：不用 @ 它就会回，/ 打开命令`, `DM with ${topicMembers[0]!.name}: it replies without an @. / for commands`)
+    : tr(`发到 # ${topic.name}　@ 成员派活，/ 打开命令`, `Message #${topicLabel(topic.name)} · @ a member to assign, / for commands`);
+  const popTitle = pop?.kind === "cmd" ? tr("命令", "Commands") : pop?.kind === "role" ? tr("角色", "Roles") : tr("成员", "Members");
 
   return (
     <div className="composer-wrap">
@@ -482,21 +502,21 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
         onDrop={onDrop}
       >
         {plan && <div className="route-preview">
-          <span>{plan.label} · {snap.members.find((m) => m.id === plan.memberId)?.name} 接收</span>
-          {suggested && <button type="button" className="link-btn" title="该成员有写入权限，点击后改为直接点名"
-            onClick={() => { setText(`@${suggested.name} ${text}`); ta.current?.focus(); }}>改为 @{suggested.name}（可写）</button>}
+          <span>{tr(`${plan.label} · ${snap.members.find((m) => m.id === plan.memberId)?.name} 接收`, `${routeLabel(plan.label)} · to ${snap.members.find((m) => m.id === plan.memberId)?.name}`)}</span>
+          {suggested && <button type="button" className="link-btn" title={tr("该成员有写入权限，点击后改为直接点名", "This member can write. Click to @ it directly instead")}
+            onClick={() => { setText(`@${suggested.name} ${text}`); ta.current?.focus(); }}>{tr(`改为 @${suggested.name}（可写）`, `Switch to @${suggested.name} (can write)`)}</button>}
         </div>}
-        {dragging && <div className="drop-hint">松开即可添加附件</div>}
+        {dragging && <div className="drop-hint">{tr("松开即可添加附件", "Drop to attach")}</div>}
         <PendingFiles files={files} onRemove={removeFile} />
         {appendEv && (
           <div className="append-chip" role="status">
-            <span className="append-label">追加到 #{appendEv.id}</span>
+            <span className="append-label">{tr(`追加到 #${appendEv.id}`, `Add to #${appendEv.id}`)}</span>
             <span className="append-quote">{String((appendEv.payload as { text?: string }).text ?? "").replace(/\s+/g, " ").slice(0, 60)}</span>
-            <button type="button" className="icon-btn xs" title="不追加了（Esc）" aria-label="不追加了" onMouseDown={(e) => e.preventDefault()} onClick={() => setAppendTo(null)}>
+            <button type="button" className="icon-btn xs" title={tr("不追加了（Esc）", "Cancel adding (Esc)")} aria-label={tr("不追加了", "Cancel adding")} onMouseDown={(e) => e.preventDefault()} onClick={() => setAppendTo(null)}>
               <IX size={12} />
             </button>
             <div className="append-to">
-              {appendRecipients.length > 0 && <span className="muted">发给</span>}
+              {appendRecipients.length > 0 && <span className="muted">{tr("发给", "To")}</span>}
               {appendRecipients.map((m) => {
                 const on = !appendOff.includes(m.id);
                 return (
@@ -505,7 +525,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
                     type="button"
                     className={cx("append-who", on && "on")}
                     aria-pressed={on}
-                    title={on ? `点一下不发给 ${m.name}` : `点一下也发给 ${m.name}`}
+                    title={on ? tr(`点一下不发给 ${m.name}`, `Click to leave out ${m.name}`) : tr(`点一下也发给 ${m.name}`, `Click to include ${m.name}`)}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setAppendOff((off) => (on ? [...off, m.id] : off.filter((x) => x !== m.id)))}
                   >
@@ -513,7 +533,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
                   </button>
                 );
               })}
-              <span className="muted">{appendRecipients.length ? "· 正文里 @ 谁也会叫上" : "原消息没叫醒人：正文里 @ 谁就发给谁，不 @ 交给主持人"}</span>
+              <span className="muted">{appendRecipients.length ? tr("· 正文里 @ 谁也会叫上", "· anyone you @ in the message is woken too") : tr("原消息没叫醒人：正文里 @ 谁就发给谁，不 @ 交给主持人", "The original message woke no one: it goes to whoever you @, or to the host if you @ no one")}</span>
             </div>
           </div>
         )}
@@ -539,7 +559,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             ))}
             <div className="pop-foot">
               <Kbd>↑</Kbd>
-              <Kbd>↓</Kbd> 选择 <Kbd>Enter</Kbd> 确定 <Kbd>Esc</Kbd> 关闭
+              <Kbd>↓</Kbd> {tr("选择", "select")} <Kbd>Enter</Kbd> {tr("确定", "confirm")} <Kbd>Esc</Kbd> {tr("关闭", "close")}
             </div>
           </div>
         )}
@@ -547,7 +567,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
           ref={ta}
           value={text}
           rows={1}
-          aria-label="消息"
+          aria-label={tr("消息", "Message")}
           placeholder={placeholder}
           onChange={(e) => {
             setText(e.target.value);
@@ -580,8 +600,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             className="icon-btn sm"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => fileInput.current?.click()}
-            title="添加附件（也可以直接粘贴或拖进来）"
-            aria-label="添加附件"
+            title={tr("添加附件（也可以直接粘贴或拖进来）", "Add attachments (you can also paste or drag them in)")}
+            aria-label={tr("添加附件", "Add attachments")}
           >
             <IClip />
           </button>
@@ -589,8 +609,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             className="icon-btn sm"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => void captureWindow()}
-            title="截取这个窗口，作为图片附件（只截应用窗口，不截桌面；发之前可以先看一眼再移除）"
-            aria-label="截取群窗口"
+            title={tr("截取这个窗口，作为图片附件（只截应用窗口，不截桌面；发之前可以先看一眼再移除）", "Capture this window as an image attachment (app window only, not the desktop; you can review or remove it before sending)")}
+            aria-label={tr("截取群窗口", "Capture group window")}
           >
             <IMonitor />
           </button>
@@ -598,12 +618,12 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             className="icon-btn sm"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => setPreview(true)}
-            title="打开本机网页预览（项目的 dev server），一键截图附上"
-            aria-label="网页预览与截图"
+            title={tr("打开本机网页预览（项目的 dev server），一键截图附上", "Open a local web preview (the project's dev server) and attach a screenshot in one click")}
+            aria-label={tr("网页预览与截图", "Web preview and screenshot")}
           >
             <IGlobe />
           </button>
-          <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret("@")} title="提及成员" aria-label="提及成员">
+          <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => insertAtCaret("@")} title={tr("提及成员", "Mention a member")} aria-label={tr("提及成员", "Mention a member")}>
             <IAt />
           </button>
           <button
@@ -613,27 +633,27 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
               if (!text) insertAtCaret("/");
               else ta.current?.focus();
             }}
-            title="命令"
-            aria-label="命令"
+            title={tr("命令", "Commands")}
+            aria-label={tr("命令", "Commands")}
             disabled={!!text}
           >
             <ISlash />
           </button>
           {!topic.discussionId && (
-            <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => onDiscuss("")} title="发起讨论" aria-label="发起讨论">
+            <button className="icon-btn sm" onMouseDown={(e) => e.preventDefault()} onClick={() => onDiscuss("")} title={tr("发起讨论", "Start discussion")} aria-label={tr("发起讨论", "Start discussion")}>
               <IDiscuss />
             </button>
           )}
           <span className="composer-hint">
             {snap.group.frozen ? (
-              "群已冻结：消息照发，但不会唤醒成员"
+              tr("群已冻结：消息照发，但不会唤醒成员", "Group is frozen: messages still send, but won't wake members")
             ) : (
               <>
-                <Kbd>Enter</Kbd> 发送　<Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> 换行
+                <Kbd>Enter</Kbd> {tr("发送", "send")}　<Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> {tr("换行", "new line")}
               </>
             )}
           </span>
-          <button className="send" disabled={sending || (!text.trim() && !files.length)} onClick={() => void send()} aria-label="发送" title="发送（Enter）">
+          <button className="send" disabled={sending || (!text.trim() && !files.length)} onClick={() => void send()} aria-label={tr("发送", "Send")} title={tr("发送（Enter）", "Send (Enter)")}>
             {sending ? <ISpinner size={16} /> : <ISend />}
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { tr } from "../../../shared/i18n.js";
 // 成员 @你 时的快速回复：它给的选项是按钮，点一下就在原话题里替你回一句并 @ 回它；也可以直接写一句。
 import { useState } from "react";
 import { hub } from "../actions";
@@ -22,8 +23,8 @@ export function AskReply({
   const [text, setText] = useState("");
   if (answered) {
     return (
-      <div className="ask-reply done" title="你已经回了这条">
-        你回了：{answered}
+      <div className="ask-reply done" title={tr("你已经回了这条", "You've already replied to this")}>
+        {tr("你回了：", "You replied: ")}{answered}
       </div>
     );
   }
@@ -48,10 +49,10 @@ export function AskReply({
           {options.map((o, i) => (
             <button
               key={i}
-              className={cx("btn xs ask-opt", /（推荐）|\(推荐\)/.test(o) && "rec")}
+              className={cx("btn xs ask-opt", /（推荐）|\(推荐\)|\(recommended\)/i.test(o) && "rec")}
               disabled={busy}
-              title="点一下就在原话题里替你回这个选项，并 @ 回提问的成员"
-              onClick={() => void send(`选 ${i + 1}：${o}`)}
+              title={tr("点一下就在原话题里替你回这个选项，并 @ 回提问的成员", "Click to reply with this option in the original topic and @ the member who asked")}
+              onClick={() => void send(tr(`选 ${i + 1}：${o}`, `Option ${i + 1}: ${o}`))}
             >
               <span className="ask-no">{i + 1}</span>
               {o}
@@ -70,12 +71,12 @@ export function AskReply({
           <input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={options?.length ? "都不合适？直接写你的意见" : "直接在这里回它"}
+            placeholder={options?.length ? tr("都不合适？直接写你的意见", "None fit? Write your own answer") : tr("直接在这里回它", "Reply to it right here")}
             disabled={busy}
             onKeyDown={(e) => e.stopPropagation()}
           />
           <button className="btn xs primary" type="submit" disabled={busy || !text.trim()}>
-            回复
+            {tr("回复", "Reply")}
           </button>
         </form>
       )}

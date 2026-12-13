@@ -10,6 +10,7 @@ import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
 import { Hub } from "../hub/hub.js";
 import { checkForUpdates, isReleasePage } from "../hub/updates.js";
+import { getLang, isLang, setLang, tr, type Lang } from "../shared/i18n.js";
 import { THEME_MODES, type HubApi, type HubMethod, type HubUpdate, type ThemeMode } from "../shared/types.js";
 import { runLiveTest } from "./livetest.js";
 import { runSelfTest } from "./selftest.js";
@@ -111,18 +112,32 @@ const DATA_DIR = process.env.AIWG_HOME ?? join(homedir(), ".ai-workgroup");
 /** 界面偏好（目前只有外观），存在数据目录里，下次启动开窗前就用上，不会先闪一下别的配色 */
 const UI_PREFS = join(DATA_DIR, "ui.json");
 
-function loadTheme(): ThemeMode {
+function loadPrefs(): { theme?: unknown; lang?: unknown } {
   try {
-    const t = (JSON.parse(readFileSync(UI_PREFS, "utf8")) as { theme?: unknown }).theme;
-    return THEME_MODES.includes(t as ThemeMode) ? (t as ThemeMode) : "system";
+    return JSON.parse(readFileSync(UI_PREFS, "utf8")) as { theme?: unknown; lang?: unknown };
   } catch {
-    return "system";
+    return {};
   }
 }
 
-function saveTheme(mode: ThemeMode): void {
+function savePrefs(patch: { theme?: ThemeMode; lang?: Lang }): void {
   mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(UI_PREFS, JSON.stringify({ theme: mode }, null, 2));
+  writeFileSync(UI_PREFS, JSON.stringify({ ...loadPrefs(), ...patch }, null, 2));
+}
+
+function loadTheme(): ThemeMode {
+  const t = loadPrefs().theme;
+  return THEME_MODES.includes(t as ThemeMode) ? (t as ThemeMode) : "system";
+}
+
+function saveTheme(mode: ThemeMode): void {
+  savePrefs({ theme: mode });
+}
+
+/** 界面语言：Hub 在群里发的通知和系统对话框跟着它 */
+function loadLang(): Lang {
+  const l = loadPrefs().lang;
+  return isLang(l) ? l : "zh";
 }
 
 const windowBg = (): string => (nativeTheme.shouldUseDarkColors ? "#161719" : "#ffffff");
@@ -137,9 +152,9 @@ function checkWebUrl(raw: unknown): string {
   try {
     u = new URL(String(raw).trim());
   } catch {
-    throw new Error("地址不对：要以 http:// 或 https:// 开头");
+    throw new Error(tr("地址不对：要以 http:// 或 https:// 开头", "Invalid address: it must start with http:// or https://"));
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("只能打开 http / https 网页");
+  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(tr("只能打开 http / https 网页", "Only http / https pages can be opened"));
   return u.toString();
 }
 
@@ -149,7 +164,7 @@ function webWindow(opts: { show: boolean; offscreen?: boolean }): BrowserWindow 
     width: 1280,
     height: 860,
     show: opts.show,
-    title: "预览",
+    title: tr("预览", "Preview"),
     autoHideMenuBar: true,
     backgroundColor: "#ffffff",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, offscreen: opts.offscreen ?? false },
@@ -163,10 +178,14 @@ function webWindow(opts: { show: boolean; offscreen?: boolean }): BrowserWindow 
 
 /** 等页面加载完（最多 20 秒），再多等一会儿让前端框架把画面渲染出来 */
 async function loadForCapture(w: BrowserWindow, url: string): Promise<void> {
-  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("页面 20 秒还没加载完，dev server 起来了吗？")), 20_000).unref());
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error(tr("页面 20 秒还没加载完，dev server 起来了吗？", "The page hasn't loaded after 20 seconds. Is the dev server running?"))), 20_000).unref());
   await Promise.race([w.loadURL(url), timeout]).catch((e: unknown) => {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(/ERR_CONNECTION_REFUSED/.test(msg) ? `${url} 连不上：dev server 可能没在跑` : msg.replace(/^Error: /, ""));
+    throw new Error(
+      /ERR_CONNECTION_REFUSED/.test(msg)
+        ? tr(`${url} 连不上：dev server 可能没在跑`, `Can't connect to ${url}: the dev server may not be running`)
+        : msg.replace(/^Error: /, ""),
+    );
   });
   await new Promise((r) => setTimeout(r, 1200));
 }
@@ -177,7 +196,7 @@ async function openPreview(raw: string): Promise<void> {
     previewWin = webWindow({ show: true });
     previewWin.on("page-title-updated", (e, title) => {
       e.preventDefault();
-      previewWin?.setTitle(`预览 · ${title}`);
+      previewWin?.setTitle(tr(`预览 · ${title}`, `Preview · ${title}`));
     });
     previewWin.on("closed", () => (previewWin = undefined));
   }
@@ -185,7 +204,11 @@ async function openPreview(raw: string): Promise<void> {
   previewWin.focus();
   await previewWin.loadURL(url).catch((e: unknown) => {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(/ERR_CONNECTION_REFUSED/.test(msg) ? `${url} 连不上：dev server 可能没在跑` : msg.replace(/^Error: /, ""));
+    throw new Error(
+      /ERR_CONNECTION_REFUSED/.test(msg)
+        ? tr(`${url} 连不上：dev server 可能没在跑`, `Can't connect to ${url}: the dev server may not be running`)
+        : msg.replace(/^Error: /, ""),
+    );
   });
 }
 
@@ -201,7 +224,7 @@ async function capturePage(raw: string): Promise<Uint8Array> {
   try {
     await loadForCapture(w, url);
     const img = await w.webContents.capturePage();
-    if (img.isEmpty()) throw new Error("截到的是空白画面");
+    if (img.isEmpty()) throw new Error(tr("截到的是空白画面", "The screenshot came out blank"));
     return new Uint8Array(img.toPNG());
   } finally {
     w.destroy();
@@ -221,7 +244,7 @@ function ensureToastShortcut(): void {
   const link = join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "群匠.lnk");
   try {
     if (existsSync(link)) return;
-    shell.writeShortcutLink(link, "create", { target: process.execPath, appUserModelId: APP_ID, description: "群匠：多 AI 协作群聊" });
+    shell.writeShortcutLink(link, "create", { target: process.execPath, appUserModelId: APP_ID, description: tr("群匠：多 AI 协作群聊", "CrewDesk: group chat for AI coding agents") });
   } catch {
     /* 建不了就不弹通知，不影响别的 */
   }
@@ -250,7 +273,7 @@ function createWindow(): BrowserWindow {
     height: 920,
     minWidth: 1024,
     minHeight: 640,
-    title: "群匠",
+    title: tr("群匠", "CrewDesk"),
     backgroundColor: windowBg(),
     autoHideMenuBar: true,
     webPreferences: {
@@ -294,9 +317,16 @@ async function main(): Promise<void> {
 
   // 外观由 nativeTheme 决定：界面的 prefers-color-scheme、窗口边框、滚动条都跟着变
   nativeTheme.themeSource = loadTheme();
+  setLang(loadLang());
+  ipcMain.handle("aiwg:getLang", () => getLang());
+  ipcMain.handle("aiwg:setLang", (_e, lang: unknown) => {
+    if (!isLang(lang)) throw new Error(tr(`未知语言：${String(lang)}`, `Unknown language: ${String(lang)}`));
+    setLang(lang);
+    savePrefs({ lang });
+  });
   ipcMain.handle("aiwg:getTheme", () => nativeTheme.themeSource);
   ipcMain.handle("aiwg:setTheme", (_e, mode: unknown) => {
-    if (!THEME_MODES.includes(mode as ThemeMode)) throw new Error(`未知外观：${String(mode)}`);
+    if (!THEME_MODES.includes(mode as ThemeMode)) throw new Error(tr(`未知外观：${String(mode)}`, `Unknown appearance: ${String(mode)}`));
     nativeTheme.themeSource = mode as ThemeMode;
     for (const w of BrowserWindow.getAllWindows()) w.setBackgroundColor(windowBg());
     saveTheme(mode as ThemeMode);
@@ -306,7 +336,7 @@ async function main(): Promise<void> {
   const updates = process.env.AIWG_SELFTEST_OUT ? Promise.resolve([]) : checkForUpdates({ appVersion: app.getVersion(), claude: () => findClaude() });
   ipcMain.handle("aiwg:checkUpdates", () => updates);
   ipcMain.handle("aiwg:openReleasePage", async (_e, url: unknown) => {
-    if (!isReleasePage(url)) throw new Error("只能打开群匠的发布页");
+    if (!isReleasePage(url)) throw new Error(tr("只能打开群匠的发布页", "Only the CrewDesk releases page can be opened"));
     await shell.openExternal(url);
   });
 
@@ -327,25 +357,25 @@ async function main(): Promise<void> {
     openPath: async (p, reveal) => {
       if (reveal) return shell.showItemInFolder(p);
       const err = await shell.openPath(p);
-      if (err) throw new Error(`打不开这个文件：${err}`);
+      if (err) throw new Error(tr(`打不开这个文件：${err}`, `Can't open this file: ${err}`));
     },
     captureWindow: async () => {
-      if (!win) throw new Error("窗口还没打开");
+      if (!win) throw new Error(tr("窗口还没打开", "The window isn't open yet"));
       const img = await win.webContents.capturePage();
       return new Uint8Array(img.toPNG());
     },
     openPreview,
     capturePage,
     pickDirectory: async () => {
-      const r = await dialog.showOpenDialog(win!, { title: "选择项目目录", properties: ["openDirectory", "createDirectory"] });
+      const r = await dialog.showOpenDialog(win!, { title: tr("选择项目目录", "Choose project folder"), properties: ["openDirectory", "createDirectory"] });
       return r.canceled ? null : (r.filePaths[0] ?? null);
     },
   });
   await hub.start();
 
   ipcMain.handle("aiwg:call", async (_e, method: string, args: unknown[]) => {
-    if (!hub) throw new Error("Hub 还没启动");
-    if (!ALLOWED.has(method)) throw new Error(`不允许调用 ${method}`);
+    if (!hub) throw new Error(tr("Hub 还没启动", "The hub hasn't started yet"));
+    if (!ALLOWED.has(method)) throw new Error(tr(`不允许调用 ${method}`, `Calling ${method} is not allowed`));
     const fn = (hub as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[method]!;
     return fn.apply(hub, Array.isArray(args) ? args : []);
   });
@@ -386,7 +416,7 @@ app.on("window-all-closed", () => {
 });
 
 main().catch((e: unknown) => {
-  dialog.showErrorBox("群匠启动失败", e instanceof Error ? (e.stack ?? e.message) : String(e));
+  dialog.showErrorBox(tr("群匠启动失败", "CrewDesk failed to start"), e instanceof Error ? (e.stack ?? e.message) : String(e));
   app.exit(1);
 });
 

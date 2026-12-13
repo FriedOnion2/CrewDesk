@@ -1,11 +1,12 @@
+import { tr } from "./i18n.js";
 // 导入的 API 接入（OpenAI 兼容 / Anthropic 兼容）：界面和 Hub 共用的纯类型与纯函数，不能 import Node 模块。
 
 /** 线格式：OpenAI Chat Completions 或 Anthropic Messages */
 export type ApiKind = "openai" | "anthropic";
 
 export const API_KIND_LABEL: Record<ApiKind, string> = {
-  openai: "OpenAI 兼容",
-  anthropic: "Anthropic 兼容",
+  openai: tr("OpenAI 兼容", "OpenAI-compatible"),
+  anthropic: tr("Anthropic 兼容", "Anthropic-compatible"),
 };
 
 /** 工具调用支持：yes = 测试时真的调用了工具；accepted = 接受了 tools 参数但没调用；no = 不支持，只聊天 */
@@ -198,18 +199,18 @@ export function parseConnectionBlob(text: string): ParsedConnection | null {
 const KNOWN_VENDORS: [RegExp, string][] = [
   [/deepseek/i, "DeepSeek"],
   [/moonshot|kimi/i, "Kimi"],
-  [/dashscope|aliyun|bailian/i, "通义"],
+  [/dashscope|aliyun|bailian/i, tr("通义", "Qwen")],
   [/bigmodel|zhipu/i, "GLM"],
   [/openrouter/i, "OpenRouter"],
-  [/siliconflow/i, "硅基流动"],
-  [/volces|ark\./i, "火山方舟"],
+  [/siliconflow/i, tr("硅基流动", "SiliconFlow")],
+  [/volces|ark\./i, tr("火山方舟", "Volcano Ark")],
   [/minimax/i, "MiniMax"],
   [/anthropic\.com/i, "Anthropic"],
   [/openai\.com/i, "OpenAI"],
   [/groq/i, "Groq"],
   [/together/i, "Together"],
   [/mistral/i, "Mistral"],
-  [/localhost|127\.0\.0\.1/i, "本机网关"],
+  [/localhost|127\.0\.0\.1/i, tr("本机网关", "Local gateway")],
 ];
 
 /** 从网址猜厂商名；猜不出就用域名的主体部分 */

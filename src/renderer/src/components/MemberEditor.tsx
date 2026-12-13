@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { GroupSnapshot, Member, MemberDraft, HubApi } from "../../../shared/types.js";
+import { tr } from "../../../shared/i18n.js";
 import { hub, updateMemberWithConfirm } from "../actions";
 import { dispatch, useApp } from "../store";
 import { Modal } from "./common";
@@ -48,7 +49,7 @@ export function MemberEditor({ snap, member, onClose }: { snap: GroupSnapshot; m
   });
   const [applyNow, setApplyNow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const problem = draft ? draftProblem(draft, taken) : "还没有可用的接入方式";
+  const problem = draft ? draftProblem(draft, taken) : tr("还没有可用的接入方式", "No provider available yet");
 
   const submit = async () => {
     if (!draft || problem) return;
@@ -77,21 +78,21 @@ export function MemberEditor({ snap, member, onClose }: { snap: GroupSnapshot; m
   return (
     <Modal
       wide
-      title={member ? `编辑成员 · ${member.name}` : "拉人进群"}
+      title={member ? tr(`编辑成员 · ${member.name}`, `Edit member · ${member.name}`) : tr("拉人进群", "Add a member")}
       onClose={onClose}
       footer={
         <>
           {problem && <span className="foot-err">{problem}</span>}
           {member && (
-            <label className="check foot-check" title="勾选后正在跑的这一轮会被打断，新配置马上生效；否则下一轮生效">
-              <input type="checkbox" checked={applyNow} onChange={(e) => setApplyNow(e.target.checked)} /> 立即生效
+            <label className="check foot-check" title={tr("勾选后正在跑的这一轮会被打断，新配置马上生效；否则下一轮生效", "If checked, the running turn is interrupted and the new settings apply right away; otherwise they apply from the next turn")}>
+              <input type="checkbox" checked={applyNow} onChange={(e) => setApplyNow(e.target.checked)} /> {tr("立即生效", "Apply now")}
             </label>
           )}
           <button className="btn" onClick={onClose}>
-            取消
+            {tr("取消", "Cancel")}
           </button>
           <button className="btn primary" disabled={busy || problem !== null} onClick={() => void submit()}>
-            {member ? "保存" : "拉进群"}
+            {member ? tr("保存", "Save") : tr("拉进群", "Add to group")}
           </button>
         </>
       }
@@ -99,7 +100,7 @@ export function MemberEditor({ snap, member, onClose }: { snap: GroupSnapshot; m
       {draft ? (
         <DraftFields draft={draft} onChange={setDraft} takenNames={taken} showScope showCardPicker={!member} lockProvider={!!member} />
       ) : (
-        <p className="mute">还没有接入任何 CLI，先到「模型与接入」里刷新一下。</p>
+        <p className="mute">{tr("还没有接入任何 CLI，先到「模型与接入」里刷新一下。", "No CLI is connected yet. Refresh in “Models & providers” first.")}</p>
       )}
     </Modal>
   );

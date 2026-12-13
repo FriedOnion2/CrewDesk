@@ -1,5 +1,6 @@
 import type { ClaudeInstall } from "../adapters/claude-bin.js";
 import { compareVersions, STDIN_MCP_MIN } from "../adapters/claude-bin.js";
+import { tr } from "../shared/i18n.js";
 import type { UpdateNotice } from "../shared/types.js";
 
 export const RELEASES_PAGE = "https://github.com/FriedOnion2/CrewDesk/releases";
@@ -36,7 +37,11 @@ async function appNotice(deps: UpdateCheckDeps): Promise<UpdateNotice | null> {
   const latest = rel.tag_name?.replace(/^v/i, "");
   if (!latest || rel.draft || rel.prerelease || compareVersions(latest, deps.appVersion) <= 0) return null;
   const url = isReleasePage(rel.html_url) ? rel.html_url : RELEASES_PAGE;
-  return { id: `app-${latest}`, text: `群匠有新版本 v${latest}（你现在用的是 v${deps.appVersion}）`, action: { label: "去下载", url } };
+  return {
+    id: `app-${latest}`,
+    text: tr(`群匠有新版本 v${latest}（你现在用的是 v${deps.appVersion}）`, `CrewDesk v${latest} is available (you're on v${deps.appVersion})`),
+    action: { label: tr("去下载", "Download"), url },
+  };
 }
 
 /**
@@ -49,7 +54,10 @@ async function claudeNotice(deps: UpdateCheckDeps): Promise<UpdateNotice | null>
   if (!cc.version || !cc.legacyMcp) return null;
   return {
     id: `claude-${cc.version}`,
-    text: `你的 Claude Code 是 ${cc.version}，比较旧（群匠要 ${STDIN_MCP_MIN} 起），先用兼容方式连它。建议在终端运行下面的命令更新：`,
+    text: tr(
+      `你的 Claude Code 是 ${cc.version}，比较旧（群匠要 ${STDIN_MCP_MIN} 起），先用兼容方式连它。建议在终端运行下面的命令更新：`,
+      `Your Claude Code is ${cc.version}, which is old (CrewDesk needs ${STDIN_MCP_MIN} or later), so CrewDesk connects to it in compatibility mode. To update, run this in a terminal:`,
+    ),
     command: "claude update",
   };
 }

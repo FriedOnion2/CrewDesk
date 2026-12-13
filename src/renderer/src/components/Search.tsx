@@ -1,18 +1,20 @@
 // 搜群记录：按关键词（几个词用空格隔开，都要有）或 #序号找，可以只看某位成员；点结果跳到原位。Ctrl+F 打开。
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { topicLabel } from "../util.js";
 import type { GroupEvent, GroupSnapshot } from "../../../shared/types.js";
 import { searchSnippet, searchTerms } from "../../../shared/search.js";
+import { tr } from "../../../shared/i18n.js";
 import { hub, jumpToEvent } from "../actions";
 import { cx, fmtTime, memberName } from "../util";
 import { ISearch } from "./icons";
 
 const KIND_LABEL: Partial<Record<GroupEvent["kind"], string>> = {
-  worklog: "过程",
-  tool_call: "工具",
-  system: "系统",
-  artifact: "卡片",
-  approval: "审批",
-  task_update: "任务",
+  worklog: tr("过程", "Log"),
+  tool_call: tr("工具", "Tool"),
+  system: tr("系统", "System"),
+  artifact: tr("卡片", "Card"),
+  approval: tr("审批", "Approval"),
+  task_update: tr("任务", "Task"),
 };
 
 /** 摘要里把搜索词标出来 */
@@ -95,8 +97,8 @@ export function SearchButton({ snap }: { snap: GroupSnapshot }) {
   }, [q, who, groupId, open]);
 
   const terms = searchTerms(q);
-  const topicName = (id: string) => snap.topics.find((t) => t.id === id)?.name ?? "主线";
-  const authorOf = (e: GroupEvent) => (e.memberId ? memberName(snap.members, e.memberId) : e.kind === "message" ? "你" : "系统");
+  const topicName = (id: string) => topicLabel(snap.topics.find((t) => t.id === id)?.name);
+  const authorOf = (e: GroupEvent) => (e.memberId ? memberName(snap.members, e.memberId) : e.kind === "message" ? tr("你", "You") : tr("系统", "System"));
   const members = snap.members.filter((m) => !m.removed);
 
   const go = (e: GroupEvent) => {
@@ -106,11 +108,11 @@ export function SearchButton({ snap }: { snap: GroupSnapshot }) {
 
   return (
     <div className="pop-anchor" ref={box}>
-      <button className={cx("icon-btn", open && "on")} onClick={() => setOpen((o) => !o)} title="搜群记录（Ctrl+F）" aria-label="搜群记录" aria-expanded={open}>
+      <button className={cx("icon-btn", open && "on")} onClick={() => setOpen((o) => !o)} title={tr("搜群记录（Ctrl+F）", "Search group history (Ctrl+F)")} aria-label={tr("搜群记录", "Search group history")} aria-expanded={open}>
         <ISearch />
       </button>
       {open && (
-        <div className="popover search-pop" role="dialog" aria-label="搜群记录">
+        <div className="popover search-pop" role="dialog" aria-label={tr("搜群记录", "Search group history")}>
           <div className="search-bar">
             <input
               ref={input}
@@ -120,12 +122,12 @@ export function SearchButton({ snap }: { snap: GroupSnapshot }) {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && hits?.[0]) go(hits[0]);
               }}
-              placeholder="关键词，空格隔开；或 #序号"
-              aria-label="搜索词"
+              placeholder={tr("关键词，空格隔开；或 #序号", "Keywords separated by spaces, or #number")}
+              aria-label={tr("搜索词", "Search terms")}
             />
-            <select value={who} onChange={(e) => setWho(e.target.value)} aria-label="发言人">
-              <option value="">所有人</option>
-              <option value="me">你和系统</option>
+            <select value={who} onChange={(e) => setWho(e.target.value)} aria-label={tr("发言人", "Speaker")}>
+              <option value="">{tr("所有人", "Everyone")}</option>
+              <option value="me">{tr("你和系统", "You and system")}</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -134,9 +136,9 @@ export function SearchButton({ snap }: { snap: GroupSnapshot }) {
             </select>
           </div>
           {hits === null ? (
-            <p className="search-empty">搜所有话题里的消息、过程、卡片和系统提示，新的在前。回车跳到第一条。</p>
+            <p className="search-empty">{tr("搜所有话题里的消息、过程、卡片和系统提示，新的在前。回车跳到第一条。", "Searches messages, logs, cards and system notices in all topics, newest first. Press Enter to jump to the first hit.")}</p>
           ) : hits.length === 0 ? (
-            <p className="search-empty">{loading ? "搜索中…" : "没找到。换个词，或者把发言人改成「所有人」。"}</p>
+            <p className="search-empty">{loading ? tr("搜索中…", "Searching…") : tr("没找到。换个词，或者把发言人改成「所有人」。", "No results. Try other words, or set the speaker to “Everyone”.")}</p>
           ) : (
             <ul className={cx("search-list", loading && "stale")}>
               {hits.map((e) => (
@@ -157,7 +159,7 @@ export function SearchButton({ snap }: { snap: GroupSnapshot }) {
               ))}
             </ul>
           )}
-          {hits && hits.length >= 60 && <p className="search-empty">只列出最新的 60 条，多加个词能找得更准。</p>}
+          {hits && hits.length >= 60 && <p className="search-empty">{tr("只列出最新的 60 条，多加个词能找得更准。", "Showing only the 60 newest. Add a word to narrow it down.")}</p>}
         </div>
       )}
     </div>

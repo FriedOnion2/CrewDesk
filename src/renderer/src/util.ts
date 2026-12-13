@@ -1,25 +1,26 @@
 import type { Effort, GroupEvent, Member, MemberRuntime, PermissionTier, ProviderView, Role, TaskStatus } from "../../shared/types.js";
 import { PERMISSION_ORDER } from "../../shared/types.js";
 import { API_KIND_LABEL, isApiProviderId } from "../../shared/api-providers.js";
+import { getLang, locale, tr } from "../../shared/i18n.js";
 
 export const ALL_EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
-  todo: "待办",
-  doing: "进行中",
-  blocked: "受阻",
-  review: "待评审",
-  done: "完成",
+  todo: tr("待办", "To do"),
+  doing: tr("进行中", "In progress"),
+  blocked: tr("受阻", "Blocked"),
+  review: tr("待评审", "In review"),
+  done: tr("完成", "Done"),
 };
 export const TASK_STATUSES: TaskStatus[] = ["todo", "doing", "blocked", "review", "done"];
 
 export const STATE_LABEL: Record<MemberRuntime["state"], string> = {
-  starting: "启动中",
-  idle: "空闲",
-  running: "工作中",
-  queued: "排队中",
-  error: "出错",
-  stopped: "待命",
+  starting: tr("启动中", "Starting"),
+  idle: tr("空闲", "Idle"),
+  running: tr("工作中", "Working"),
+  queued: tr("排队中", "Queued"),
+  error: tr("出错", "Error"),
+  stopped: tr("待命", "Standby"),
 };
 
 /** 状态色调：对应 CSS 里的 .st-dot.<tone> */
@@ -114,14 +115,14 @@ export function fmtFull(ts: number): string {
 /** 相对时间：刚刚 / 5 分钟 / 3 小时 / 昨天 / 3/12 */
 export function fmtAgo(ts: number): string {
   const diff = Date.now() - ts;
-  if (diff < 60_000) return "刚刚";
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟`;
+  if (diff < 60_000) return tr("刚刚", "just now");
+  if (diff < 3600_000) return tr(`${Math.floor(diff / 60_000)} 分钟`, `${Math.floor(diff / 60_000)}m`);
   const d = new Date(ts);
   const now = new Date();
-  if (d.toDateString() === now.toDateString()) return `${Math.floor(diff / 3600_000)} 小时`;
+  if (d.toDateString() === now.toDateString()) return tr(`${Math.floor(diff / 3600_000)} 小时`, `${Math.floor(diff / 3600_000)}h`);
   const y = new Date(now);
   y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "昨天";
+  if (d.toDateString() === y.toDateString()) return tr("昨天", "Yesterday");
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
@@ -129,10 +130,15 @@ export function fmtAgo(ts: number): string {
 export function fmtDay(ts: number): string {
   const d = new Date(ts);
   const now = new Date();
-  if (d.toDateString() === now.toDateString()) return "今天";
+  if (d.toDateString() === now.toDateString()) return tr("今天", "Today");
   const y = new Date(now);
   y.setDate(now.getDate() - 1);
-  if (d.toDateString() === y.toDateString()) return "昨天";
+  if (d.toDateString() === y.toDateString()) return tr("昨天", "Yesterday");
+  if (getLang() === "en") {
+    return d.getFullYear() === now.getFullYear()
+      ? d.toLocaleDateString(locale(), { weekday: "short", month: "short", day: "numeric" })
+      : d.toLocaleDateString(locale(), { year: "numeric", month: "short", day: "numeric" });
+  }
   const wd = "日一二三四五六"[d.getDay()];
   return d.getFullYear() === now.getFullYear() ? `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 周${wd}` : `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
@@ -165,13 +171,38 @@ export function errMsg(e: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, "");
 }
 
+/** 内置角色的英文名（角色名本身存的是中文，切到英文界面时按 id 换成英文；自建角色照原样显示） */
+const BUILTIN_ROLE_EN: Record<string, string> = {
+  host: "Host",
+  architect: "Architect",
+  implementer: "Implementer",
+  reviewer: "Reviewer",
+  tester: "Tester",
+  researcher: "Researcher",
+  "ui-qa": "UI QA",
+  writer: "Writer",
+  "devils-advocate": "Devil's advocate",
+  advisor: "Advisor",
+};
+
+/** 界面上显示的角色名：英文界面下内置角色换成英文名 */
+export function roleLabel(role: Pick<Role, "id" | "name" | "builtin">): string {
+  if (getLang() === "en" && role.builtin) return BUILTIN_ROLE_EN[role.id] ?? role.name;
+  return role.name;
+}
+
 /** 几个角色用「、」连起来；一个都没选时显示手写的定位 */
 export function roleName(roles: Role[], roleIds: string[], roleExtra = ""): string {
   if (roleIds.length === 0) {
     const t = roleExtra.trim();
-    return t ? `手写：${t.length > 14 ? `${t.slice(0, 14)}…` : t}` : "手写";
+    return t ? tr(`手写：${t.length > 14 ? `${t.slice(0, 14)}…` : t}`, `Custom: ${t.length > 14 ? `${t.slice(0, 14)}…` : t}`) : tr("手写", "Custom");
   }
-  return roleIds.map((id) => roles.find((r) => r.id === id)?.name ?? `未知角色（${id}）`).join("、");
+  return roleIds
+    .map((id) => {
+      const r = roles.find((x) => x.id === id);
+      return r ? roleLabel(r) : tr(`未知角色（${id}）`, `Unknown role (${id})`);
+    })
+    .join(tr("、", ", "));
 }
 
 /** 几个角色里建议权限最高的那个 */
@@ -199,29 +230,29 @@ export function providerOptionLabel(p: ProviderView): string {
 }
 
 export function memberName(members: Member[], memberId: string | null): string {
-  if (memberId === null) return "你";
-  return members.find((m) => m.id === memberId)?.name ?? "未知成员";
+  if (memberId === null) return tr("你", "You");
+  return members.find((m) => m.id === memberId)?.name ?? tr("未知成员", "Unknown member");
 }
 
 export function eventPreview(ev: GroupEvent, members: Member[] | null): string {
-  const who = ev.memberId === null ? "你" : members ? memberName(members, ev.memberId) : "";
+  const who = ev.memberId === null ? tr("你", "You") : members ? memberName(members, ev.memberId) : "";
   const p = ev.payload as unknown as Record<string, unknown>;
   let text = "";
-  if (ev.kind === "message" && p.recalledAt) return "你撤回了一条消息";
+  if (ev.kind === "message" && p.recalledAt) return tr("你撤回了一条消息", "You recalled a message");
   if (ev.kind === "message" || ev.kind === "system") {
     text = String(p.text ?? "");
     const files = (p.attachments as { name: string }[] | undefined) ?? [];
-    if (files.length) text = `${text} [附件] ${files.map((f) => f.name).join("、")}`.trim();
-  } else if (ev.kind === "artifact") text = `[产物] ${String(p.title ?? "")}`;
-  else if (ev.kind === "approval") text = `[审批] ${String(p.action ?? "")}`;
-  else if (ev.kind === "discussion") text = `[讨论] ${String(p.question ?? "")}`;
+    if (files.length) text = tr(`${text} [附件] ${files.map((f) => f.name).join("、")}`, `${text} [Attachment] ${files.map((f) => f.name).join(", ")}`).trim();
+  } else if (ev.kind === "artifact") text = tr(`[产物] ${String(p.title ?? "")}`, `[Artifact] ${String(p.title ?? "")}`);
+  else if (ev.kind === "approval") text = tr(`[审批] ${String(p.action ?? "")}`, `[Approval] ${String(p.action ?? "")}`);
+  else if (ev.kind === "discussion") text = tr(`[讨论] ${String(p.question ?? "")}`, `[Discussion] ${String(p.question ?? "")}`);
   else return "";
   // 预览只要纯文字：Markdown 链接和图片只留文字部分
   text = text
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/[`*_#>]+/g, "")
     .replace(/\s+/g, " ");
-  return ev.kind === "system" || ev.kind === "discussion" ? text : who ? `${who}：${text}` : text;
+  return ev.kind === "system" || ev.kind === "discussion" ? text : who ? tr(`${who}：${text}`, `${who}: ${text}`) : text;
 }
 
 export function cx(...parts: (string | false | null | undefined)[]): string {
@@ -292,18 +323,43 @@ export function prettyPath(p: string): string {
 export function setupDisclosure(providerId: string, inherit: boolean): string {
   if (providerId === "claude") {
     return inherit
-      ? "Claude 会加载你的用户、项目和本地设置：插件、MCP、技能，也包括你写在 CLAUDE.md 和 settings 里的规则和权限设置。成员的行为可能因此和你单独用 Claude Code 时一样带着这些习惯。"
-      : "精简：不读你的任何 Claude 设置和 MCP，只有群聊工具。";
+      ? tr(
+          "Claude 会加载你的用户、项目和本地设置：插件、MCP、技能，也包括你写在 CLAUDE.md 和 settings 里的规则和权限设置。成员的行为可能因此和你单独用 Claude Code 时一样带着这些习惯。",
+          "Claude loads your user, project and local settings: plugins, MCP servers and skills, plus the rules and permission settings in your CLAUDE.md and settings files. The member may carry the same habits as when you use Claude Code yourself.",
+        )
+      : tr("精简：不读你的任何 Claude 设置和 MCP，只有群聊工具。", "Minimal: reads none of your Claude settings or MCP servers; only the group chat tools.");
   }
   if (providerId === "codex") {
     return inherit
-      ? "Codex 会读你的 ~/.codex：config.toml 里的模型和沙箱设置、MCP、插件，以及 AGENTS.md 里的规则。"
-      : "精简：优先给成员一个独立的 Codex 配置目录（连 AGENTS.md 都不读；Windows 上沙箱用 unelevated，部分需要管理员权限的命令可能会失败）。做不到时（比如用 ChatGPT 账号登录）退回部分隔离：插件和 MCP 关掉，但仍会读你的 ~/.codex/AGENTS.md，工作日志里会提示。";
+      ? tr(
+          "Codex 会读你的 ~/.codex：config.toml 里的模型和沙箱设置、MCP、插件，以及 AGENTS.md 里的规则。",
+          "Codex reads your ~/.codex: model and sandbox settings in config.toml, MCP servers, plugins, and the rules in AGENTS.md.",
+        )
+      : tr(
+          "精简：优先给成员一个独立的 Codex 配置目录（连 AGENTS.md 都不读；Windows 上沙箱用 unelevated，部分需要管理员权限的命令可能会失败）。做不到时（比如用 ChatGPT 账号登录）退回部分隔离：插件和 MCP 关掉，但仍会读你的 ~/.codex/AGENTS.md，工作日志里会提示。",
+          "Minimal: the member gets its own Codex config directory where possible (not even AGENTS.md is read; on Windows the sandbox runs unelevated, so some commands that need admin rights may fail). When that isn't possible (e.g. signed in with a ChatGPT account) it falls back to partial isolation: plugins and MCP are off, but your ~/.codex/AGENTS.md is still read, and the work log says so.",
+        );
   }
   if (providerId === "agy") {
     return inherit
-      ? "Antigravity 会用你本机的全局配置和 MCP。"
-      : "Antigravity 目前做不到配置隔离：勾不勾都会读你本机的全局配置，这里只是不额外加东西。";
+      ? tr("Antigravity 会用你本机的全局配置和 MCP。", "Antigravity uses your machine's global config and MCP servers.")
+      : tr(
+          "Antigravity 目前做不到配置隔离：勾不勾都会读你本机的全局配置，这里只是不额外加东西。",
+          "Antigravity can't isolate its config yet: it reads your machine's global config either way; unchecking only means nothing extra is added.",
+        );
   }
-  return inherit ? "会带上这个 CLI 在本机的个人配置，包括其中的规则。" : "尽量不带个人配置；能隔离到什么程度取决于这个 CLI。";
+  return inherit
+    ? tr("会带上这个 CLI 在本机的个人配置，包括其中的规则。", "Brings along this CLI's personal config on this machine, including its rules.")
+    : tr("尽量不带个人配置；能隔离到什么程度取决于这个 CLI。", "Leaves out personal config where possible; how well it isolates depends on the CLI.");
+}
+
+/** 话题的显示名：默认话题存的是「主线」（数据，也写进成员提示），英文界面显示 Main；讨论话题去掉「讨论：」前缀用 stripDiscussion */
+export function topicLabel(name: string | undefined): string {
+  if (name === undefined || name === "主线") return tr("主线", "Main");
+  return name;
+}
+
+/** 讨论话题名去掉前缀（中英两种都认） */
+export function stripDiscussion(name: string): string {
+  return name.replace(/^(讨论[：:]|Discussion:)\s*/, "");
 }

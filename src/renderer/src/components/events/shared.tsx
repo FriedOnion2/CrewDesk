@@ -1,3 +1,4 @@
+import { plural, tr } from "../../../../shared/i18n.js";
 import type { Discussion, Member, ProviderView, Role, Task, TaskStatus, Topic } from "../../../../shared/types.js";
 import { cx, memberColor, providerLabel } from "../../util";
 import { ICheck, IX } from "../icons";
@@ -17,10 +18,10 @@ export interface EvCtx {
   names: string[];
 }
 
-export function whoOf(memberId: string | null, ctx: EvCtx, nullName = "你") {
+export function whoOf(memberId: string | null, ctx: EvCtx, nullName = tr("你", "You")) {
   if (memberId === null) return { name: nullName, color: "var(--accent)", sub: "", member: null as Member | null };
   const m = ctx.members.find((x) => x.id === memberId) ?? null;
-  if (!m) return { name: "未知成员", color: "#5f6670", sub: "", member: null };
+  if (!m) return { name: tr("未知成员", "Unknown member"), color: "#5f6670", sub: "", member: null };
   return {
     name: m.name,
     color: memberColor(m, ctx.members),
@@ -45,7 +46,7 @@ export function DiffStat({ add, del, bar = true }: { add: number; del: number; b
   const addN = total === 0 ? 0 : Math.round((add / total) * blocks);
   const delN = total === 0 ? 0 : Math.min(blocks - addN, Math.round((del / total) * blocks) || (del > 0 ? 1 : 0));
   return (
-    <span className="dstat" title={`新增 ${add} 行，删除 ${del} 行`}>
+    <span className="dstat" title={tr(`新增 ${add} 行，删除 ${del} 行`, `${plural(add, "line")} added, ${plural(del, "line")} removed`)}>
       <span className="add">+{add}</span>
       <span className="del">−{del}</span>
       {bar && (

@@ -1,3 +1,4 @@
+import { tr } from "../../../shared/i18n.js";
 // 群消息里提到的文件：问过 Hub 确实存在的才变成链接。点一下先在应用里预览（看不了的交给默认程序），Ctrl+点击直接用默认程序打开，Shift+点击在文件夹里显示。
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { hub, previewInApp } from "../actions";
@@ -75,7 +76,7 @@ export function FileRef({ path, children }: { path: string; children: ReactNode 
       className="md-file"
       href="#"
       role="button"
-      title={`${abs}\n点击在应用里预览 · Ctrl+点击用默认程序打开 · Shift+点击在文件夹中显示`}
+      title={`${abs}\n${tr("点击在应用里预览 · Ctrl+点击用默认程序打开 · Shift+点击在文件夹中显示", "Click to preview in the app · Ctrl+click to open with the default program · Shift+click to show in folder")}`}
       onClick={(e) => {
         e.preventDefault();
         if (e.shiftKey || e.ctrlKey || e.metaKey) void hub("openGroupFile", scope.groupId, abs, e.shiftKey).catch(() => undefined);

@@ -1697,6 +1697,8 @@ export function createMockBridge(): AiwgBridge {
     // 浏览器里没有 nativeTheme：只记住选择，外观仍跟随系统
     getTheme: async () => (localStorage.getItem("aiwg-theme") as ThemeMode | null) ?? "system",
     setTheme: async (mode) => localStorage.setItem("aiwg-theme", mode),
+    getLang: async () => (localStorage.getItem("aiwg-lang") === "en" ? "en" : "zh"),
+    setLang: async (lang) => localStorage.setItem("aiwg-lang", lang),
     checkUpdates: async () =>
       new URLSearchParams(location.search).has("updates")
         ? [

@@ -1,3 +1,4 @@
+import { tr } from "../../../../shared/i18n.js";
 import { useState } from "react";
 import type { DiscussionPayload, GroupEvent } from "../../../../shared/types.js";
 import { fire, hub } from "../../actions";
@@ -42,8 +43,8 @@ export function DiscussionCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
           </span>
           <div className="card-head-main">
             <div className="card-kicker">
-              讨论 · {ORDER_LABEL[p.order]}
-              <time title={fmtFull(ev.createdAt)}> · {fmtHM(ev.createdAt)} 发起</time>
+              {tr("讨论", "Discussion")} · {ORDER_LABEL[p.order]}
+              <time title={fmtFull(ev.createdAt)}>{tr(` · ${fmtHM(ev.createdAt)} 发起`, ` · started ${fmtHM(ev.createdAt)}`)}</time>
             </div>
             <div className="card-title big pre-line">{v.question}</div>
           </div>
@@ -56,7 +57,7 @@ export function DiscussionCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
               return (
                 <span key={id} className="disc-person" title={m?.name ?? id}>
                   <Avatar text={initials(m?.name ?? "?")} color={m ? memberColor(m, ctx.members) : "#5f6670"} size={20} />
-                  {m?.name ?? "未知成员"}
+                  {m?.name ?? tr("未知成员", "Unknown member")}
                 </span>
               );
             })}
@@ -68,51 +69,51 @@ export function DiscussionCard({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
         </div>
         {v.conclusion !== null ? (
           <div className="disc-conclusion">
-            <div className="disc-conc-label">主持人结论</div>
+            <div className="disc-conc-label">{tr("主持人结论", "Host's conclusion")}</div>
             <FileLinkScope groupId={ctx.groupId} memberId={null}>
               <Markdown text={v.conclusion} names={ctx.names} />
             </FileLinkScope>
           </div>
         ) : v.status === "concluding" ? (
-          <div className="disc-note">主持人正在写结论…</div>
+          <div className="disc-note">{tr("主持人正在写结论…", "The host is writing the conclusion…")}</div>
         ) : v.status === "done" ? (
-          <div className="disc-note">没有主持人，未生成结论</div>
+          <div className="disc-note">{tr("没有主持人，未生成结论", "No host, so no conclusion was written")}</div>
         ) : v.status === "stopped" ? (
-          <div className="disc-note">讨论已叫停，未生成结论</div>
+          <div className="disc-note">{tr("讨论已叫停，未生成结论", "Discussion stopped; no conclusion was written")}</div>
         ) : null}
         <div className="card-foot">
           {inDiscussion ? (
             parent && (
               <button className="btn sm ghost" onClick={() => dispatch({ type: "select_topic", topicId: parent.id })}>
-                ← 回到 # {parent.name}
+                {tr(`← 回到 # ${parent.name}`, `← Back to # ${parent.name}`)}
               </button>
             )
           ) : (
             <button
               className="btn sm ghost"
               disabled={!topicExists}
-              title={topicExists ? "到讨论话题里看每一轮发言" : "讨论话题还没加载到"}
+              title={topicExists ? tr("到讨论话题里看每一轮发言", "See every round in the discussion topic") : tr("讨论话题还没加载到", "The discussion topic hasn't loaded yet")}
               onClick={() => dispatch({ type: "select_topic", topicId: p.topicId })}
             >
-              打开讨论 →
+              {tr("打开讨论 →", "Open discussion →")}
             </button>
           )}
           <div className="btns">
             {live && (
               <button className="btn sm danger-ghost" onClick={() => fire("stopDiscussion", p.discussionId)}>
                 <IStop size={14} />
-                叫停
+                {tr("叫停", "Stop")}
               </button>
             )}
             {v.conclusion !== null &&
               (v.adoptedAt !== null ? (
                 <span className="state-line ok" title={fmtFull(v.adoptedAt)}>
                   <ICheck size={14} />
-                  已写进 SPEC.md · {fmtHM(v.adoptedAt)}
+                  {tr("已写进 SPEC.md", "Added to SPEC.md")} · {fmtHM(v.adoptedAt)}
                 </span>
               ) : (
                 <button className="btn sm primary" disabled={busy} onClick={() => void adopt()}>
-                  {busy ? "写入中…" : "采纳进 SPEC"}
+                  {busy ? tr("写入中…", "Writing…") : tr("采纳进 SPEC", "Adopt into SPEC")}
                 </button>
               ))}
           </div>

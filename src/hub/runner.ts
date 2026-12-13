@@ -10,6 +10,7 @@ import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import { nowLine } from "../shared/time.js";
+import { plural, tr } from "../shared/i18n.js";
 import type { MemberState, Store } from "./store.js";
 import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
 import { isReadOnlyToolCall } from "./readonly-tools.js";
@@ -550,21 +551,28 @@ export class MemberRunner {
       const ws = await this.ensureWorkspace(group);
       this.dirBefore = group.useGit === false && isWriter(m) ? await snapshotDir(group.rootDir).catch(() => null) : null;
       const mode = this.host.sessionMode(m);
-      if (req.boundMode && req.boundMode !== mode) throw new Error("重试期间接入已切换，未跨站重发，请重新唤醒");
+      if (req.boundMode && req.boundMode !== mode) throw new Error(tr("重试期间接入已切换，未跨站重发，请重新唤醒", "The provider changed during the retry, so it was not resent to the new endpoint. Wake the member again."));
       req.boundMode = mode;
       const prevMode = this.state.sessionMode;
       if (prevMode?.includes(":cc:") && !mode.includes(":cc:") && prevMode.startsWith(mode + ":"))
-        throw new Error("CC Switch 选中项暂时不可用，未发送。若已停用，请开新会话");
+        throw new Error(tr("CC Switch 选中项暂时不可用，未发送。若已停用，请开新会话", "The selected CC Switch profile is unavailable right now; not sent. If it was turned off, start a new session."));
       if (mode.includes(":cc:") && mode !== prevMode) {
         await new Promise((resolve) => setTimeout(resolve, 180));
-        if (this.host.sessionMode(m) !== mode) throw new Error("CC Switch 正在切换，未发送，请稍后重新唤醒");
+        if (this.host.sessionMode(m) !== mode) throw new Error(tr("CC Switch 正在切换，未发送，请稍后重新唤醒", "CC Switch is switching profiles; not sent. Wake the member again shortly."));
       }
       if (this.disposed || this.host.group(m.groupId).frozen) return 0;
       const sessionResult = await this.ensureSession(ws.cwd, mode);
       resumed = sessionResult === "resumed";
       const handoff = retried || sessionResult === "fallback";
       if (prevMode && prevMode !== mode && (mode.includes(":cc:") || mode.includes(":api:"))) {
-        this.system(m.name + (mode.includes(":cc:") ? " 已切换 CC Switch 配置，" : " 已切换 API 配置，") + (resumed ? (this.state.sessionPolicy === "smart" ? "智能续接，旧对话可能发送给新站点" : "恢复该配置的会话") : "使用新会话") + "。本轮仍带入群内规则、SPEC 和当前话题增量。", "info", req.topicId);
+        this.system(
+          tr(
+            m.name + (mode.includes(":cc:") ? " 已切换 CC Switch 配置，" : " 已切换 API 配置，") + (resumed ? (this.state.sessionPolicy === "smart" ? "智能续接，旧对话可能发送给新站点" : "恢复该配置的会话") : "使用新会话") + "。本轮仍带入群内规则、SPEC 和当前话题增量。",
+            `${m.name} switched to ${mode.includes(":cc:") ? "a different CC Switch profile" : "a different API profile"}: ${resumed ? (this.state.sessionPolicy === "smart" ? "smart resume, so the old conversation may be sent to the new endpoint" : "resumed this profile's session") : "using a new session"}. This turn still includes the group rules, SPEC and the current topic digest.`,
+          ),
+          "info",
+          req.topicId,
+        );
       }
       const session = this.session!;
       this.checkPersonalConfig(req.topicId, true);
@@ -626,12 +634,12 @@ export class MemberRunner {
       this.runtime.lastError = null;
       let span;
       try {
-        if ((group.sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(m) !== mode) throw new Error("准备期间接入已变化，请重新唤醒");
+        if ((group.sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(m) !== mode) throw new Error(tr("准备期间接入已变化，请重新唤醒", "The provider changed while preparing the turn. Wake the member again."));
         span = verifyPrompt(prompt, core, roleCard, spec, !!group.requireFullSpec);
       } catch (error) {
         this.turn.failed = true;
         this.runtime.lastError = String(error);
-        this.system(m.name + " 未发送：" + String(error), "error", req.topicId);
+        this.system(tr(m.name + " 未发送：" + String(error), `${m.name}: not sent: ${String(error)}`), "error", req.topicId);
         await this.disposeSession();
         return 0;
       }
@@ -657,9 +665,21 @@ export class MemberRunner {
         const worked = now - startedAt - Math.min(waited, approvalWaitMaxMs);
         const idle = now - ctx.lastActivity;
         let why: string | undefined;
-        if (waiting && waited >= approvalWaitMaxMs) why = `${m.name} 等你批准等了 ${min(waited)} 分钟没人处理，已打断这一轮`;
-        else if (worked >= turnMs * TURN_HARD_CAP) why = `${m.name} 这一轮已经干了 ${min(worked)} 分钟（上限是时限 ${group.turnTimeoutMin} 分钟的 ${TURN_HARD_CAP} 倍），已自动打断${waited >= minute ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`;
-        else if (!ctx.approvalsOpen && !ctx.openTools.size && idle >= turnMs) why = `${m.name} 这一轮已经 ${min(idle)} 分钟没有动静（没出字也没调工具），超过时限 ${group.turnTimeoutMin} 分钟，已自动打断`;
+        if (waiting && waited >= approvalWaitMaxMs)
+          why = tr(
+            `${m.name} 等你批准等了 ${min(waited)} 分钟没人处理，已打断这一轮`,
+            `${m.name} waited ${plural(min(waited), "minute")} for your approval with no response; this turn was interrupted`,
+          );
+        else if (worked >= turnMs * TURN_HARD_CAP)
+          why = tr(
+            `${m.name} 这一轮已经干了 ${min(worked)} 分钟（上限是时限 ${group.turnTimeoutMin} 分钟的 ${TURN_HARD_CAP} 倍），已自动打断${waited >= minute ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`,
+            `${m.name} has been working on this turn for ${plural(min(worked), "minute")} (the cap is ${TURN_HARD_CAP}× the ${plural(group.turnTimeoutMin, "minute")} time limit); interrupted automatically${waited >= minute ? ` (the ${plural(min(waited), "minute")} spent waiting for your approval don't count)` : ""}`,
+          );
+        else if (!ctx.approvalsOpen && !ctx.openTools.size && idle >= turnMs)
+          why = tr(
+            `${m.name} 这一轮已经 ${min(idle)} 分钟没有动静（没出字也没调工具），超过时限 ${group.turnTimeoutMin} 分钟，已自动打断`,
+            `${m.name} has shown no activity for ${plural(min(idle), "minute")} this turn (no output, no tool calls), past the ${plural(group.turnTimeoutMin, "minute")} time limit; interrupted automatically`,
+          );
         if (!why) {
           this.turnTimer = setTimeout(check, poll);
           return;
@@ -693,7 +713,7 @@ export class MemberRunner {
         this.state.cliSessionId = null;
         this.saveState();
         await this.disposeSession();
-        this.system(`${m.name} 的旧会话续不上了，已开新会话（${msg}）`, "warn", req.topicId);
+        this.system(tr(`${m.name} 的旧会话续不上了，已开新会话（${msg}）`, `${m.name}'s old session couldn't be resumed, so a new session was started (${msg})`), "warn", req.topicId);
         req.queueMs = 0;
         return this.runTurnWithSlot(req, true, attempt);
       }
@@ -716,7 +736,10 @@ export class MemberRunner {
           await this.disposeSession();
           const what = readOnly ? "这一轮只读过东西，没发言也没改文件，" : "";
           this.system(
-            `${m.name} 那边暂时出错（${msg.slice(0, 120)}），${what}${delay / 1000} 秒后自动重试（第 ${attempt + 1}/${CLI_RETRY_DELAYS_MS.length} 次，急停可取消）`,
+            tr(
+              `${m.name} 那边暂时出错（${msg.slice(0, 120)}），${what}${delay / 1000} 秒后自动重试（第 ${attempt + 1}/${CLI_RETRY_DELAYS_MS.length} 次，急停可取消）`,
+              `${m.name} hit a temporary error (${msg.slice(0, 120)}). ${readOnly ? "This turn only read things (no messages, no file changes), so it is safe to rerun. " : ""}Retrying automatically in ${plural(delay / 1000, "second")} (attempt ${attempt + 1}/${CLI_RETRY_DELAYS_MS.length}; emergency stop cancels it)`,
+            ),
             "warn",
             req.topicId,
           );
@@ -725,7 +748,10 @@ export class MemberRunner {
       }
       this.runtime.lastError = msg;
       this.system(
-        `${m.name} 出错：${msg}${started ? "。这一轮已经动过手，没有自动重跑，看一下现状再叫它继续" : ""}`,
+        tr(
+          `${m.name} 出错：${msg}${started ? "。这一轮已经动过手，没有自动重跑，看一下现状再叫它继续" : ""}`,
+          `${m.name} error: ${msg}${started ? ". This turn had already started acting, so it was not rerun automatically. Check the current state, then wake it to continue." : ""}`,
+        ),
         "error",
         req.topicId,
       );
@@ -789,7 +815,10 @@ export class MemberRunner {
         this.state.config.warnedFor = sig;
         this.saveState();
         this.system(
-          `${m.name} 带上的本机配置在它开会话以后改过（${this.runtime.configStale!.join("、")}），它续用的会话里可能还是旧的。要生效，在成员卡上点「开新会话」，它会靠群聊记录接上。`,
+          tr(
+            `${m.name} 带上的本机配置在它开会话以后改过（${this.runtime.configStale!.join("、")}），它续用的会话里可能还是旧的。要生效，在成员卡上点「开新会话」，它会靠群聊记录接上。`,
+            `The local config ${m.name} brings along changed after its session started (${this.runtime.configStale!.join(", ")}), so its resumed session may still use the old version. To apply it, click "New session" on the member card; it will catch up from the group chat history.`,
+          ),
           "warn",
           topicId,
         );
@@ -895,11 +924,18 @@ export class MemberRunner {
         if (await this.rw.isDirty()) {
           // 标题用改动的文件，比成员最后一句话（常常是「已完成」）更好认
           const files = await this.rw.changedFiles();
-          const title = `${m.name} 的改动：${files.slice(0, 3).join("、")}${files.length > 3 ? ` 等 ${files.length} 个文件` : ""}`;
+          const title = tr(
+            `${m.name} 的改动：${files.slice(0, 3).join("、")}${files.length > 3 ? ` 等 ${files.length} 个文件` : ""}`,
+            `${m.name}'s changes: ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` (${plural(files.length, "file")} in all)` : ""}`,
+          );
           await this.host.createDiffCard(this, title, last?.trim().slice(0, 300) || undefined);
         }
       } catch (e) {
-        this.system(`${m.name} 的改动没能生成 diff 卡：${e instanceof Error ? e.message : e}`, "warn", t.req.topicId);
+        this.system(
+          tr(`${m.name} 的改动没能生成 diff 卡：${e instanceof Error ? e.message : e}`, `Couldn't create a diff card for ${m.name}'s changes: ${e instanceof Error ? e.message : e}`),
+          "warn",
+          t.req.topicId,
+        );
       }
     }
 
@@ -930,7 +966,11 @@ export class MemberRunner {
           });
         }
       } catch (e) {
-        this.system(`没能列出 ${m.name} 改了哪些文件：${e instanceof Error ? e.message : e}`, "warn", t.req.topicId);
+        this.system(
+          tr(`没能列出 ${m.name} 改了哪些文件：${e instanceof Error ? e.message : e}`, `Couldn't list the files ${m.name} changed: ${e instanceof Error ? e.message : e}`),
+          "warn",
+          t.req.topicId,
+        );
       }
     }
 
@@ -1041,7 +1081,7 @@ export class MemberRunner {
     this.runtime.portBase = undefined;
     if (this.rw) {
       // 从写代码降为只读：worktree 收起来，分支保留
-      await this.rw.commitAll(`${m.name}：降为只读前的改动`).catch(() => null);
+      await this.rw.commitAll(tr(`${m.name}：降为只读前的改动`, `${m.name}: changes before switching to read-only`)).catch(() => null);
       await this.rw.dispose();
       this.rw = undefined;
       this.runtime.branch = null;
@@ -1049,7 +1089,13 @@ export class MemberRunner {
     this.ro ??= await openReadonlyWorkspace(group.rootDir, m.id);
     const cleaned = await this.ro.refresh();
     if (cleaned.length) {
-      this.system(`${m.name} 是只读成员，上一轮在它的临时目录里写了 ${cleaned.length} 个文件，已清掉：${cleaned.slice(0, 8).join("、")}${cleaned.length > 8 ? " 等" : ""}`, "warn");
+      this.system(
+        tr(
+          `${m.name} 是只读成员，上一轮在它的临时目录里写了 ${cleaned.length} 个文件，已清掉：${cleaned.slice(0, 8).join("、")}${cleaned.length > 8 ? " 等" : ""}`,
+          `${m.name} is a read-only member but wrote ${plural(cleaned.length, "file")} in its temporary copy last turn; removed: ${cleaned.slice(0, 8).join(", ")}${cleaned.length > 8 ? ", …" : ""}`,
+        ),
+        "warn",
+      );
     }
     this.runtime.cwd = this.ro.cwd;
     return {
@@ -1069,7 +1115,7 @@ export class MemberRunner {
     if (this.session && this.sessionKey === key) return "active";
     await this.disposeSession();
     const adapter = this.host.adapterFor(m.providerId);
-    if (!adapter) throw new Error(`没有找到接入方式「${m.providerId}」`);
+    if (!adapter) throw new Error(tr(`没有找到接入方式「${m.providerId}」`, `Provider "${m.providerId}" not found`));
     const spec: MemberSpec = {
       id: m.id,
       name: m.name,
@@ -1129,7 +1175,7 @@ export class MemberRunner {
       // 续接失败就开新会话
       this.state.cliSessionId = null;
       this.saveState();
-      if (this.host.sessionMode(m) !== mode) throw new Error("续接期间接入已切换，已停止重试");
+      if (this.host.sessionMode(m) !== mode) throw new Error(tr("续接期间接入已切换，已停止重试", "The provider changed while resuming; stopped retrying."));
       await this.ensureSession(cwd, mode);
       return "fallback";
     }
@@ -1341,7 +1387,10 @@ export class MemberRunner {
       warned = true;
       const selfCompact = ["claude", "codex"].includes(m.providerId) || isApiProviderId(m.providerId);
       this.system(
-        `${m.name} 的上下文快满了：已用 ${Math.round(ratio * 100)}%（约 ${fmtK(used)} / ${fmtK(window)}）。${at ? `到 ${at}% 时 Hub 会让它写交接摘要并自动换新会话；` : selfCompact ? "它会自己压缩旧对话，细节可能丢一些；" : ""}也可以在成员卡菜单里「开新会话」，下次叫醒时它靠群聊记录接上。`,
+        tr(
+          `${m.name} 的上下文快满了：已用 ${Math.round(ratio * 100)}%（约 ${fmtK(used)} / ${fmtK(window)}）。${at ? `到 ${at}% 时 Hub 会让它写交接摘要并自动换新会话；` : selfCompact ? "它会自己压缩旧对话，细节可能丢一些；" : ""}也可以在成员卡菜单里「开新会话」，下次叫醒时它靠群聊记录接上。`,
+          `${m.name}'s context is nearly full: ${Math.round(ratio * 100)}% used (about ${fmtK(used)} / ${fmtK(window)}). ${at ? `At ${at}% the Hub will have it write a handoff summary and switch to a new session automatically. ` : selfCompact ? "It will compact the old conversation itself and may lose some details. " : ""}You can also choose "New session" from the member card menu; next time it wakes it will catch up from the group chat history.`,
+        ),
         "warn",
         this.turn?.req.topicId,
       );
@@ -1368,14 +1417,28 @@ export class MemberRunner {
     const ratio = ctx.used / ctx.window;
     if (ratio < at / 100) return;
     const pct = Math.round(ratio * 100);
-    this.system(`${m.name} 的上下文已用 ${pct}%（约 ${fmtK(ctx.used)} / ${fmtK(ctx.window)}），超过 ${at}%：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`, "info", topicId);
+    this.system(
+      tr(
+        `${m.name} 的上下文已用 ${pct}%（约 ${fmtK(ctx.used)} / ${fmtK(ctx.window)}），超过 ${at}%：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
+        `${m.name}'s context is ${pct}% used (about ${fmtK(ctx.used)} / ${fmtK(ctx.window)}), over ${at}%: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
+      ),
+      "info",
+      topicId,
+    );
     let note = "";
     try {
       note = await this.captureHandoff(session, pct);
-      if (!note) throw new Error("没有回答");
+      if (!note) throw new Error(tr("没有回答", "no reply"));
     } catch (e) {
       if (this.disposed) return;
-      this.system(`${m.name} 没写成交接摘要（${e instanceof Error ? e.message : String(e)}），下次照样开新会话，靠群聊记录接上`, "warn", topicId);
+      this.system(
+        tr(
+          `${m.name} 没写成交接摘要（${e instanceof Error ? e.message : String(e)}），下次照样开新会话，靠群聊记录接上`,
+          `${m.name} didn't produce a handoff summary (${e instanceof Error ? e.message : String(e)}). It will still get a new session next time and catch up from the group chat history.`,
+        ),
+        "warn",
+        topicId,
+      );
     }
     if (this.disposed) return;
     this.state.handoff = { note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
@@ -1397,7 +1460,7 @@ export class MemberRunner {
       await Promise.race([
         session.sendTurn(handoffPrompt(pct)),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error(`${HANDOFF_TIMEOUT_MS / 60_000} 分钟没写完`)), HANDOFF_TIMEOUT_MS);
+          timer = setTimeout(() => reject(new Error(tr(`${HANDOFF_TIMEOUT_MS / 60_000} 分钟没写完`, `not finished after ${plural(HANDOFF_TIMEOUT_MS / 60_000, "minute")}`))), HANDOFF_TIMEOUT_MS);
         }),
       ]);
     } catch (e) {
@@ -1461,7 +1524,7 @@ export class MemberRunner {
     if (this.ro) await this.ro.dispose().catch(() => undefined);
     this.ro = undefined;
     if (this.rw && !opts.keepWriterWorktree) {
-      await this.rw.commitAll(`${this.member.name}：离开前的改动`).catch(() => null);
+      await this.rw.commitAll(tr(`${this.member.name}：离开前的改动`, `${this.member.name}: changes before leaving`)).catch(() => null);
       await this.rw.dispose().catch(() => undefined);
       this.rw = undefined;
     }
@@ -1480,7 +1543,7 @@ export class MemberRunner {
    * 返回没收起的原因，收起了返回 null。
    */
   async releaseWorktree(path: string, check: () => Promise<string | null>, remove: () => Promise<void>): Promise<string | null> {
-    if (this.running || this.queue.length || this.turn) return "正在干活或排着队";
+    if (this.running || this.queue.length || this.turn) return tr("正在干活或排着队", "Working or queued");
     this.holds++;
     try {
       const why = await check();

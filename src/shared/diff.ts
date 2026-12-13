@@ -1,3 +1,4 @@
+import { tr } from "./i18n.js";
 // unified diff 解析：按文件、按段（hunk）拆开，给 diff 卡和「审查改动」用。纯函数，界面和测试都能用。
 
 export type DLine = { t: "add" | "del" | "ctx" | "hunk" | "note"; text: string; o?: number; n?: number };
@@ -19,6 +20,8 @@ export interface DFile {
   lines: DLine[];
   hunks: DHunk[];
   tag?: string;
+  /** 二进制文件（tag 是显示文字，按语言变，判断用这个） */
+  binary?: boolean;
 }
 
 export function parseDiff(diff: string, fallbackPath: string): DFile[] {
@@ -42,15 +45,15 @@ export function parseDiff(diff: string, fallbackPath: string): DFile[] {
     const f = cur!;
     if (/^(index |similarity |dissimilarity |old mode |new mode )/.test(raw)) continue;
     if (raw.startsWith("new file mode")) {
-      f.tag = "新文件";
+      f.tag = tr("新文件", "New file");
       continue;
     }
     if (raw.startsWith("deleted file mode")) {
-      f.tag = "已删除";
+      f.tag = tr("已删除", "Deleted");
       continue;
     }
     if (raw.startsWith("rename from") || raw.startsWith("rename to")) {
-      f.tag = "重命名";
+      f.tag = tr("重命名", "Renamed");
       continue;
     }
     if (raw.startsWith("--- ") || raw.startsWith("+++ ")) {
@@ -60,7 +63,8 @@ export function parseDiff(diff: string, fallbackPath: string): DFile[] {
       continue;
     }
     if (raw.startsWith("Binary files")) {
-      f.tag = "二进制";
+      f.tag = tr("二进制", "Binary");
+      f.binary = true;
       continue;
     }
     const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(raw);

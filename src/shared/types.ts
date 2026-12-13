@@ -1,4 +1,5 @@
 import type { AcpAgentInput, AcpTestResult } from "./acp-agents.js";
+import { plural, tr } from "./i18n.js";
 // 界面和 Hub 共用的数据类型。这里只放纯类型和纯数据，渲染进程也会引用，不能 import 任何 Node 模块。
 import type { AgentState, Effort, ModelInfo, PermissionTier, Usage } from "../core/types.js";
 import type { ApiDetectInput, ApiDetectResult, ApiProviderInput, ApiProviderMeta, ApiProviderUsage, ApiTestInput, ApiTestResult } from "./api-providers.js";
@@ -413,7 +414,8 @@ export interface TaskUpdatePayload {
 }
 /** 改动清单卡的标题：不说「某某改了」，因为快照比对分不出是谁写的（老卡也按这个显示） */
 export function changesTitle(p: Pick<ArtifactPayload, "files">): string {
-  return `这一轮期间项目目录有 ${p.files?.length ?? 0} 个文件变化`;
+  const n = p.files?.length ?? 0;
+  return tr(`这一轮期间项目目录有 ${n} 个文件变化`, `${plural(n, "file")} changed in the project folder this turn`);
 }
 
 export interface ArtifactPayload {
@@ -993,6 +995,9 @@ export interface AiwgBridge {
   onUpdate(listener: (u: HubUpdate) => void): () => void;
   getTheme(): Promise<ThemeMode>;
   setTheme(mode: ThemeMode): Promise<void>;
+  /** 界面语言（主进程记在 ui.json 里，Hub 的群通知跟着它） */
+  getLang(): Promise<import("./i18n.js").Lang>;
+  setLang(lang: import("./i18n.js").Lang): Promise<void>;
   checkUpdates(): Promise<UpdateNotice[]>;
   openReleasePage(url: string): Promise<void>;
   /** 点了系统通知：跳到对应的群和消息 */
@@ -1006,13 +1011,14 @@ export interface WorktreeCleanup {
 }
 
 export const PERMISSION_ORDER: PermissionTier[] = ["readonly", "workspace", "exec"];
+// 界面进程按所选语言；主进程加载时总是中文（成员提示里用的就是这一份），Hub 在群里说的话要在用的时候 tr
 export const PERMISSION_LABEL: Record<PermissionTier, string> = {
-  readonly: "只读",
-  workspace: "写工作区",
-  exec: "写工作区 + 命令审批",
+  readonly: tr("只读", "Read-only"),
+  workspace: tr("写工作区", "Workspace write"),
+  exec: tr("写工作区 + 命令审批", "Workspace write + approved commands"),
 };
 export const DISPATCH_LABEL: Record<DispatchMode, string> = {
-  manual: "我亲手派",
-  confirm: "主持人提议，我确认",
-  auto: "主持人直接派",
+  manual: tr("我亲手派", "I assign"),
+  confirm: tr("主持人提议，我确认", "Host proposes, I confirm"),
+  auto: tr("主持人直接派", "Host assigns"),
 };

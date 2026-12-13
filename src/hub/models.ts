@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort, ModelInfo, ProviderAdapter } from "../core/types.js";
+import { tr } from "../shared/i18n.js";
 
 /** 手动加的模型：只有 id 必填，其余不填就照抄同家已发现模型的档位 */
 export interface ManualModel {
@@ -65,7 +66,7 @@ export class ModelRegistry {
 
   async add(providerId: string, model: ManualModel): Promise<void> {
     const id = model.id.trim();
-    if (!id) throw new Error("模型 id 不能为空");
+    if (!id) throw new Error(tr("模型 id 不能为空", "Model ID can't be empty"));
     const list = this.manualFor(providerId).filter((m) => m.id !== id);
     this.manual[providerId] = [...list, { ...model, id }];
     await this.save(providerId);

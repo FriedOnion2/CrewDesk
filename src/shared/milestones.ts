@@ -1,5 +1,6 @@
 // 「成果」栏：把群里已经落地的东西按时间收在一处——做完的任务、合并进主分支的改动、
 // 不建仓库时直接改好的文件、采纳了的讨论结论。只读现有记录，不另存。Hub 和界面的示例数据共用。
+import { tr } from "./i18n.js";
 import type { ArtifactPayload, Discussion, GroupEvent, Milestone, Task } from "./types.js";
 
 export function collectMilestones(input: { events: GroupEvent[]; tasks: Task[]; discussions: Discussion[] }): Milestone[] {
@@ -28,7 +29,7 @@ export function collectMilestones(input: { events: GroupEvent[]; tasks: Task[]; 
         memberId: e.memberId,
         at: e.createdAt,
         title: p.title,
-        detail: n === 1 ? p.files[0]!.path : `${p.files[0]!.path} 等 ${n} 个文件`,
+        detail: n === 1 ? p.files[0]!.path : tr(`${p.files[0]!.path} 等 ${n} 个文件`, `${p.files[0]!.path} and ${n - 1} more`),
       });
     }
   }
@@ -42,7 +43,7 @@ export function collectMilestones(input: { events: GroupEvent[]; tasks: Task[]; 
       memberId: t.ownerId,
       at: t.updatedAt,
       title: `${t.code}「${t.title}」`,
-      ...(t.acceptance ? { detail: `验收条件：${t.acceptance}` } : {}),
+      ...(t.acceptance ? { detail: tr(`验收条件：${t.acceptance}`, `Acceptance: ${t.acceptance}`) } : {}),
     });
   }
   for (const d of input.discussions) {
@@ -54,7 +55,7 @@ export function collectMilestones(input: { events: GroupEvent[]; tasks: Task[]; 
       topicId: d.topicId,
       memberId: null,
       at: d.adoptedAt,
-      title: `讨论「${d.question.slice(0, 60)}」`,
+      title: tr(`讨论「${d.question.slice(0, 60)}」`, `Discussion: “${d.question.slice(0, 60)}”`),
       detail: d.conclusion.slice(0, 300),
     });
   }

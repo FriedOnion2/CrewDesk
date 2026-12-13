@@ -1,3 +1,4 @@
+import { tr } from "../../../shared/i18n.js";
 // 轻量 Markdown：直接产出 React 元素，从不把成员的文字当 HTML 渲染。
 // 支持段落（保留单个换行）、标题、列表（可嵌套、任务勾选）、引用、分割线、表格、围栏代码（带复制和简单高亮）、
 // 行内代码、粗体、斜体、删除线、链接（只放行 http/https/mailto）、裸链接和 @ 提及。
@@ -211,7 +212,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function CopyButton({ text, label = "复制" }: { text: string; label?: string }) {
+export function CopyButton({ text, label = tr("复制", "Copy") }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
   return (
     <button
@@ -226,7 +227,7 @@ export function CopyButton({ text, label = "复制" }: { text: string; label?: s
       aria-label={label}
     >
       {done ? <ICheck size={14} /> : <ICopy size={14} />}
-      <span>{done ? "已复制" : label}</span>
+      <span>{done ? tr("已复制", "Copied") : label}</span>
     </button>
   );
 }
@@ -238,7 +239,7 @@ export function CodeBlock({ code: raw, lang, open }: { code: string; lang: strin
   return (
     <div className="md-pre">
       <div className="md-pre-head">
-        <span className="md-lang">{lang || "代码"}</span>
+        <span className="md-lang">{lang || tr("代码", "Code")}</span>
         {!open && <CopyButton text={code} />}
       </div>
       <pre>

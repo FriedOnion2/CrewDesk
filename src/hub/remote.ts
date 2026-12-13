@@ -5,7 +5,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
 import type { InboxItem } from "../shared/types.js";
-import { MOBILE_PAGE } from "./remote-page.js";
+import { tr } from "../shared/i18n.js";
+import { mobilePage } from "./remote-page.js";
 
 export interface RemoteItem extends InboxItem {
   groupId: string;
@@ -151,8 +152,8 @@ export class RemoteServer {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
-    if (!isPrivateAddress(ip)) return send(res, 403, { error: "只接受局域网里的设备" });
-    if (this.locked(ip)) return send(res, 429, { error: "认错次数太多，稍后再试" });
+    if (!isPrivateAddress(ip)) return send(res, 403, { error: tr("只接受局域网里的设备", "Only devices on the local network are accepted") });
+    if (this.locked(ip)) return send(res, 429, { error: tr("认错次数太多，稍后再试", "Too many failed attempts. Try again later.") });
     const url = new URL(req.url ?? "/", "http://x");
     try {
       // 页面：/m/<令牌>
@@ -160,20 +161,20 @@ export class RemoteServer {
       if (req.method === "GET" && page) {
         if (!sameToken(page[1]!, this.token)) {
           this.fail(ip);
-          return send(res, 404, { error: "链接已失效：在电脑上重新扫码" });
+          return send(res, 404, { error: tr("链接已失效：在电脑上重新扫码", "This link has expired. Scan the code again on the computer.") });
         }
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         });
-        res.end(MOBILE_PAGE);
+        res.end(mobilePage());
         return;
       }
-      if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: "没有这个页面" });
+      if (!url.pathname.startsWith("/api/")) return send(res, 404, { error: tr("没有这个页面", "Page not found") });
       const auth = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1] ?? "";
       if (!sameToken(auth, this.token)) {
         this.fail(ip);
-        return send(res, 401, { error: "链接已失效：在电脑上重新扫码" });
+        return send(res, 401, { error: tr("链接已失效：在电脑上重新扫码", "This link has expired. Scan the code again on the computer.") });
       }
       if (req.method === "GET" && url.pathname === "/api/inbox") {
         return send(res, 200, { items: await this.backend.items(), groups: this.backend.groups(), expiresAt: this.expiresAt });
@@ -183,7 +184,7 @@ export class RemoteServer {
         await this.act(body);
         return send(res, 200, { ok: true });
       }
-      return send(res, 404, { error: "没有这个接口" });
+      return send(res, 404, { error: tr("没有这个接口", "Unknown endpoint") });
     } catch (e) {
       return send(res, 400, { error: e instanceof Error ? e.message : String(e) });
     }
@@ -192,24 +193,33 @@ export class RemoteServer {
   private async act(a: RemoteAction): Promise<void> {
     if (a.action === "stop") {
       const g = this.backend.groups().find((x) => x.id === a.groupId);
-      if (!g) throw new Error("群不存在");
+      if (!g) throw new Error(tr("群不存在", "Group not found"));
       await this.backend.emergencyStop(g.id);
-      this.backend.log(g.id, "（手机）急停了本群");
+      this.backend.log(g.id, tr("（手机）急停了本群", "(Phone) Emergency-stopped this group"));
       return;
     }
     const item = (await this.backend.items()).find((x) => x.key === a.key);
-    if (!item) throw new Error("这件事已经处理过了");
+    if (!item) throw new Error(tr("这件事已经处理过了", "This has already been handled"));
     if (item.kind === "approval" && (a.action === "allow" || a.action === "deny")) {
       await this.backend.decideApproval(item.eventId!, a.action);
-      this.backend.log(item.groupId, `（手机）${a.action === "allow" ? "批准" : "拒绝"}了${item.memberName ? ` ${item.memberName} 的` : ""}请求：${item.title}`);
+      this.backend.log(
+        item.groupId,
+        tr(
+          `（手机）${a.action === "allow" ? "批准" : "拒绝"}了${item.memberName ? ` ${item.memberName} 的` : ""}请求：${item.title}`,
+          `(Phone) ${a.action === "allow" ? "Approved" : "Denied"} ${item.memberName ? `${item.memberName}'s ` : "a "}request: ${item.title}`,
+        ),
+      );
       return;
     }
     if (item.kind === "task" && (a.action === "confirm" || a.action === "reject")) {
       await this.backend.confirmTask(item.taskId!, a.action === "confirm");
-      this.backend.log(item.groupId, `（手机）${a.action === "confirm" ? "确认派出" : "撤回"}了 ${item.title}`);
+      this.backend.log(
+        item.groupId,
+        tr(`（手机）${a.action === "confirm" ? "确认派出" : "撤回"}了 ${item.title}`, `(Phone) ${a.action === "confirm" ? "Assigned" : "Withdrew"} ${item.title}`),
+      );
       return;
     }
-    throw new Error("手机上不能做这个操作，请到电脑上处理");
+    throw new Error(tr("手机上不能做这个操作，请到电脑上处理", "This can't be done from the phone. Handle it on the computer."));
   }
 }
 
@@ -219,12 +229,12 @@ function send(res: ServerResponse, code: number, body: unknown): void {
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
-  if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) throw new Error("只接受 JSON");
+  if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) throw new Error(tr("只接受 JSON", "Only JSON is accepted"));
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const c of req) {
     size += (c as Buffer).length;
-    if (size > MAX_BODY) throw new Error("请求太大");
+    if (size > MAX_BODY) throw new Error(tr("请求太大", "Request too large"));
     chunks.push(c as Buffer);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");

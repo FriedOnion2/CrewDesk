@@ -1,3 +1,5 @@
+import { tr } from "../../../shared/i18n.js";
+import { topicLabel } from "../util.js";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApprovalPayload, GroupEvent, GroupSnapshot, MemberRuntime, MessagePayload, SystemPayload } from "../../../shared/types.js";
 import { loadEarlier } from "../actions";
@@ -153,7 +155,7 @@ const Block = memo(function Block({
       <div className="blk me">
         <div className="me-head">
           <time title={fmtFull(t0)}>{fmtHM(t0)}</time>
-          <span>你</span>
+          <span>{tr("你", "You")}</span>
         </div>
         {row.units.map((u, i) => (
           <div key={unitKey(u)} className={cx("u me-u", isNew(u) && "enter")} data-evs={unitIds(u)}>
@@ -210,14 +212,14 @@ const Block = memo(function Block({
             {i === 0 && (
               <div className="head">
                 <span className="name">{w.name}</span>
-                {m && ctx.hostId === m.id && <IStar size={12} className="star" aria-label="主持人" />}
+                {m && ctx.hostId === m.id && <IStar size={12} className="star" aria-label={tr("主持人", "Host")} />}
                 {m && <VendorTag providerId={m.providerId} label={providerLabel(ctx.providers, m.providerId)} />}
                 {m && (
                   <span className="model">
                     {m.model} · {m.effort}
                   </span>
                 )}
-                {m?.removed && <Badge tone="mute">已离群</Badge>}
+                {m?.removed && <Badge tone="mute">{tr("已离群", "Left the group")}</Badge>}
                 {u.t === "stream" ? (
                   <span className="typing-label">{typingLabel(u.s.view)}</span>
                 ) : (
@@ -361,14 +363,14 @@ export function EventStream({ snap, topicId }: { snap: GroupSnapshot; topicId: s
           {events.length === 0 && typing.length === 0 ? (
             <div className="topic-empty">
               <div className="topic-empty-mark">#</div>
-              <h3>{topic?.discussionId ? "讨论马上开始" : `# ${topic?.name ?? ""} 还没有消息`}</h3>
-              <p>{topic?.discussionId ? "参与者会按轮次在这里发言，你说的话他们下一轮能看到。" : "在下面 @ 一位成员派活，或者输入 / 看看能用的命令。"}</p>
+              <h3>{topic?.discussionId ? tr("讨论马上开始", "The discussion is about to start") : tr(`# ${topic?.name ?? ""} 还没有消息`, `No messages in # ${topicLabel(topic?.name)} yet`)}</h3>
+              <p>{topic?.discussionId ? tr("参与者会按轮次在这里发言，你说的话他们下一轮能看到。", "Participants speak here in rounds; they'll see what you say in the next round.") : tr("在下面 @ 一位成员派活，或者输入 / 看看能用的命令。", "@ a member below to assign work, or type / to see the available commands.")}</p>
             </div>
           ) : (
             hasMore && (
               <div className="stream-top">
                 <button className="btn sm ghost" disabled={loading} onClick={() => void more()}>
-                  {loading ? "加载中…" : "加载更早的消息"}
+                  {loading ? tr("加载中…", "Loading…") : tr("加载更早的消息", "Load earlier messages")}
                 </button>
               </div>
             )
@@ -389,7 +391,7 @@ export function EventStream({ snap, topicId }: { snap: GroupSnapshot; topicId: s
       {newBelow && (
         <button className="jump" onClick={toBottom}>
           <IArrowDown size={14} />
-          有新消息
+          {tr("有新消息", "New messages")}
         </button>
       )}
     </div>

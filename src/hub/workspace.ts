@@ -4,6 +4,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { plural, tr } from "../shared/i18n.js";
 
 const IDENTITY = ["-c", "user.name=群匠", "-c", "user.email=ai-workgroup@localhost"];
 
@@ -55,12 +56,12 @@ export async function prepareProject(projectDir: string, opts: { commitExisting?
   const did: string[] = [];
   if (!existsSync(dir)) {
     await mkdir(dir, { recursive: true });
-    did.push("新建了目录");
+    did.push(tr("新建了目录", "created the directory"));
   }
   const inside = await git(dir, "rev-parse", "--is-inside-work-tree").catch(() => "false");
   if (inside !== "true") {
     await git(dir, "init", "-q");
-    did.push("执行了 git init");
+    did.push(tr("执行了 git init", "ran git init"));
   }
   const hasHead = await git(dir, "rev-parse", "--verify", "-q", "HEAD").then(
     () => true,
@@ -71,11 +72,11 @@ export async function prepareProject(projectDir: string, opts: { commitExisting?
     const files = opts.commitExisting ? await countFiles(dir, 1) : 0;
     if (files > 0) {
       await git(dir, "add", "-A");
-      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始提交：建群前已有的文件（群匠）"]);
-      did.push("把已有的文件做成了初始提交");
+      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", tr("初始提交：建群前已有的文件（群匠）", "Initial commit: files that existed before the group was created (CrewDesk)")]);
+      did.push(tr("把已有的文件做成了初始提交", "committed the existing files as the initial commit"));
     } else {
-      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", "初始化（群匠）"]);
-      did.push("补了一个空的初始提交");
+      await gitWithIdentity(dir, ["commit", "--allow-empty", "-q", "-m", tr("初始化（群匠）", "Initialize (CrewDesk)")]);
+      did.push(tr("补了一个空的初始提交", "added an empty initial commit"));
     }
   }
   return did;
@@ -372,15 +373,20 @@ export async function revertCommit(projectDir: string, commit: string, message: 
     () => true,
     () => false,
   );
-  if (!onBranch) throw new Error("要撤回的提交不在你现在的分支上（是不是切换过分支？），切回去再试");
+  if (!onBranch) throw new Error(
+      tr(
+        "要撤回的提交不在你现在的分支上（是不是切换过分支？），切回去再试",
+        "The commit to undo isn't on your current branch (did you switch branches?). Switch back and try again.",
+      ),
+    );
   try {
     await git(projectDir, "revert", "--no-commit", ...(merge ? ["-m", "1"] : []), commit);
     await gitWithIdentity(projectDir, ["commit", "-q", "--allow-empty", "-m", message]);
   } catch (e) {
     await git(projectDir, "revert", "--abort").catch(() => undefined);
     const msg = e instanceof Error ? e.message : String(e);
-    if (/would be overwritten|local changes|uncommitted|not uptodate/i.test(msg)) throw new Error("项目目录里有没提交的改动挡着，先提交或收起再撤回");
-    if (/conflict/i.test(msg)) throw new Error("撤回时有冲突（后来又改过这些地方），已退回原样，没有改动你的仓库");
+    if (/would be overwritten|local changes|uncommitted|not uptodate/i.test(msg)) throw new Error(tr("项目目录里有没提交的改动挡着，先提交或收起再撤回", "Uncommitted changes in the project folder are in the way. Commit or stash them, then undo the merge."));
+    if (/conflict/i.test(msg)) throw new Error(tr("撤回时有冲突（后来又改过这些地方），已退回原样，没有改动你的仓库", "Undoing hit conflicts (these places were changed again later). Rolled back; your repository was not changed."));
     throw e;
   }
   return git(projectDir, "rev-parse", "HEAD");
@@ -498,7 +504,8 @@ function runScript(command: string, cwd: string, env: Record<string, string>, ti
     };
     const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...process.env, ...env } });
     const timer = setTimeout(() => {
-      keep(`\n（${Math.round(timeoutMs / 60_000)} 分钟还没跑完，停掉了）`);
+      const min = Math.round(timeoutMs / 60_000);
+      keep(tr(`\n（${min} 分钟还没跑完，停掉了）`, `\n(Still running after ${plural(min, "minute")}; stopped)`));
       if (process.platform === "win32" && child.pid) spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true }).on("error", () => undefined);
       else child.kill("SIGKILL");
     }, timeoutMs);
@@ -565,10 +572,10 @@ export async function worktreeBusyReason(projectDir: string, wt: ProjectWorktree
   if (!existsSync(wt.path)) return null;
   const skip = (await localFiles(wt.path)).map((p) => `:(exclude,literal)${p}`);
   const dirty = await gitRaw(wt.path, ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", ...skip]).catch(() => "");
-  if (wt.kind === "rw" && dirty.split("\0").some(Boolean)) return "有没提交的改动";
+  if (wt.kind === "rw" && dirty.split("\0").some(Boolean)) return tr("有没提交的改动", "Has uncommitted changes");
   if (wt.kind === "rw" && wt.branch) {
     const ahead = Number(await git(resolve(projectDir), "rev-list", "--count", `HEAD..${wt.branch}`).catch(() => "1"));
-    if (ahead > 0) return `分支 ${wt.branch} 上还有 ${ahead} 个没合并的提交`;
+    if (ahead > 0) return tr(`分支 ${wt.branch} 上还有 ${ahead} 个没合并的提交`, `Branch ${wt.branch} has ${plural(ahead, "unmerged commit")}`);
   }
   return null;
 }
