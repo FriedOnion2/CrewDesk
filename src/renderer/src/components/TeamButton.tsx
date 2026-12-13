@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { GroupSnapshot, PromptReceipt, TeamNote, UsageBucket } from "../../../shared/types.js";
+import type { GroupSnapshot, PromptReceipt, TeamNote, UsageBucket, UsageReport } from "../../../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, REASONS } from "../../../shared/team.js";
 import { confirmDialog, fire, hub, jumpToRef } from "../actions";
 import { useApp } from "../store";
@@ -7,11 +7,11 @@ import { fmtTokens, memberName } from "../util";
 import { Modal } from "./common";
 import { IUsers } from "./icons";
 
-function UsageTable({ rows }: { rows: [string, UsageBucket][] }) {
+function UsageTable({ rows, keepOrder }: { rows: [string, UsageBucket][]; keepOrder?: boolean }) {
   if (!rows.length) return <p className="hint">暂无记录。完成一轮后自动更新。</p>;
   return <table className="team-table">
     <thead><tr>{["名称", "轮次", "输入", "输出", "缓存读取", "提示字数"].map((v) => <th key={v}>{v}</th>)}</tr></thead>
-    <tbody>{rows.sort((a, b) => b[1].output - a[1].output).map(([name, v]) =>
+    <tbody>{(keepOrder ? rows : rows.sort((a, b) => b[1].output - a[1].output)).map(([name, v]) =>
       <tr key={name}><td>{name}</td><td>{v.turns}</td>
         {[v.input, v.output, v.cached, v.promptChars].map((n, i) =>
           <td key={i} title={n < 0 ? "旧版未记录" : n.toLocaleString()}>{n < 0 ? "—" : fmtTokens(n)}</td>)}
@@ -19,10 +19,53 @@ function UsageTable({ rows }: { rows: [string, UsageBucket][] }) {
   </table>;
 }
 
+const TASK_STATUS: Record<string, string> = {
+  todo: "待办", doing: "进行中", blocked: "卡住", review: "待验收", done: "完成", cancelled: "已取消", deleted: "已删除",
+};
+
+/** 每轮记录（v0.1.29 起）按任务、按天汇总 */
+function TurnLogView({ snap }: { snap: GroupSnapshot }) {
+  const [report, setReport] = useState<UsageReport | null>(null);
+  const turns = snap.runtimes.reduce((n, r) => n + r.turns, 0);
+  useEffect(() => {
+    let live = true;
+    void hub("usageReport", snap.group.id).then((r) => { if (live) setReport(r); }).catch(() => {});
+    return () => { live = false; };
+  }, [snap.group.id, turns, snap.tasks.length]);
+  if (!report) return null;
+  if (!report.since) return <>
+    <h3>按任务</h3>
+    <p className="hint">每轮记一条用量（v0.1.29 起）。还没有记录，完成一轮后自动更新。</p>
+  </>;
+  const onTasks = report.total.input - report.untasked.input;
+  const share = report.total.input ? Math.round((onTasks / report.total.input) * 100) : 0;
+  const cell = (v: number, key: string) => <td key={key} title={v.toLocaleString()}>{fmtTokens(v)}</td>;
+  return <>
+    <h3>按任务</h3>
+    <p className="hint">
+      从 {new Date(report.since).toLocaleString()} 起每轮记一条，共 {report.total.turns} 轮，其中 {report.total.turns - report.untasked.turns} 轮算到了任务上，占输入的 {share}%。
+      没有为任务叫醒的轮次，算到这一轮改过状态的任务；都没有时，算到成员手上唯一在做或在验收的任务，记为推断。送审超过 1 次说明返工过。缓存可能已计入输入，口径因接入而异。
+    </p>
+    {report.tasks.length ? <table className="team-table">
+      <thead><tr>{["任务", "状态", "轮次", "输入", "输出", "缓存读取", "送审", "成员"].map((v) => <th key={v}>{v}</th>)}</tr></thead>
+      <tbody>{[...report.tasks].sort((a, b) => b.input - a.input).map((t) =>
+        <tr key={t.taskId}>
+          <td title={t.title}>{t.code} {t.title}</td>
+          <td>{TASK_STATUS[t.status] ?? t.status}</td>
+          <td title={t.guessed ? `其中 ${t.guessed} 轮是推断的` : undefined}>{t.turns}{t.guessed ? `（推断 ${t.guessed}）` : ""}</td>
+          {cell(t.input, "i")}{cell(t.output, "o")}{cell(t.cached, "c")}
+          <td>{t.reviews}</td>
+          <td>{t.members.join("、")}</td>
+        </tr>)}</tbody>
+    </table> : <p className="hint">还没有算到任务上的轮次。</p>}
+    <h3>按天</h3>
+    <UsageTable rows={report.days.map((d) => [d.day, d] as [string, UsageBucket])} keepOrder />
+  </>;
+}
+
 function UsageView({ snap }: { snap: GroupSnapshot }) {
   const byMember: [string, UsageBucket][] = [];
   const byReason = new Map<string, UsageBucket>();
-  const byTask = new Map<string, UsageBucket>();
   function merge(map: Map<string, UsageBucket>, name: string, stats: UsageBucket) {
     const total = map.get(name) ?? { turns: 0, input: 0, output: 0, cached: 0, promptChars: 0, unknown: 0 };
     for (const k of Object.keys(total) as (keyof UsageBucket)[]) total[k] += stats[k];
@@ -33,10 +76,6 @@ function UsageView({ snap }: { snap: GroupSnapshot }) {
     byMember.push([memberName(snap.members, rt.memberId), { turns: rt.turns, input: inputTokens ?? 0, output: outputTokens ?? 0,
       cached: cachedInputTokens ?? 0, promptChars: -1, unknown: 0 }]);
     for (const [k, b] of Object.entries(rt.breakdown?.reasons ?? {})) merge(byReason, REASONS[k] ?? k, b);
-    for (const [id, b] of Object.entries(rt.breakdown?.tasks ?? {})) {
-      const t = snap.tasks.find((task) => task.id === id);
-      merge(byTask, t ? `${t.code} ${t.title}` : id, b);
-    }
   }
   const missing = [...byReason.values()].reduce((sum, v) => sum + v.unknown, 0);
   return <>
@@ -46,9 +85,7 @@ function UsageView({ snap }: { snap: GroupSnapshot }) {
     <h3>按唤醒原因</h3>
     <p className="hint">以下从升级后开始统计。提示字数仅指群匠构造的提示。{missing > 0 && `其中 ${missing} 轮没有完整用量，合计仅含已上报部分。`}</p>
     <UsageTable rows={[...byReason]} />
-    <h3>按任务</h3>
-    <p className="hint">只统计直接派活、返工和验收轮次，属于上表中的一部分。</p>
-    <UsageTable rows={[...byTask]} />
+    <TurnLogView snap={snap} />
   </>;
 }
 

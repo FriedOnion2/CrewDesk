@@ -62,6 +62,55 @@ export interface UsageBreakdown {
   tasks: Record<string, UsageBucket>;
 }
 
+/** 每轮一条的用量记录（v0.1.29 起） */
+export interface TurnLog {
+  groupId: string;
+  memberId: string;
+  /** 这一轮算到哪个任务上；没有就是 null */
+  taskId: string | null;
+  /** 怎么算上的：wake 因这个任务被叫醒（派活、返工、验收）；update 这一轮改过它的状态；doing 手上只有这一个在做或在验收的任务（推断） */
+  taskVia: "wake" | "update" | "doing" | null;
+  /** 唤醒原因（REASONS 的键） */
+  reason: string;
+  startedAt: number;
+  endedAt: number;
+  outcome: "ok" | "failed" | "timeout" | "interrupted" | "retried";
+  input: number;
+  output: number;
+  cached: number;
+  /** 接入方式报了完整的输入和输出 */
+  reported: boolean;
+  promptChars: number;
+  /** 这一轮调了几次工具 */
+  tools: number;
+}
+
+/** 用量分析里按任务的一行 */
+export interface TaskUsageRow extends UsageBucket {
+  taskId: string;
+  code: string;
+  title: string;
+  status: TaskStatus | "cancelled" | "deleted";
+  /** 其中按「手上唯一在做的任务」推断算上的轮次 */
+  guessed: number;
+  /** 提交验收（标为待验收）的次数；多于 1 次说明返工过 */
+  reviews: number;
+  /** 参与过的成员名 */
+  members: string[];
+}
+
+/** 用量分析（每轮记录汇总） */
+export interface UsageReport {
+  /** 最早一条记录的时间；还没有记录时为 null */
+  since: number | null;
+  total: UsageBucket;
+  /** 没算到任何任务上的轮次 */
+  untasked: UsageBucket;
+  /** 按本机日期，新的在前，最多 30 天 */
+  days: (UsageBucket & { day: string })[];
+  tasks: TaskUsageRow[];
+}
+
 /** 群 = 项目 */
 export interface Group {
   id: string;
@@ -688,6 +737,8 @@ export interface HubApi {
   createGroup(input: CreateGroupInput): Promise<Group>;
   getSnapshot(groupId: string): Promise<GroupSnapshot>;
   lastPrompt(groupId: string, memberId: string): Promise<PromptReceipt | null>;
+  /** 用量分析：每轮记录按任务、按天汇总 */
+  usageReport(groupId: string): Promise<UsageReport>;
   /** 往前翻历史：某话题里 id 小于 beforeId 的最多 limit 条 */
   loadEarlier(groupId: string, topicId: string, beforeId: number, limit?: number): Promise<GroupEvent[]>;
   /** 搜群记录：按关键词（或 #序号）和发言人找，新的在前 */

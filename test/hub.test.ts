@@ -1440,6 +1440,41 @@ test("团队协作：执行与验收轮次分别入账，旧累计不覆盖，�
   } finally { await hub.close(); }
 });
 
+test("每轮用量：派活、改状态、手上在做的任务都算到任务上，送审次数和按天汇总", async () => {
+  const adapter = new FakeAdapter();
+  let round = 0;
+  adapter.scripts.set("Maker", async (c) => {
+    round++;
+    if (round === 1) await c.tool("update_task", { taskId: "T-1", status: "doing" });
+    if (round === 3) await c.tool("update_task", { taskId: "T-1", status: "review", note: "产物在 out.md" });
+  });
+  const { hub, group, idOf, topicId } = await setup([draft("Maker")], { adapter, useGit: false });
+  const turns = () => hub.store.getMemberState(idOf("Maker")).turns;
+  try {
+    assert.equal((await hub.usageReport(group.id)).since, null);
+    const t = await hub.createTask(group.id, { title: "记账", topicId, ownerId: idOf("Maker"), scopeGlobs: [], acceptance: "" });
+    await waitFor(() => turns() === 1, 5000, "派活这一轮");
+    for (const [i, text] of ["@Maker 进度怎样", "@Maker 可以交了", "@Maker 闲聊一句"].entries()) {
+      await hub.sendMessage(group.id, topicId, text);
+      await waitFor(() => turns() === i + 2, 5000, text);
+    }
+    await waitFor(() => hub.store.listTurnLogs(group.id).length === 4, 5000, "四条记录");
+    const logs = hub.store.listTurnLogs(group.id);
+    // 派活叫醒 → 手上只有它在做（推断）→ 这一轮把它交了验收 → 交完以后的闲聊不算任务
+    assert.deepEqual(logs.map((l) => [l.taskVia, l.reason, l.outcome]), [["wake", "task", "ok"], ["doing", "message", "ok"], ["update", "message", "ok"], [null, "message", "ok"]]);
+    assert.deepEqual(logs.map((l) => l.taskId), [t.id, t.id, t.id, null]);
+    assert.ok(logs.every((l) => l.input === 100 && l.output === 10 && l.reported && l.memberId === idOf("Maker") && l.endedAt >= l.startedAt));
+    const r = await hub.usageReport(group.id);
+    assert.equal(r.total.turns, 4);
+    assert.equal(r.untasked.turns, 1);
+    assert.equal(r.days.length, 1);
+    assert.equal(r.days[0]!.input, 400);
+    const row = r.tasks.find((x) => x.taskId === t.id)!;
+    assert.deepEqual([row.code, row.status, row.turns, row.guessed, row.reviews, row.input, row.output], ["T-1", "review", 3, 1, 1, 300, 30]);
+    assert.deepEqual(row.members, ["Maker"]);
+  } finally { await hub.close(); }
+});
+
 test("核心规则独立于记忆预算，SPEC 同长度更新、缺失拦截与撤回", async () => {
   const { hub, group, topicId, idOf, adapter, events } = await setup([draft("Reader")], { useGit: false });
   const id = idOf("Reader");

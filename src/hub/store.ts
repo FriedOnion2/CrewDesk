@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite";
 import type { Usage } from "../core/types.js";
-import type { Card, Discussion, EventKind, EventPayload, Group, GroupEvent, Member, Role, Task, Topic } from "../shared/types.js";
+import type { Card, Discussion, EventKind, EventPayload, Group, GroupEvent, Member, Role, Task, Topic, TurnLog } from "../shared/types.js";
 import { withRoleIds } from "../shared/roles.js";
 
 /** 成员的会话状态：CLI 会话 ID、已读到的事件、累计用量 */
@@ -30,7 +30,7 @@ export interface MemberState {
   context?: { used: number; window?: number; warned?: boolean };
 }
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 // 部分索引与查询共用条件。这里只粗筛，过期时间、展示等仍由 Hub 判断。
 const notices = "kind IN ('message','system','task_update')";
@@ -105,6 +105,24 @@ export class Store {
       CREATE INDEX IF NOT EXISTS events_by_group ON events (group_id, id, kind);
       CREATE INDEX IF NOT EXISTS messages_by_topic ON events (group_id, topic_id, id) WHERE kind = 'message';
       CREATE INDEX IF NOT EXISTS group_files ON events (group_id, id) WHERE ${fileCandidate};
+      CREATE TABLE IF NOT EXISTS turn_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        task_id TEXT,
+        task_via TEXT,
+        reason TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER NOT NULL,
+        outcome TEXT NOT NULL,
+        input INTEGER NOT NULL,
+        output INTEGER NOT NULL,
+        cached INTEGER NOT NULL,
+        reported INTEGER NOT NULL,
+        prompt_chars INTEGER NOT NULL,
+        tools INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS turn_log_by_group ON turn_log (group_id, started_at);
       PRAGMA user_version = ${SCHEMA_VERSION};
     `);
   }
@@ -243,6 +261,46 @@ export class Store {
     this.db
       .prepare("INSERT INTO member_state (member_id, json) VALUES (?, ?) ON CONFLICT(member_id) DO UPDATE SET json = excluded.json")
       .run(s.memberId, JSON.stringify(s));
+  }
+
+  // ---------- 每轮用量 ----------
+
+  addTurnLog(r: TurnLog): void {
+    this.db
+      .prepare(
+        "INSERT INTO turn_log (group_id, member_id, task_id, task_via, reason, started_at, ended_at, outcome, input, output, cached, reported, prompt_chars, tools) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools);
+  }
+
+  listTurnLogs(groupId: string, since = 0): TurnLog[] {
+    const rows = this.db.prepare("SELECT * FROM turn_log WHERE group_id = ? AND started_at >= ? ORDER BY id").all(groupId, since) as Record<string, string | number | null>[];
+    return rows.map((r) => ({
+      groupId: String(r.group_id),
+      memberId: String(r.member_id),
+      taskId: r.task_id === null ? null : String(r.task_id),
+      taskVia: (r.task_via ?? null) as TurnLog["taskVia"],
+      reason: String(r.reason),
+      startedAt: Number(r.started_at),
+      endedAt: Number(r.ended_at),
+      outcome: String(r.outcome) as TurnLog["outcome"],
+      input: Number(r.input),
+      output: Number(r.output),
+      cached: Number(r.cached),
+      reported: !!r.reported,
+      promptChars: Number(r.prompt_chars),
+      tools: Number(r.tools),
+    }));
+  }
+
+  /** 每个任务编号被标为待验收的次数（提交验收几次） */
+  reviewSubmissions(groupId: string): Map<string, number> {
+    const rows = this.db
+      .prepare(
+        "SELECT json_extract(payload, '$.taskId') AS code, count(*) AS n FROM events WHERE group_id = ? AND kind = 'task_update' AND json_extract(payload, '$.status') = 'review' GROUP BY code",
+      )
+      .all(groupId) as { code: string | null; n: number }[];
+    return new Map(rows.filter((r) => r.code).map((r) => [String(r.code), Number(r.n)]));
   }
 
   // ---------- 事件 ----------

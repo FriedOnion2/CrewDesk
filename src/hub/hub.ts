@@ -37,6 +37,10 @@ import {
   type Group,
   type GroupEvent,
   type GroupSnapshot,
+  type TaskUsageRow,
+  type TurnLog,
+  type UsageBucket,
+  type UsageReport,
   type HubApi,
   type HubUpdate,
   type Member,
@@ -58,7 +62,7 @@ import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
-import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost } from "./runner.js";
+import { branchFor, localDay, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -1171,6 +1175,73 @@ export class Hub implements HubApi, RunnerHost {
       return [byId, ...hits.filter((e) => e.id !== byId.id)].slice(0, limit);
     }
     return hits;
+  }
+
+  taskForTurn(m: Member, req: WakeRequest, touched: string[]): { taskId: string | null; via: TurnLog["taskVia"] } {
+    if (req.taskId) return { taskId: req.taskId, via: "wake" };
+    const last = touched.at(-1);
+    if (last) return { taskId: last, via: "update" };
+    const mine = this.store
+      .listTasks(m.groupId)
+      .filter((t) => !t.cancelled && !t.proposed && ((t.ownerId === m.id && t.status === "doing") || (t.reviewerId === m.id && t.status === "review")));
+    return mine.length === 1 ? { taskId: mine[0]!.id, via: "doing" } : { taskId: null, via: null };
+  }
+
+  async usageReport(groupId: string): Promise<UsageReport> {
+    this.group(groupId);
+    const logs = this.store.listTurnLogs(groupId);
+    const tasks = new Map(this.store.listTasks(groupId).map((t) => [t.id, t]));
+    const reviews = this.store.reviewSubmissions(groupId);
+    const empty = (): UsageBucket => ({ turns: 0, unknown: 0, input: 0, output: 0, cached: 0, promptChars: 0 });
+    const add = (b: UsageBucket, l: TurnLog) => {
+      b.turns += 1;
+      b.unknown += l.reported ? 0 : 1;
+      b.input += l.input;
+      b.output += l.output;
+      b.cached += l.cached;
+      b.promptChars += l.promptChars;
+    };
+    const total = empty();
+    const untasked = empty();
+    const days = new Map<string, UsageBucket & { day: string }>();
+    const rows = new Map<string, TaskUsageRow & { names: Set<string> }>();
+    for (const l of logs) {
+      add(total, l);
+      const day = localDay(new Date(l.startedAt));
+      let d = days.get(day);
+      if (!d) days.set(day, (d = { day, ...empty() }));
+      add(d, l);
+      if (!l.taskId) {
+        add(untasked, l);
+        continue;
+      }
+      let r = rows.get(l.taskId);
+      if (!r) {
+        const t = tasks.get(l.taskId);
+        r = {
+          taskId: l.taskId,
+          code: t?.code ?? "?",
+          title: t?.title ?? "（已删除的任务）",
+          status: !t ? "deleted" : t.cancelled ? "cancelled" : t.status,
+          guessed: 0,
+          reviews: t ? (reviews.get(t.code) ?? 0) : 0,
+          members: [],
+          names: new Set(),
+          ...empty(),
+        };
+        rows.set(l.taskId, r);
+      }
+      add(r, l);
+      if (l.taskVia === "doing") r.guessed += 1;
+      r.names.add(this.nameOf(l.memberId));
+    }
+    return {
+      since: logs[0]?.startedAt ?? null,
+      total,
+      untasked,
+      days: [...days.values()].sort((a, b) => (a.day < b.day ? 1 : -1)).slice(0, 30),
+      tasks: [...rows.values()].map(({ names, ...r }) => ({ ...r, members: [...names] })),
+    };
   }
 
   async lastPrompt(groupId: string, memberId: string) {
@@ -3259,6 +3330,7 @@ export class Hub implements HubApi, RunnerHost {
     } else if (args.status === "done" && note) next.evidence = note;
     this.store.saveTask(next);
     this.emit({ type: "task", task: next });
+    if (r.turn) (r.turn.touched ??= []).push(t.id);
     const req = r.turn?.req;
     const ev = this.appendEvent({
       groupId: t.groupId,

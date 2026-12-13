@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -101,6 +101,12 @@ interface TurnCtx {
   approvalSince?: number;
   /** 这一轮之前已经等批准等了多久（毫秒，不含正在等的这次） */
   approvalMs?: number;
+  /** 这一轮开始的时间 */
+  startedAt: number;
+  /** 这一轮各次 turn_end 报的用量合计；一次都没报就是 undefined */
+  usage?: { input: number; output: number; cached: number; complete: boolean };
+  /** 这一轮用 update_task 改过的任务 id（按先后） */
+  touched?: string[];
 }
 
 /** 运行器需要 Hub 提供的东西 */
@@ -142,6 +148,8 @@ export interface RunnerHost {
   turnLimits(g: Group): { turnMs: number; approvalWaitMaxMs: number };
   /** 为某个任务叫醒的一轮超时或出错了、任务还没做完：Hub 决定提醒你还是再叫一次 */
   taskTurnAborted(m: Member, taskId: string, why: "timeout" | "error"): void;
+  /** 这一轮的用量算到哪个任务上 */
+  taskForTurn(m: Member, req: WakeRequest, touched: string[]): { taskId: string | null; via: TurnLog["taskVia"] };
 }
 
 const STREAM_THROTTLE_MS = 120;
@@ -545,7 +553,7 @@ export class MemberRunner {
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false };
+      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, failed: false, interrupted: false, startedAt: Date.now() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -712,15 +720,46 @@ export class MemberRunner {
   }
 
   private clearTurn(): void {
+    // 自动重试前丢掉这一轮：已经报过的用量照样记一条
+    if (this.turn?.usage) this.logTurn(this.turn, "retried");
     if (this.turnTimer) clearTimeout(this.turnTimer);
     this.turnTimer = undefined;
     this.turn = undefined;
+  }
+
+  /** 每轮记一条用量。任务按「为它叫醒 → 这一轮改过它的状态 → 手上唯一在做的任务」归属 */
+  private logTurn(t: TurnCtx, outcome: TurnLog["outcome"]): void {
+    // 没发出去就失败了（准备阶段出错）：不算一轮
+    if (outcome === "failed" && !t.usage && t.toolEvents.size === 0 && !t.posted) return;
+    try {
+      const m = this.member;
+      const { taskId, via } = this.host.taskForTurn(m, t.req, t.touched ?? []);
+      this.host.store.addTurnLog({
+        groupId: m.groupId,
+        memberId: m.id,
+        taskId,
+        taskVia: via,
+        reason: t.req.review ? "review" : t.req.kind ?? "other",
+        startedAt: t.startedAt,
+        endedAt: Date.now(),
+        outcome,
+        input: t.usage?.input ?? 0,
+        output: t.usage?.output ?? 0,
+        cached: t.usage?.cached ?? 0,
+        reported: !!t.usage?.complete,
+        promptChars: t.promptChars,
+        tools: t.toolEvents.size,
+      });
+    } catch {
+      // 记账失败（比如正在关软件）不影响干活
+    }
   }
 
   private async finishTurn(): Promise<void> {
     const t = this.turn;
     if (!t) return;
     this.turn = undefined;
+    this.logTurn(t, t.timedOut ? "timeout" : t.failed ? "failed" : t.interrupted ? "interrupted" : "ok");
     if (this.streamTimer) clearTimeout(this.streamTimer);
     this.streamTimer = undefined;
     const m = this.member;
@@ -1107,6 +1146,13 @@ export class MemberRunner {
       }
       case "turn_end": {
         const u = ev.usage;
+        if (t) {
+          const sum = (t.usage ??= { input: 0, output: 0, cached: 0, complete: true });
+          sum.input += u?.inputTokens ?? 0;
+          sum.output += u?.outputTokens ?? 0;
+          sum.cached += u?.cachedInputTokens ?? 0;
+          if (u?.inputTokens == null || u.outputTokens == null) sum.complete = false;
+        }
         const stats = this.state.breakdown ??= { reasons: {}, tasks: {} };
         const key = req?.review ? "review" : req?.kind ?? "other";
         const chars = t?.promptChars ?? 0;

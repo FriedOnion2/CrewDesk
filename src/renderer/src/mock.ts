@@ -16,6 +16,7 @@ import {
 } from "../../shared/api-providers.js";
 import type {
   ThemeMode,
+  UsageReport,
   RemoteStatus,
   HandOffInput,
   InboxItem,
@@ -770,6 +771,10 @@ class MockHub implements HubApi {
     return clone(g);
   }
   async lastPrompt() { return null; }
+  async usageReport(): Promise<UsageReport> {
+    const empty = { turns: 0, unknown: 0, input: 0, output: 0, cached: 0, promptChars: 0 };
+    return { since: null, total: empty, untasked: { ...empty }, days: [], tasks: [] };
+  }
   async getSnapshot(groupId: string): Promise<GroupSnapshot> {
     const group = this.getGroup(groupId);
     const topics = this.topics.filter((t) => t.groupId === groupId);
