@@ -95,6 +95,12 @@ interface TurnCtx {
   thinking: string;
   toolEvents: Map<string, number>;
   timedOut: boolean;
+  /** 正在等你批准的请求数；等批准的时间不算进这一轮的时限 */
+  approvalsOpen?: number;
+  /** 这一次开始等批准的时间 */
+  approvalSince?: number;
+  /** 这一轮之前已经等批准等了多久（毫秒，不含正在等的这次） */
+  approvalMs?: number;
 }
 
 /** 运行器需要 Hub 提供的东西 */
@@ -132,6 +138,10 @@ export interface RunnerHost {
   portBaseOf(m: Member): number | undefined;
   /** 新建的 worktree：复制 .env 一类文件、跑准备命令，在群里说一声 */
   prepareWorktree(m: Member, cwd: string): Promise<void>;
+  /** 一轮的时限（毫秒）；等你批准的时间不算在内，但最多多等 approvalWaitMaxMs */
+  turnLimits(g: Group): { turnMs: number; approvalWaitMaxMs: number };
+  /** 为某个任务叫醒的一轮超时或出错了、任务还没做完：Hub 决定提醒你还是再叫一次 */
+  taskTurnAborted(m: Member, taskId: string, why: "timeout" | "error"): void;
 }
 
 const STREAM_THROTTLE_MS = 120;
@@ -340,6 +350,28 @@ export class MemberRunner {
     return hit(this.turn?.req) || this.queue.some(hit);
   }
 
+  /** 排着或正在跑这个任务的（不是验收的）唤醒 */
+  hasTaskWake(taskId: string): boolean {
+    const hit = (q: WakeRequest | undefined) => !!q && !q.review && q.taskId === taskId;
+    return hit(this.turn?.req) || this.queue.some(hit);
+  }
+
+  /** 这一轮有个请求开始等你批准：返回这一轮的记号，批完时交回 approvalClosed */
+  approvalOpened(): object | undefined {
+    const t = this.turn;
+    if (!t) return undefined;
+    if (!t.approvalsOpen) t.approvalSince = Date.now();
+    t.approvalsOpen = (t.approvalsOpen ?? 0) + 1;
+    return t;
+  }
+
+  approvalClosed(token: object | undefined): void {
+    const t = this.turn;
+    if (!t || t !== token || !t.approvalsOpen) return;
+    t.approvalsOpen -= 1;
+    if (!t.approvalsOpen) t.approvalMs = (t.approvalMs ?? 0) + Date.now() - (t.approvalSince ?? Date.now());
+  }
+
   isTurnForTask(taskId: string): boolean {
     return this.turn?.req.taskId === taskId;
   }
@@ -533,13 +565,32 @@ export class MemberRunner {
         manualApproval: core.some((n) => n.manualApproval),
       };
       this.lastPrompt = receipt;
-      const limitMs = Math.max(1, group.turnTimeoutMin) * 60_000;
-      this.turnTimer = setTimeout(() => {
-        if (!this.turn) return;
-        this.turn.timedOut = true;
-        this.system(`${m.name} 这一轮超过 ${group.turnTimeoutMin} 分钟，已自动打断`, "warn", req.topicId);
+      // 时限只算干活的时间：等你批准时停表（最多多等 approvalWaitMaxMs），批完接着算
+      const { turnMs, approvalWaitMaxMs } = this.host.turnLimits(group);
+      const ctx = this.turn;
+      const startedAt = Date.now();
+      const check = (): void => {
+        if (this.turn !== ctx) return;
+        const now = Date.now();
+        const waiting = ctx.approvalsOpen ? now - (ctx.approvalSince ?? now) : 0;
+        const waited = (ctx.approvalMs ?? 0) + waiting;
+        const left = startedAt + turnMs + Math.min(waited, approvalWaitMaxMs) - now;
+        if (left > 0) {
+          this.turnTimer = setTimeout(check, Math.max(left, 50));
+          return;
+        }
+        ctx.timedOut = true;
+        const min = (ms: number) => Math.max(1, Math.round(ms / 60_000));
+        this.system(
+          waiting && waited >= approvalWaitMaxMs
+            ? `${m.name} 等你批准等了 ${min(waited)} 分钟没人处理，已打断这一轮`
+            : `${m.name} 这一轮超过 ${group.turnTimeoutMin} 分钟，已自动打断${waited >= 60_000 ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`,
+          "warn",
+          req.topicId,
+        );
         void session.interrupt().catch(() => undefined);
-      }, limitMs);
+      };
+      this.turnTimer = setTimeout(check, turnMs);
       try {
         await session.sendTurn(prompt, span);
         receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
@@ -762,6 +813,10 @@ export class MemberRunner {
     this.turnScope = null;
     // 工作区快照和 diff 卡都生成后再交给验收人或下一位负责人。
     if (!this.disposed) for (const run of t.afterWork ?? []) run();
+    // 为任务叫醒的一轮超时或出错：任务还挂着「进行中」，交给 Hub 提醒或再叫一次（你手动打断的不算）
+    if ((t.timedOut || t.failed) && t.req.taskId && !t.req.review && !this.disposed) {
+      this.host.taskTurnAborted(m, t.req.taskId, t.timedOut ? "timeout" : "error");
+    }
     if (this.requeueCurrent) {
       this.requeueCurrent = false;
       this.queue.unshift({

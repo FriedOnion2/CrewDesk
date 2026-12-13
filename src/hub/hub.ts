@@ -131,7 +131,12 @@ export interface HubOptions {
   /** 测试用：继承模式下成员会读哪些本机配置文件（默认按接入方式找 ~/.codex、~/.claude） */
   personalConfigFiles?: (providerId: string) => string[];
   ccHome?: string;
+  /** 测试用：一轮时限里的「一分钟」有多长（默认 60 秒） */
+  turnMinuteMs?: number;
 }
+
+/** 等你批准最多不计时多久（分钟）：超过就算这一轮超时 */
+const APPROVAL_WAIT_MAX_MIN = 120;
 
 /** 简单的计数信号量：先到先得 */
 class Slots {
@@ -234,6 +239,8 @@ export class Hub implements HubApi, RunnerHost {
   private readonly listeners = new Set<(u: HubUpdate) => void>();
   private readonly cliApprovals = new Map<number, { runner: MemberRunner; requestId: string }>();
   private readonly mcpApprovals = new Map<number, (d: "allow" | "deny") => void>();
+  /** 还没批的请求是哪位成员哪一轮发的：批完告诉它接着计时 */
+  private readonly approvalTurns = new Map<number, { runner: MemberRunner; token: object | undefined }>();
   /** 每条消息链（rootId）因为任务完成或卡住叫醒过主持人几次 */
   private readonly hostTaskWakes = new Map<number, number>();
   /** 主持人 @ 了成员、正等它们回复的那几条（键是主持人那条消息的 id） */
@@ -323,6 +330,8 @@ export class Hub implements HubApi, RunnerHost {
   private specSized = new Map<string, string>();
   /** 没人能接压缩任务时已经提醒过的群（本次运行只提醒一次） */
   private specCompactWarned = new Set<string>();
+  /** 本次运行已经自动再叫过一次的压缩任务 */
+  private specCompactRetried = new Set<string>();
 
   /**
    * SPEC.md 超过 8000 字：派一个「压缩 SPEC.md」任务给主持人；主持人不能写就派给第一个能写、没暂停的成员。
@@ -332,7 +341,15 @@ export class Hub implements HubApi, RunnerHost {
     if (spec.length <= MAX_SPEC_CHARS || g.frozen) return;
     const now = Date.now();
     const prev = this.store.listTasks(g.id).filter((t) => t.title.startsWith(SPEC_COMPACT_TITLE));
-    if (prev.some((t) => !t.cancelled && t.status !== "done")) return;
+    const open = prev.find((t) => !t.cancelled && t.status !== "done");
+    if (open) {
+      // 上次没做完（超时、出错、软件关了）：负责人闲着就再叫它一次
+      const r = open.ownerId ? this.runners.get(open.ownerId) : undefined;
+      if (r && !r.busy && !open.proposed && (open.status === "todo" || open.status === "doing")) {
+        this.retrySpecCompact(open, "SPEC.md 还是超过 8,000 字");
+      }
+      return;
+    }
     if (prev.some((t) => now - t.createdAt < SPEC_COMPACT_COOLDOWN_MS)) return;
     const pick = (id: string | null | undefined): Member | undefined => {
       const r = id ? this.runners.get(id) : undefined;
@@ -358,6 +375,7 @@ export class Hub implements HubApi, RunnerHost {
       acceptance:
         `SPEC.md 现在 ${size}，压到 8,000 字以内。保留：目标、仍然有效的决议和约定（带上来源 #编号）、用户确认过的事、关键路径和验收标准。` +
         "已完成的进度、过时的内容和大段细节移到 SPEC-归档.md 末尾（没有就新建），SPEC.md 里留一行指向它；不要直接删掉用户的原话，不改其他文件。" +
+        "直接用改文件的工具（Write、Edit 一类）改这两个文件，不要用命令行或脚本：命令要人批准，没人在时会一直卡住。" +
         "做完用 update_task 标 done，note 写压缩前后的字数。",
       scopeGlobs: ["SPEC.md", "SPEC-归档.md"],
       assignedBy: null,
@@ -369,6 +387,32 @@ export class Hub implements HubApi, RunnerHost {
     this.emit({ type: "task", task });
     const ev = this.system(g.id, topicId, `SPEC.md 有 ${size}，超过 8,000 字，已派 ${task.code}「${SPEC_COMPACT_TITLE}」给 ${owner.name}`);
     this.wakeTaskOwner(task, "SPEC.md 太长了，每次唤醒都要带全文", ev.id, 1);
+  }
+
+  /** 自动建的压缩任务再叫负责人一次；每次运行每个任务最多一次。返回叫没叫 */
+  private retrySpecCompact(t: Task, why: string): boolean {
+    if (this.specCompactRetried.has(t.id) || this.group(t.groupId).frozen) return false;
+    const r = t.ownerId ? this.runners.get(t.ownerId) : undefined;
+    if (!r || r.paused || r.hasTaskWake(t.id)) return false;
+    this.specCompactRetried.add(t.id);
+    const ev = this.system(t.groupId, t.topicId, `${why}，${t.code}「${t.title}」还没做完，再叫 ${r.member.name} 接着做一次`);
+    this.wakeTaskOwner(t, "上次没压完，接着做（先看 SPEC-归档.md 建没建、SPEC.md 改到哪了，别重复；直接用改文件的工具（Write、Edit 一类）改，不要用命令行或脚本，命令要人批准，没人在时会卡住）", ev.id, 1);
+    return true;
+  }
+
+  turnLimits(g: Group): { turnMs: number; approvalWaitMaxMs: number } {
+    const minute = this.opts.turnMinuteMs ?? 60_000;
+    return { turnMs: Math.max(1, g.turnTimeoutMin) * minute, approvalWaitMaxMs: APPROVAL_WAIT_MAX_MIN * minute };
+  }
+
+  /** 为任务叫醒的一轮超时或出错、任务还没做完：自动建的压缩任务再叫一次，别的任务在群里提醒你 */
+  taskTurnAborted(m: Member, taskId: string, why: "timeout" | "error"): void {
+    const t = this.store.getTask(taskId);
+    if (!t || t.ownerId !== m.id || t.cancelled || t.proposed || (t.status !== "todo" && t.status !== "doing")) return;
+    if (this.group(t.groupId).frozen) return;
+    const what = why === "timeout" ? "超时被打断" : "出错停了";
+    if (t.title === SPEC_COMPACT_TITLE && this.retrySpecCompact(t, `${m.name} 这一轮${what}`)) return;
+    this.system(t.groupId, t.topicId, `${t.code}「${t.title}」还没做完（${m.name} 这一轮${what}），任务还标着${t.status === "doing" ? "进行中" : "待办"}。要它接着做，@ 它说一声`, "warn");
   }
 
   private checkSpecs(): void {
@@ -397,6 +441,7 @@ export class Hub implements HubApi, RunnerHost {
     for (const r of this.runners.values()) await r.dispose({ keepWriterWorktree: true });
     this.runners.clear();
     for (const resolve of this.mcpApprovals.values()) resolve("deny");
+    this.approvalTurns.clear();
     await this.mcp.close();
     this.store.close();
   }
@@ -703,6 +748,7 @@ export class Hub implements HubApi, RunnerHost {
 
   registerCliApproval(eventId: number, runner: MemberRunner, requestId: string): void {
     this.cliApprovals.set(eventId, { runner, requestId });
+    this.approvalTurns.set(eventId, { runner, token: runner.approvalOpened() });
     void this.maybeAutoApprove(eventId, runner.member);
   }
 
@@ -2229,6 +2275,11 @@ export class Hub implements HubApi, RunnerHost {
     const p = ev.payload as ApprovalPayload;
     if (p.decision) return;
     this.patchEvent(eventId, { ...p, decision, decidedAt: Date.now() });
+    const open = this.approvalTurns.get(eventId);
+    if (open) {
+      this.approvalTurns.delete(eventId);
+      open.runner.approvalClosed(open.token);
+    }
     const cli = this.cliApprovals.get(eventId);
     if (cli) {
       this.cliApprovals.delete(eventId);
@@ -3272,6 +3323,7 @@ export class Hub implements HubApi, RunnerHost {
       rootId: req?.rootId ?? null,
       hops: req?.hops ?? 1,
     });
+    this.approvalTurns.set(ev.id, { runner: r, token: r.approvalOpened() });
     const decided = new Promise<"allow" | "deny">((resolve) => this.mcpApprovals.set(ev.id, resolve));
     void this.maybeAutoApprove(ev.id, r.member);
     return decided;
