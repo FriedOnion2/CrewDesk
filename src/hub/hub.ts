@@ -234,6 +234,8 @@ interface DeferredWake {
   eventIds: number[];
   authors: string[];
   timer: NodeJS.Timeout;
+  /** 群里那条「先不叫醒」的提示：补叫了就把上面的「现在叫醒」按钮收掉 */
+  noticeIds: number[];
 }
 
 interface ReplyCollect {
@@ -1022,7 +1024,6 @@ export class Hub implements HubApi, RunnerHost {
       for (const id of dropped) delivery[id] = "suppressed";
       this.patchEvent(event.id, { ...cur, delivery });
     }
-    for (const id of deferred) this.deferWake(group, event, id, rootId);
     for (const id of decision.wake) {
       const directlyMentioned = mentioned.some((t) => t.memberIds.includes(id));
       const reason = plan ? `用户在 #${event.id} 发来请求。协作方式：${plan.label}。${plan.instruction}` :
@@ -1039,22 +1040,24 @@ export class Hub implements HubApi, RunnerHost {
     if (deferred.length) {
       const who = deferred.map((id) => this.nameOf(id)).join("、");
       const whoEn = deferred.map((id) => this.enName(id)).join(", ");
-      this.system(group.id, event.topicId, tr(`${author} @ 了 ${who}，这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，先不叫醒；链上安静 ${Math.round(DEFER_QUIET_MS / 1000)} 秒后补叫一次`, `${this.enName(event.memberId)} mentioned ${whoEn}, but AI-to-AI mentions in this thread have hit the hop limit (${group.hopLimit}), so they weren't woken. They'll be re-woken once after the thread is quiet for ${Math.round(DEFER_QUIET_MS / 1000)} seconds`));
+      const notice = this.system(group.id, event.topicId, tr(`${author} @ 了 ${who}，这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，先不叫醒；链上安静 ${Math.round(DEFER_QUIET_MS / 1000)} 秒后补叫一次`, `${this.enName(event.memberId)} mentioned ${whoEn}, but AI-to-AI mentions in this thread have hit the hop limit (${group.hopLimit}), so they weren't woken. They'll be re-woken once after the thread is quiet for ${Math.round(DEFER_QUIET_MS / 1000)} seconds`), "info", { wake: { eventId: event.id, memberIds: deferred } });
+      for (const id of deferred) this.deferWake(group, event, id, rootId, notice.id);
     }
     if (dropped.length) {
       const who = dropped.map((id) => this.nameOf(id)).join("、");
       const whoEn = dropped.map((id) => this.enName(id)).join(", ");
-      this.system(group.id, event.topicId, tr(`${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，${group.hopLimit > 0 ? "而且已经补叫过一次，" : ""}没有唤醒；它们下次醒来时会看到`, `${this.enName(event.memberId)} mentioned ${whoEn}, but AI-to-AI mentions in this thread have hit the hop limit (${group.hopLimit})${group.hopLimit > 0 ? " and they were already re-woken once" : ""}, so they weren't woken. They'll see it the next time they wake`));
+      this.system(group.id, event.topicId, tr(`${author} @ 了 ${who}，但这条消息链的 AI 互相 @ 已达 ${group.hopLimit} 跳上限，${group.hopLimit > 0 ? "而且已经补叫过一次，" : ""}没有唤醒；它们下次醒来时会看到`, `${this.enName(event.memberId)} mentioned ${whoEn}, but AI-to-AI mentions in this thread have hit the hop limit (${group.hopLimit})${group.hopLimit > 0 ? " and they were already re-woken once" : ""}, so they weren't woken. They'll see it the next time they wake`), "info", { wake: { eventId: event.id, memberIds: dropped } });
     }
   }
 
   /** 记下一条被跳数挡住的 @；同一个人同一条链再有新的就并进去、重新计时 */
-  private deferWake(group: Group, event: GroupEvent, memberId: string, rootId: number): void {
+  private deferWake(group: Group, event: GroupEvent, memberId: string, rootId: number, noticeId: number): void {
     const key = `${memberId}:${rootId}`;
     const cur = this.deferredWakes.get(key);
     if (cur) clearTimeout(cur.timer);
-    const d: DeferredWake = cur ?? { groupId: group.id, memberId, topicId: event.topicId, rootId, eventIds: [], authors: [], timer: undefined! };
+    const d: DeferredWake = cur ?? { groupId: group.id, memberId, topicId: event.topicId, rootId, eventIds: [], authors: [], timer: undefined!, noticeIds: [] };
     if (!d.eventIds.includes(event.id)) d.eventIds.push(event.id);
+    if (!d.noticeIds.includes(noticeId)) d.noticeIds.push(noticeId);
     const author = this.nameOf(event.memberId);
     if (!d.authors.includes(author)) d.authors.push(author);
     d.timer = setTimeout(() => this.fireDeferredWake(key), this.opts.deferQuietMs ?? DEFER_QUIET_MS);
@@ -1062,10 +1065,12 @@ export class Hub implements HubApi, RunnerHost {
     this.deferredWakes.set(key, d);
   }
 
-  private fireDeferredWake(key: string): void {
+  private fireDeferredWake(key: string, byUser = false): void {
     const d = this.deferredWakes.get(key);
     if (!d) return;
+    clearTimeout(d.timer);
     this.deferredWakes.delete(key);
+    for (const id of d.noticeIds) this.markWakeDone(id, d.memberId);
     const g = this.store.getGroup(d.groupId);
     const runner = this.runners.get(d.memberId);
     const setState = (state: DeliveryState, ids = d.eventIds) => {
@@ -1092,7 +1097,7 @@ export class Hub implements HubApi, RunnerHost {
     runner.wake({
       kind: "message",
       topicId: d.topicId,
-      reason: `${d.authors.join("、")} 在 ${ids} 里 @ 了你；当时这条消息链的 AI 互相 @ 已达 ${g.hopLimit} 跳上限没有叫醒你，现在链上安静了，补叫你一次，请回应（这条链在你之后只剩 1 跳）`,
+      reason: `${d.authors.join("、")} 在 ${ids} 里 @ 了你；当时这条消息链的 AI 互相 @ 已达 ${g.hopLimit} 跳上限没有叫醒你，${byUser ? "用户让你现在就回应" : "现在链上安静了，补叫你一次，请回应"}（这条链在你之后只剩 1 跳）`,
       rootId: d.rootId,
       hops: Math.max(0, g.hopLimit - 1),
       triggerEventId: d.eventIds.at(-1)!,
@@ -1159,7 +1164,7 @@ export class Hub implements HubApi, RunnerHost {
     return t;
   }
 
-  private system(groupId: string, topicId: string | undefined, text: string, level: "info" | "warn" | "error" = "info", fold?: Pick<SystemPayload, "fold" | "memberId">): GroupEvent {
+  private system(groupId: string, topicId: string | undefined, text: string, level: "info" | "warn" | "error" = "info", fold?: Pick<SystemPayload, "fold" | "memberId" | "wake">): GroupEvent {
     return this.appendEvent({
       groupId,
       topicId: topicId ?? this.mainTopic(groupId).id,
@@ -2390,6 +2395,55 @@ export class Hub implements HubApi, RunnerHost {
     const g = this.group(m.groupId);
     if (g.hostMemberId === memberId) await this.updateGroup(g.id, { hostMemberId: null });
     this.system(m.groupId, undefined, tr(`${m.name} 离开了群${m.permissionTier !== "readonly" ? `（它的分支 ${branchFor(m)} 保留着）` : ""}`, `${m.name} left the group${m.permissionTier !== "readonly" ? ` (its branch ${branchFor(m)} is kept)` : ""}`));
+  }
+
+  /** 「先不叫醒 / 没有唤醒」提示上的「现在叫醒」：还在等补叫的立刻补叫；已经放弃的直接叫一次 */
+  async wakeNow(groupId: string, noticeId: number): Promise<void> {
+    const notice = this.store.getEvent(noticeId);
+    const w = notice?.kind === "system" ? (notice.payload as SystemPayload).wake : undefined;
+    if (!notice || notice.groupId !== groupId || !w) throw new Error(tr("这条提示没有可叫醒的成员", "There's no one to wake from this notice"));
+    const g = this.group(groupId);
+    if (g.frozen) throw new Error(tr("群已急停冻结，先解除再叫", "The group is frozen; unfreeze it first"));
+    const ev = this.store.getEvent(w.eventId);
+    const p = ev?.kind === "message" ? (ev.payload as MessagePayload) : undefined;
+    if (!ev || !p || p.recalledAt) throw new Error(tr("原消息已经不在了", "The original message is gone"));
+    const rootId = ev.rootId ?? ev.id;
+    const author = this.nameOf(ev.memberId);
+    const pending = w.memberIds.filter((x) => !w.done?.includes(x));
+    if (!pending.length) throw new Error(tr("已经叫过了", "They've already been woken"));
+    let woke = 0;
+    for (const id of pending) {
+      const runner = this.runners.get(id);
+      const key = `${id}:${rootId}`;
+      if (this.deferredWakes.has(key)) {
+        this.fireDeferredWake(key, true);
+        woke++;
+        continue;
+      }
+      this.markWakeDone(noticeId, id);
+      if (!runner || runner.member.removed || runner.hasReceived(ev.id)) continue;
+      this.deferredDone.add(key);
+      const cur = (this.store.getEvent(ev.id)?.payload as MessagePayload | undefined) ?? p;
+      this.patchEvent(ev.id, { ...cur, delivery: { ...(cur.delivery ?? {}), [id]: "queued" } });
+      runner.wake({
+        kind: "message",
+        topicId: ev.topicId,
+        reason: `${author} 在 #${ev.id} 里 @ 了你；当时这条消息链的 AI 互相 @ 已达 ${g.hopLimit} 跳上限没有叫醒你，用户让你现在就回应（这条链在你之后只剩 1 跳）`,
+        rootId,
+        hops: Math.max(0, g.hopLimit - 1),
+        triggerEventId: ev.id,
+      });
+      woke++;
+    }
+    if (!woke) throw new Error(tr("它们已经看到这条消息了，不用再叫", "They've already seen that message; no need to wake them"));
+  }
+
+  /** 提示上这位成员已经叫过了：都叫过就收掉按钮 */
+  private markWakeDone(noticeId: number, memberId: string): void {
+    const ev = this.store.getEvent(noticeId);
+    const p = ev?.kind === "system" ? (ev.payload as SystemPayload) : undefined;
+    if (!p?.wake || p.wake.done?.includes(memberId)) return;
+    this.patchEvent(noticeId, { ...p, wake: { ...p.wake, done: [...(p.wake.done ?? []), memberId] } });
   }
 
   async interruptMember(memberId: string): Promise<void> {

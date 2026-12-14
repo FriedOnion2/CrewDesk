@@ -515,6 +515,8 @@ export interface SystemPayload {
   memberId?: string;
   /** 「等你处理」里的通知点过知道了 */
   userAckAt?: number;
+  /** 跳数用完没叫醒的提示：界面上给「现在叫醒」按钮；done 是已经叫过（或补叫过）的成员 */
+  wake?: { eventId: number; memberIds: string[]; done?: string[] };
 }
 
 export type EventPayload =
@@ -867,6 +869,8 @@ export interface HubApi {
   ): Promise<{ member: Member; needsConfirm: boolean }>;
   removeMember(memberId: string): Promise<void>;
   interruptMember(memberId: string): Promise<void>;
+  /** 跳数用完没叫醒的提示上点「现在叫醒」 */
+  wakeNow(groupId: string, noticeId: number): Promise<void>;
   /** 暂停 / 继续：暂停时排队的唤醒留着，不开新的一轮（正在跑的这一轮不受影响） */
   pauseMember(memberId: string, paused: boolean): Promise<void>;
   /** 取消一条排队中的唤醒 */

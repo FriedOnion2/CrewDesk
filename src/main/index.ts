@@ -53,6 +53,7 @@ const METHODS = [
   "updateMember",
   "removeMember",
   "interruptMember",
+  "wakeNow",
   "pauseMember",
   "cancelQueued",
   "resetMemberSession",

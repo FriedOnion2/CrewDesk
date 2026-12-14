@@ -6448,3 +6448,8 @@ button.queue.on {
   padding: 0 8px;
   gap: 4px;
 }
+/* 系统提示里的小按钮（如「现在叫醒」） */
+.quiet-text .sys-act {
+  margin-left: 8px;
+  vertical-align: baseline;
+}

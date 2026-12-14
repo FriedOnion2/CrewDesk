@@ -10,6 +10,7 @@ import { Markdown } from "../Markdown";
 import { EvRefLink } from "../EvRef";
 import { insertIntoComposer } from "../FilesPanel";
 import { AskReply } from "../AskReply";
+import { fire } from "../../actions";
 import { TaskStatusIcon, whoOf, type EvCtx } from "./shared";
 
 // ---------- 消息 ----------
@@ -405,10 +406,19 @@ export function TaskUpdateLine({ ev, ctx }: { ev: GroupEvent; ctx: EvCtx }) {
 export function SystemLine({ ev }: { ev: GroupEvent }) {
   const p = ev.payload as SystemPayload;
   const level = p.level ?? "info";
+  // 跳数用完没叫醒的 @：还有人没叫过就给「现在叫醒」
+  const waiting = p.wake ? p.wake.memberIds.filter((id) => !p.wake!.done?.includes(id)) : [];
   return (
     <div className={cx("quiet sys", level)} role={level === "error" ? "alert" : undefined}>
       <span className="quiet-ico">{level === "error" ? <IErrorCircle size={14} /> : level === "warn" ? <IAlert size={14} /> : <IInfo size={14} />}</span>
-      <div className="quiet-text pre-line">{p.text}</div>
+      <div className="quiet-text pre-line">
+        {p.text}
+        {waiting.length > 0 && (
+          <button className="btn xs sys-act" onClick={() => fire("wakeNow", ev.groupId, ev.id)} title={tr("不等了，现在就叫醒它们回应这条 @", "Don't wait; wake them now to answer this @mention")}>
+            {tr("现在叫醒", "Wake now")}
+          </button>
+        )}
+      </div>
       <time className="quiet-time" title={`#${ev.id} · ${fmtFull(ev.createdAt)}`}>
         {fmtHM(ev.createdAt)}
       </time>

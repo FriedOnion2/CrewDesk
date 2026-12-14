@@ -1,4 +1,5 @@
 import type { AcpTestResult } from "../../shared/acp-agents.js";
+import { tr } from "../../shared/i18n.js";
 // 内存里的假 Hub：在普通浏览器里预览界面用。实现 HubApi 的全部方法，并模拟实时推送（打字、工作日志、回复）。
 import {
   API_DEFAULTS,
@@ -574,7 +575,8 @@ class MockHub implements HubApi {
       { ...r, hops: 3, createdAt: tick(4) },
     );
     this.addEvent(g.id, main.id, astra.id, "message", { text: "@用户 登录页要不要保留「记住我」？两种做法：", mentions: [], toUser: true, options: ["保留，token 存 7 天：用户少登录，但丢设备风险大一些（推荐）", "去掉，每次打开都要登录：最安全，体验差"] }, { ...r, hops: 3, createdAt: tick() });
-    this.addEvent(g.id, main.id, null, "system", { text: "已达跳数上限（2），本轮不再唤醒被 @ 的成员", level: "warn" }, { ...r, createdAt: tick() });
+    const askNeon = this.addEvent(g.id, main.id, astra.id, "message", { text: "@Neon 登录页的样式你再过一眼", mentions: [], delivery: { [neon.id]: "deferred" } }, { ...r, hops: 3, createdAt: tick() });
+    this.addEvent(g.id, main.id, null, "system", { text: tr("Astra @ 了 Neon，这条消息链的 AI 互相 @ 已达 2 跳上限，先不叫醒；链上安静 90 秒后补叫一次", "Astra mentioned Neon, but AI-to-AI mentions in this thread have hit the hop limit (2), so they weren't woken. They'll be re-woken once after the thread is quiet for 90 seconds"), level: "info", wake: { eventId: askNeon.id, memberIds: [neon.id] } }, { ...r, createdAt: tick() });
     this.addEvent(g.id, main.id, null, "system", { text: "Neon 的 worktree 有误写文件，已清理：src/tmp.txt", level: "error" }, { createdAt: tick(), silent: true });
 
     // UI 话题
@@ -1133,6 +1135,14 @@ class MockHub implements HubApi {
     if (!rt) return;
     const queue = (rt.queue ?? []).filter((q) => q.seq !== seq);
     this.setRuntime(memberId, { queue, queued: queue.length });
+  }
+
+  async wakeNow(groupId: string, noticeId: number) {
+    const ev = this.events.find((e) => e.id === noticeId && e.groupId === groupId);
+    const p = ev?.payload as SystemPayload | undefined;
+    if (!ev || !p?.wake) throw new Error(tr("这条提示没有可叫醒的成员", "There's no one to wake from this notice"));
+    ev.payload = { ...p, wake: { ...p.wake, done: [...p.wake.memberIds] } };
+    this.patchEvent(ev);
   }
 
   async interruptMember(memberId: string) {
