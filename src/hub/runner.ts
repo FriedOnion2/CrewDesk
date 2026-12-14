@@ -7,7 +7,7 @@ import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "..
 import { createHash } from "node:crypto";
 import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
-import { buildWakePrompt, digestWithIds, verifyPrompt } from "./context.js";
+import { buildWakePrompt, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import { nowLine } from "../shared/time.js";
 import { plural, tr } from "../shared/i18n.js";
@@ -625,6 +625,7 @@ export class MemberRunner {
           ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + req.reason
           : req.reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
+        topicScope: (() => { const t = this.host.topic(req.topicId); return t ? topicScope(t, m.id, (id) => this.host.nameOf(id)) : undefined; })(),
         workspaceNote: ws.note,
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息

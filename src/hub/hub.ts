@@ -311,7 +311,7 @@ export class Hub implements HubApi, RunnerHost {
     this.store = new Store(opts.dbPath);
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
-      postMessage: (who, text, mentions, options, replyTo, cc) => this.memberPost(who, text, mentions, options, replyTo, cc),
+      postMessage: (who, text, mentions, options, replyTo, cc, topic) => this.memberPost(who, text, mentions, options, replyTo, cc, topic),
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
@@ -3576,11 +3576,15 @@ export class Hub implements HubApi, RunnerHost {
 
   // ======================= GroupBackend（成员经群聊 MCP 调用） =======================
 
-  private async memberPost(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[]): Promise<string> {
+  private async memberPost(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topicName?: string): Promise<string> {
     const r = this.runnerOf(who);
     const req = r.turn?.req;
-    const sources = req ? triggersOf(req) : [];
-    if (replyTo !== undefined && !sources.includes(replyTo)) throw new Error("replyTo 只能指定本轮的触发消息编号");
+    const here = (req && this.store.getTopic(req.topicId)) || this.mainTopic(r.member.groupId);
+    const target = topicName?.trim() ? this.postTarget(r.member, topicName.trim(), here) : here;
+    const moved = target.id !== here.id;
+    // 换了话题：本轮的触发消息在原话题里，不挂回复关系
+    const sources = req && !moved ? triggersOf(req) : [];
+    if (replyTo !== undefined && !moved && !sources.includes(replyTo)) throw new Error("replyTo 只能指定本轮的触发消息编号");
     // 知会：只认本群成员名，写进 mentions 的照样叫醒
     const members = this.store.listMembers(r.member.groupId).filter((m) => !m.removed && m.id !== r.member.id);
     const asked = new Set(mentions.map((n) => n.replace(/^@/, "").trim().toLowerCase()));
@@ -3589,7 +3593,7 @@ export class Hub implements HubApi, RunnerHost {
       .filter((n): n is string => !!n && !asked.has(n.toLowerCase()));
     const ev = this.appendEvent({
       groupId: r.member.groupId,
-      topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
+      topicId: target.id,
       memberId: r.member.id,
       kind: "message",
       payload: { text, mentions: [], ...(ccNames.length ? { cc: ccNames } : {}), ...(sources.length ? { replyTo: replyTo ? [replyTo] : sources } : {}), ...(options?.length ? { options: options.map((o) => o.trim()).filter(Boolean).slice(0, 4) } : {}) },
@@ -3598,7 +3602,32 @@ export class Hub implements HubApi, RunnerHost {
     });
     r.markPosted(text);
     this.routeMessage(ev, mentions, "filtered");
-    return `已发到群里（#${ev.id}）${ccNames.length ? `，已知会 ${ccNames.join("、")}（不叫醒）` : ""}`;
+    // 私聊里看得到这条去哪了
+    if (moved) this.system(r.member.groupId, here.id, tr(`${r.member.name} 把消息发到了「${target.name}」（#${ev.id}）`, `${r.member.name} posted to "${target.name}" (#${ev.id})`), "info", { memberId: r.member.id });
+    // @ / 知会了不在这个话题里的成员：看不到、叫不醒，告诉成员和用户
+    const outside = target.memberIds
+      ? [...new Set([...mentions, ...ccNames].map((n) => n.replace(/^@/, "").trim().toLowerCase()))]
+          .map((n) => members.find((m) => m.name.toLowerCase() === n))
+          .filter((m): m is Member => !!m && !target.memberIds!.includes(m.id))
+      : [];
+    if (outside.length) {
+      this.system(r.member.groupId, target.id, tr(`${outside.map((m) => m.name).join("、")} 不在「${target.name}」里，${r.member.name} 的 @ 没有叫醒它们`, `${outside.map((m) => m.name).join(", ")} ${outside.length === 1 ? "isn't" : "aren't"} in "${target.name}", so ${r.member.name}'s @mention didn't wake them`), "warn", { memberId: r.member.id });
+    }
+    const where = !target.memberIds ? `「${target.name}」（全员都看得到）`
+      : target.memberIds.every((id) => id === r.member.id) ? `私聊「${target.name}」（只有用户看得到）`
+      : `话题「${target.name}」（只有用户和 ${target.memberIds.filter((id) => id !== r.member.id).map((id) => this.nameOf(id)).join("、")} 看得到）`;
+    return `已发到${where}（#${ev.id}）${ccNames.length ? `，已知会 ${ccNames.join("、")}（不叫醒）` : ""}${outside.length ? `。注意：${outside.map((m) => m.name).join("、")} 不在这个话题里，看不到这条，也没被叫醒；要叫它们就用 topic:"主线" 再发一条` : ""}`;
+  }
+
+  /** post_message 的 topic：「主线」或成员所在话题的名字；讨论话题只在讨论轮里发 */
+  private postTarget(member: Member, name: string, here: Topic): Topic {
+    const want = name.replace(/^[#「"]+|[」"]+$/g, "").trim();
+    const main = this.mainTopic(member.groupId);
+    const found = /^(主线|主话题|全员|main|everyone)$/i.test(want) ? main : this.store.listTopics(member.groupId).find((t) => t.name === want || t.id === want);
+    if (!found) throw new Error(`没有叫「${want}」的话题。发给全员用 topic:"主线"；不填就发在这次叫醒你的话题里`);
+    if (found.memberIds && !found.memberIds.includes(member.id)) throw new Error(`你不在「${found.name}」里，不能往那里发`);
+    if (found.discussionId && found.id !== here.id) throw new Error("讨论话题只在讨论轮里发言，不能从别处发过去");
+    return found;
   }
 
   // 分享产物不算发言：这一轮最后的总结照常代发（只分享产物就把总结吞掉是 SPEC #11）

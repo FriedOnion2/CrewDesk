@@ -190,12 +190,28 @@ export interface WakeContext {
   tasks: Task[];
   reason: string;
   topicName: string;
+  /** 话题不是全员的时候：谁看得到、怎么发给全员 */
+  topicScope?: string;
   /** 工作目录说明：只读的一次性 worktree，或自己的写作 worktree */
   workspaceNote: string;
   /** 群设了工作时区时的「现在」 */
   now?: string;
   /** 上一个会话留下的交接摘要（自动换新会话后的第一轮） */
   handoffNote?: string;
+}
+
+/**
+ * 话题的可见范围说明（主线不用写）。成员常把私聊当成全员话题：在私聊里 @ 别人、汇报给全员看，
+ * 再说「已发主线」。这里明说谁看得到、@ 谁有用、怎么发到主线。
+ */
+export function topicScope(topic: { name: string; memberIds: string[] | null; discussionId?: string }, selfId: string, nameOf: (id: string) => string): string | undefined {
+  if (!topic.memberIds || topic.discussionId) return undefined;
+  const others = topic.memberIds.filter((id) => id !== selfId);
+  const toMain = `要让全员看到、或要叫不在这里的成员，post_message 填 topic:"主线"（用户说「回主线」「去主线发」也是这个意思）。`;
+  if (others.length === 0) {
+    return `你现在在和用户的私聊「${topic.name}」里：只有用户和你看得到，其他成员看不到，在这里 @ 它们也叫不醒。post_message 默认发在这里。${toMain}`;
+  }
+  return `「${topic.name}」不是全员话题：只有用户和 ${others.map(nameOf).join("、")} 看得到，其他成员看不到，在这里 @ 它们也叫不醒。post_message 默认发在这里。${toMain}`;
 }
 
 export function specForPrompt(spec: string): string {
@@ -223,6 +239,7 @@ export function buildWakePrompt(c: WakeContext): string {
         .join("\n")}`,
     );
   }
+  if (c.topicScope) parts.push(`[话题] ${c.topicScope}`);
   parts.push(`[工作目录] ${c.workspaceNote}`);
   if (c.now) parts.push(`[现在] ${c.now}`);
   parts.push(`[这次叫你] ${c.reason}`);

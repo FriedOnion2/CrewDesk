@@ -40,7 +40,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
-  postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[]): Promise<string>;
+  postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
@@ -270,15 +270,16 @@ export interface GroupToolDef {
 export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "post_message",
-    description: "在群里发一条消息，人类用户和其他成员都能立刻看到。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。要用户拍板、回答或亲自动手时，mentions 里写「用户」（或正文写 @用户）：会进用户的「等你处理」并弹通知；只在正文里问一句用户很可能看不到。让用户在几个方案里选时，再填 options（2~4 个，每个一句话写清方案和利弊，推荐的标「（推荐）」）：用户那边是按钮，点一下就回给你。",
+    description: "在群里发一条消息。默认发在这次叫醒你的话题里：主线全员都看得到；私聊和限定成员的话题只有里面的人看得到，要发给全员就填 topic:\"主线\"。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。要用户拍板、回答或亲自动手时，mentions 里写「用户」（或正文写 @用户）：会进用户的「等你处理」并弹通知；只在正文里问一句用户很可能看不到。让用户在几个方案里选时，再填 options（2~4 个，每个一句话写清方案和利弊，推荐的标「（推荐）」）：用户那边是按钮，点一下就回给你。",
     shape: {
       text: z.string().min(1),
       replyTo: z.number().int().positive().optional().describe("同轮有多个触发消息时，可指定本条回复对应的触发消息编号"),
       mentions: z.array(z.string()).optional().describe("要叫醒、要它回话或动手的成员名"),
       cc: z.array(z.string()).optional().describe("知会：让这些成员知道但不叫醒（确认收到、通报结果、不需要对方回话时用）。它们下次醒来会在增量里看到；正文里写了 @ 也不会叫醒"),
       options: z.array(z.string().min(1).max(200)).min(2).max(4).optional(),
+      topic: z.string().optional().describe("发到哪个话题。不填 = 这次叫醒你的话题；填「主线」= 全员都看得到的主话题。只能发到你在的话题"),
     },
-    run: (b, who, { text, mentions, options, replyTo, cc }: { text: string; mentions?: string[]; options?: string[]; replyTo?: number; cc?: string[] }) => b.postMessage(who, text, mentions ?? [], options, replyTo, cc),
+    run: (b, who, { text, mentions, options, replyTo, cc, topic }: { text: string; mentions?: string[]; options?: string[]; replyTo?: number; cc?: string[]; topic?: string }) => b.postMessage(who, text, mentions ?? [], options, replyTo, cc, topic),
   },
   {
     name: "share_artifact",
