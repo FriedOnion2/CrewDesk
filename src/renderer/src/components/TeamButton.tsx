@@ -3,7 +3,7 @@ import { topicLabel } from "../util.js";
 import { useEffect, useState } from "react";
 import { locale, plural, tr } from "../../../shared/i18n.js";
 import { WORK_TIME_ZONES, validTimeZone } from "../../../shared/time.js";
-import { DEFAULT_AUTO_FRESH_AT, DEFAULT_USER_MESSAGE_CAP, specLimits, type Group, type GroupSnapshot, type PromptReceipt, type TeamNote, type UsageBucket, type UsageReport } from "../../../shared/types.js";
+import { DEFAULT_AUTO_FRESH_AT, DEFAULT_CODEX_CONTEXT_CAP, DEFAULT_USER_MESSAGE_CAP, specLimits, type Group, type GroupSnapshot, type PromptReceipt, type TeamNote, type UsageBucket, type UsageReport } from "../../../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, noteKindLabel, REASONS } from "../../../shared/team.js";
 import { confirmDialog, fire, hub, jumpToRef } from "../actions";
 import { useApp } from "../store";
@@ -390,6 +390,14 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
           <p className="hint">{tr(
             "只对报告上下文用量的成员生效（Claude、Codex、API 成员）。过了阈值，这一轮结束后先让它在旧会话里写一份交接摘要（不发到群里），下次叫醒时开新会话，带上摘要和最近的话题消息。每轮读的上下文变小，省 token；代价是换的那次多一问。",
             "Applies only to members that report context usage (Claude, Codex, API members). Past the threshold, when the turn ends the member writes a handoff summary in the old session (not posted to the group); the next wake starts a new session with that summary and recent topic messages. Smaller context per turn saves tokens, at the cost of one extra request at the switch.",
+          )}</p>
+          <label>{tr("Codex 成员的上下文上限", "Codex members' context cap")}　<select aria-label={tr("Codex 上下文上限", "Codex context cap")} value={g.codexContextCap ?? DEFAULT_CODEX_CONTEXT_CAP} onChange={(e) => fire("updateGroup", g.id, { codexContextCap: Number(e.target.value) })}>
+            {[...new Set([0, 128_000, 200_000, DEFAULT_CODEX_CONTEXT_CAP, 400_000, g.codexContextCap ?? DEFAULT_CODEX_CONTEXT_CAP])].sort((a, b) => a - b).map((v) =>
+              <option key={v} value={v}>{v === 0 ? tr("不限制", "No cap") : `${Math.round(v / 1000)}K${v === DEFAULT_CODEX_CONTEXT_CAP ? tr("（默认）", " (default)") : ""}`}</option>)}
+          </select></label>
+          <p className="hint">{tr(
+            "按 OpenAI API 的价目，一次请求的输入超过 272K token，整次按长上下文价收（输入 2 倍）。设了上限，Codex 成员启动时把窗口和自动压缩压到上限以内（压缩在 90%），上面的「自动换新会话」也按这个窗口算。只往小调：模型窗口本来就不超过上限时不改。下次叫醒时生效。用 ChatGPT 账号登录时扣的是额度，不按 token 收费。",
+            "Under OpenAI API pricing, a request whose input exceeds 272K tokens is billed entirely at the long-context rate (2x input). With a cap, Codex members start with their window and auto-compaction held under it (compaction at 90%), and the auto new session above uses that window too. It only lowers: if the model's window is already within the cap, nothing changes. Takes effect on the next wake. With a ChatGPT sign-in, usage comes out of your plan's limits rather than per-token billing.",
           )}</p>
           <TimeZoneSetting g={g} />
           <p className="hint">{tr(

@@ -31,6 +31,7 @@ import type {
 } from "./codex/protocol.js";
 import { CodexRpc } from "./codex/rpc.js";
 import { cleanModeOverrides, prepareCleanCodexHome } from "./codex/isolation.js";
+import { readCapOverrides } from "./codex/context-cap.js";
 import { codexCliInfo, findCodex, killTree, spawnCodex } from "./codex/spawn.js";
 
 /** 群聊 MCP 在 codex 配置里的名字；工具调用的 server 等于它时 viaGroupMcp = true */
@@ -245,6 +246,8 @@ class CodexSession extends BaseSession {
       // 群聊工具是我们自己的服务，调用不需要再走 codex 的工具审批
       `mcp_servers.${GROUP_MCP_NAME}.default_tools_approval_mode="approve"`,
       ...(m.inheritPersonalSetup || cleanHome ? [] : cleanModeOverrides(GROUP_MCP_NAME)),
+      // 群设的上下文上限：只往小调，免得单次请求超过长上下文计价线
+      ...(await readCapOverrides(m.model, m.contextCap)),
       ...(this.adapterOpts.extraConfig ?? []),
     ]);
     await findCodex().catch(() => undefined); // 找不到时 spawnCodex 会照旧报错

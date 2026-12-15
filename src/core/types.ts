@@ -38,6 +38,8 @@ export interface MemberSpec {
   inheritPersonalSetup?: boolean;
   /** 加给 CLI 进程的环境变量（它跑的命令也继承），比如成员自己的端口 PORT；接入方式做不到按成员设时忽略 */
   env?: Record<string, string>;
+  /** 上下文窗口上限（token）：接入方式能设时把窗口和自动压缩压到这以内，只往小调；不填不限 */
+  contextCap?: number;
 }
 
 export type AgentState = "starting" | "idle" | "running" | "stopped" | "error";

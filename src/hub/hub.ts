@@ -1507,7 +1507,7 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "codexContextCap">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
@@ -1560,6 +1560,10 @@ export class Hub implements HubApi, RunnerHost {
     if ("autoFreshAt" in patch) {
       if (patch.autoFreshAt) next.autoFreshAt = whole(patch.autoFreshAt, 30, 95, tr("自动换新会话的阈值", "The auto new-session threshold"));
       else next.autoFreshAt = 0;
+    }
+    if ("codexContextCap" in patch) {
+      if (patch.codexContextCap) next.codexContextCap = whole(patch.codexContextCap, 32_000, 2_000_000, tr("Codex 上下文上限", "The Codex context cap"));
+      else next.codexContextCap = 0;
     }
     if (patch.hopLimit !== undefined) next.hopLimit = Math.max(0, Math.min(10, Math.round(patch.hopLimit)));
     if (patch.specLimit !== undefined) next.specLimit = whole(patch.specLimit, 2_000, 200_000, tr("SPEC 上限", "The SPEC limit"));

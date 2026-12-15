@@ -22,11 +22,11 @@ const SECTIONS_KEEP = new Set(["windows", "features"]);
  */
 const CLEAN_HOME_WINDOWS_SANDBOX = 'sandbox = "unelevated"';
 
-function userCodexHome(): string {
+export function userCodexHome(): string {
   return process.env.CODEX_HOME || join(homedir(), ".codex");
 }
 
-function tomlValue(raw: string): string {
+export function tomlValue(raw: string): string {
   const v = raw.trim();
   if (v.startsWith('"')) return JSON.parse(v.match(/^"(?:[^"\\]|\\.)*"/)![0]) as string;
   if (v.startsWith("'")) return v.slice(1, v.indexOf("'", 1));

@@ -42,7 +42,7 @@ export type Script = (ctx: FakeCtx) => Promise<void>;
 export interface FakeLog {
   prompts: { name: string; prompt: string }[];
   uniqueSessions?: boolean;
-  starts: { name: string; resume?: string; cwd: string; env?: Record<string, string> }[];
+  starts: { name: string; resume?: string; cwd: string; env?: Record<string, string>; contextCap?: number }[];
 }
 
 class FakeSession extends BaseSession {
@@ -62,7 +62,7 @@ class FakeSession extends BaseSession {
   }
 
   async start(): Promise<void> {
-    this.log.starts.push({ name: this.member.name, resume: this.opts.resumeSessionId, cwd: this.member.cwd, env: this.member.env });
+    this.log.starts.push({ name: this.member.name, resume: this.opts.resumeSessionId, cwd: this.member.cwd, env: this.member.env, contextCap: this.member.contextCap });
     this.emit({ kind: "session", sessionId: this.opts.resumeSessionId ?? (this.log.uniqueSessions ? "session-" + this.log.starts.length : `fake-${this.member.id}`) });
     this.emit({ kind: "status", state: "idle" });
   }

@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -1112,7 +1112,9 @@ export class MemberRunner {
     const m = this.member;
     const port = this.host.portBaseOf(m);
     const policy = this.host.group(m.groupId).sessionPolicy ?? "smart";
-    const key = [mode, policy, m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port].join("|");
+    // 上下文上限目前只有 Codex 能设；放进 key，改了下次叫醒时重启它的 app-server
+    const contextCap = m.providerId === "codex" ? this.host.group(m.groupId).codexContextCap ?? DEFAULT_CODEX_CONTEXT_CAP : undefined;
+    const key = [mode, policy, m.model, m.effort, m.permissionTier, m.inheritPersonalSetup, cwd, port, contextCap].join("|");
     if (this.session && this.sessionKey === key) return "active";
     await this.disposeSession();
     const adapter = this.host.adapterFor(m.providerId);
@@ -1129,6 +1131,7 @@ export class MemberRunner {
       groupMcp: { url: this.host.mcpUrl, token: this.token },
       inheritPersonalSetup: m.inheritPersonalSetup,
       ...(port !== undefined ? { env: portEnv(port) } : {}),
+      ...(contextCap ? { contextCap } : {}),
     };
     // 在 start 可能同步发出 session 事件之前，先绑定站点，避免保存到旧站点名下。
     const old = this.state.sessionMode;
