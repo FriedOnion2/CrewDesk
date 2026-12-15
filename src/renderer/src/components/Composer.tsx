@@ -292,6 +292,18 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     return null;
   };
 
+  const quickTarget = useMemo(() => {
+    if (topic.discussionId || appendTo !== null) return null;
+    const id = lastMine();
+    if (id === null) return null;
+    const p = snap.events.find((x) => x.id === id)?.payload as { appendTo?: number } | undefined;
+    const orig = p?.appendTo !== undefined ? snap.events.find((x) => x.id === p.appendTo) : undefined;
+    return orig && !(orig.payload as { recalledAt?: number }).recalledAt ? orig.id : id;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [snap.events, topic.id, topic.discussionId, appendTo]);
+  const quickEv = quickTarget !== null ? snap.events.find((x) => x.id === quickTarget) : undefined;
+  const canQuick = quickTarget !== null && !!(text.trim() || files.length) && !text.trim().startsWith("/");
+
   const refreshPop = (value: string, caret: number) => {
     setSel(0);
     const before = value.slice(0, caret);
@@ -369,7 +381,8 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     return updated !== null;
   };
 
-  const send = async () => {
+  /** quick：一键追加到这条（不进追加模式，收件人用原消息叫醒的人） */
+  const send = async (quick?: number) => {
     const value = text;
     if ((!value.trim() && !files.length) || sending) return;
     if (files.length && value.trim().startsWith("/")) {
@@ -404,13 +417,14 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
       const uploads: AttachmentUpload[] = await Promise.all(
         files.map(async (f) => ({ name: f.file.name, mime: f.file.type || undefined, data: new Uint8Array(await f.file.arrayBuffer()) })),
       );
-      if (appendTo !== null && appendRecipients.length && !appendPicked.length && !/@\S/.test(value)) {
+      const target = quick ?? appendTo;
+      if (quick === undefined && appendTo !== null && appendRecipients.length && !appendPicked.length && !/@\S/.test(value)) {
         toast(tr("至少选一个人，或者在正文里 @ 要叫的人", "Pick at least one person, or @ whoever you want in the message"));
         return;
       }
       const ev =
-        appendTo !== null
-          ? await hub("appendToMessage", appendTo, value, uploads, appendOff.length ? appendPicked.map((m) => m.id) : undefined)
+        target !== null
+          ? await hub("appendToMessage", target, value, uploads, quick === undefined && appendOff.length ? appendPicked.map((m) => m.id) : undefined)
           : await hub("sendMessage", snap.group.id, topic.id, value, uploads);
       setAppendTo(null);
       dispatch({ type: "hub", u: { type: "event", event: ev } });
@@ -463,6 +477,12 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
         setAppendTo(id);
         return;
       }
+    }
+    // Ctrl/⌘+Enter：一键追加到你上一条
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && canQuick) {
+      e.preventDefault();
+      void send(quickTarget!);
+      return;
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -650,9 +670,25 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
             ) : (
               <>
                 <Kbd>Enter</Kbd> {tr("发送", "send")}　<Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> {tr("换行", "new line")}
+                {quickTarget !== null && <>　<Kbd>Ctrl</Kbd>+<Kbd>Enter</Kbd> {tr("追加到上一条", "add to last")}</>}
               </>
             )}
           </span>
+          {canQuick && quickEv && (
+            <button
+              type="button"
+              className="send-append"
+              disabled={sending}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void send(quickTarget!)}
+              title={tr(
+                `追加到你上一条 #${quickEv.id}「${String((quickEv.payload as { text?: string }).text ?? "").replace(/\s+/g, " ").slice(0, 40)}」：还在干的成员直接塞进它这一轮，干完的重新叫醒（Ctrl+Enter）`,
+                `Add to your last message #${quickEv.id} "${String((quickEv.payload as { text?: string }).text ?? "").replace(/\s+/g, " ").slice(0, 40)}": members still working get it mid-turn, finished ones are woken again (Ctrl+Enter)`,
+              )}
+            >
+              {tr("追加", "Add")} <span className="muted">#{quickEv.id}</span>
+            </button>
+          )}
           <button className="send" disabled={sending || (!text.trim() && !files.length)} onClick={() => void send()} aria-label={tr("发送", "Send")} title={tr("发送（Enter）", "Send (Enter)")}>
             {sending ? <ISpinner size={16} /> : <ISend />}
           </button>
