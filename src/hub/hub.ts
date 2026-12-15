@@ -335,6 +335,7 @@ export class Hub implements HubApi, RunnerHost {
       scheduleWake: async (who, args) => this.memberScheduleWake(who, args),
       concludeDiscussion: (who, conclusion) => this.memberConcludeDiscussion(who, conclusion),
       handOff: (who, args) => this.memberHandOff(who, args),
+      steerMember: (who, args) => this.memberSteer(who, args),
     };
     this.mcp = new GroupMcpServer(backend);
     this.remote = new RemoteServer(this.remoteBackend(), () => this.emit({ type: "remote", status: this.remoteStatus() }));
@@ -3927,6 +3928,52 @@ export class Hub implements HubApi, RunnerHost {
     }
     const req = r.turn?.req;
     return this.cancelTaskCore(t, r.member, args.reason ?? "", { rootId: req?.rootId ?? null, hops: req?.hops ?? 0 });
+  }
+
+  /**
+   * 主持人插话：对方正在跑这一轮、主持人看得到那个话题、接入方式支持插话时，直接塞进去（记在对方干活的话题里，不占跳数）；
+   * 否则按普通 @ 在主持人这边发出，排在对方当前这一轮之后。
+   */
+  private async memberSteer(who: Identity, args: { to: string; text: string }): Promise<string> {
+    const r = this.runnerOf(who);
+    const host = r.member;
+    const g = this.group(host.groupId);
+    if (g.hostMemberId !== host.id) throw new Error("只有主持人能插话；要找它就用 post_message @ 它");
+    const to = this.findMemberByName(g.id, args.to);
+    if (!to) throw new Error(`群里没有叫「${args.to}」的成员`);
+    if (to.id === host.id) throw new Error("不能给自己插话");
+    const body = args.text.trim();
+    if (!body) throw new Error("text 不能为空");
+    const target = this.runners.get(to.id);
+    const turn = target?.turn;
+    const topic = turn ? this.store.getTopic(turn.req.topicId) : undefined;
+    const visible = !!topic && (!topic.memberIds || topic.memberIds.includes(host.id));
+    const fallback = async (why: string) => `${why}，已按普通 @ 发出：${await this.memberPost(who, `@${to.name} ${body}`, [to.name])}`;
+    if (!target || !turn || !topic) return fallback(`${to.name} 现在没在干活`);
+    if (!visible) return fallback(`${to.name} 正在你不在的话题「${topic.name}」里干活，不能往那里插话`);
+    if (g.frozen) throw new Error("群已冻结，现在不能插话");
+    const text = `@${to.name} ${body}`;
+    const ev = this.appendEvent({
+      groupId: g.id,
+      topicId: topic.id,
+      memberId: host.id,
+      kind: "message",
+      payload: { text, mentions: [to.name] },
+      rootId: turn.req.rootId ?? null,
+      hops: turn.req.hops ?? 0,
+    });
+    r.markPosted(text);
+    const ok = await target.steer(`主持人 ${host.name} 插话（群消息 #${ev.id}）：${body}\n（接着干这一轮的活，按这句话调整；需要回话时用 post_message）`);
+    if (!ok) {
+      // 塞不进去：这条已经在对方干活的话题里了，就地当普通 @ 处理
+      this.routeMessage(ev, [to.name], "filtered");
+      return `${to.name} 的接入方式这一轮不能插话，这句话（#${ev.id}）排在它当前这一轮之后叫醒它`;
+    }
+    target.noteShown(ev.id);
+    this.patchEvent(ev.id, { text, mentions: [to.name], delivery: { [to.id]: "working" }, steered: true });
+    const here = r.turn?.req.topicId;
+    if (here && here !== topic.id) this.system(g.id, here, tr(`${host.name} 在「${topic.name}」里给 ${to.name} 插了话（#${ev.id}）`, `${host.name} steered ${to.name} in "${topic.name}" (#${ev.id})`), "info", { memberId: host.id });
+    return `已插进 ${to.name} 正在跑的这一轮（#${ev.id}，话题「${topic.name}」）。它会接着干，不用等它回话；它回复了你会照常看到`;
   }
 
   private async memberConcludeDiscussion(who: Identity, conclusion: string): Promise<string> {

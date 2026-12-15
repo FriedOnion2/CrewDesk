@@ -62,6 +62,8 @@ export interface GroupBackend {
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
   /** 把手上的工作交接给另一个成员 */
   handOff(who: Identity, args: { to: string; summary: string; task_codes?: string[] }): Promise<string>;
+  /** 主持人往别的成员正在跑的这一轮里插话；它没在干活时按普通 @ 发出 */
+  steerMember(who: Identity, args: { to: string; text: string }): Promise<string>;
 }
 
 /** 内存后端：M0 和单测用，行为和最初的版本一致 */
@@ -125,6 +127,10 @@ export class MemoryGroupBackend implements GroupBackend {
 
   async handOff(who: Identity, args: { to: string; summary: string; task_codes?: string[] }): Promise<string> {
     return `已交接给 ${args.to}（#${this.record(who, "handoff", args).seq}）`;
+  }
+
+  async steerMember(who: Identity, args: { to: string; text: string }): Promise<string> {
+    return `已插话给 ${args.to}（#${this.record(who, "message", { text: `@${args.to} ${args.text}`, mentions: [args.to], steered: true }).seq}）`;
   }
 }
 
@@ -392,6 +398,12 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       "把你手上的工作交接给群里另一个成员（to 填名字）：你的任务改派给它，你分支上的改动会合进它的分支，它会带着你写的 summary 被叫醒。summary 写清楚做到哪了、还差什么、改过哪些文件、要注意什么。task_codes 不填就是你手上所有没做完的任务。交接后不要再改文件。",
     shape: { to: z.string().min(1), summary: z.string().min(1), task_codes: z.array(z.string()).optional() },
     run: (b, who, args: { to: string; summary: string; task_codes?: string[] }) => b.handOff(who, args),
+  },
+  {
+    name: "steer_member",
+    description: "主持人专用：成员正在干活时往它这一轮里插一句话（纠正方向、补充要求），它马上看到、接着干。它没在干活或不支持插话时按普通 @ 发出。",
+    shape: { to: z.string().min(1), text: z.string().min(1) },
+    run: (b, who, args: { to: string; text: string }) => b.steerMember(who, args),
   },
 ];
 
