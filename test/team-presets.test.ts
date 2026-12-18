@@ -50,3 +50,10 @@ test("套用预设：和已有成员重名时加序号，不改预设本身", ()
   assert.deepEqual(bio.members[0]!.roleIds, ["host", "architect"]);
   assert.deepEqual(bio.members[0]!.scopeGlobs, ["SPEC.md", "outputs/manifest/index.md"]);
 });
+
+test("轻量版的总控不要求本编制没有的质检和审计", () => {
+  const lite = TEAM_PRESETS.find((p) => p.id === "bio-studio-lite")!;
+  const std = TEAM_PRESETS.find((p) => p.id === "bio-studio")!;
+  assert.doesNotMatch(lite.members[0]!.roleExtra, /质检脚本通过/);
+  assert.match(std.members[0]!.roleExtra, /质检脚本通过/);
+});

@@ -815,7 +815,7 @@ export class Hub implements HubApi, RunnerHost {
     const pending = c.waiting.filter((id) => !["replied", "done", "failed", "cancelled"].includes(state(id) ?? ""));
     const failed = c.waiting.filter((id) => state(id) === "failed" || state(id) === "cancelled");
     const parts = [
-      unseen.length ? `你在 #${askId} @ 的 ${names(c.waiting)} 回复了：${unseen.map((id) => `#${id}`).join("、")}` : `你在 #${askId} @ 的 ${names(c.waiting)} 都处理完了，没有发言`,
+      unseen.length ? `你在 #${askId} @ 的 ${names(c.waiting)} 回复了：${unseen.map((id) => `#${id}`).join("、")}` : c.replies.length ? `你在 #${askId} @ 的 ${names(c.waiting)} 都处理完了（回复你已经看过）` : `你在 #${askId} @ 的 ${names(c.waiting)} 都处理完了，没有发言`,
       ...c.taskNotes,
       ...(failed.length ? [`${names(failed)} 那一轮出错或被取消了`] : []),
       ...(timedOut && pending.length ? [`${names(pending)} 过了 ${COLLECT_MAX_WAIT_MS / 60_000} 分钟还没回，先把已有的交给你`] : []),
@@ -3912,7 +3912,8 @@ export class Hub implements HubApi, RunnerHost {
         ? `（这一页到 #${kept[kept.length - 1]!.id} 为止，后面还有 ${cut} 条没返回：单页约 ${HISTORY_PAGE_CHARS / 10_000} 万字，用 since=${kept[kept.length - 1]!.id} 接着读）`
         : `（更早的 ${cut} 条没返回：单页约 ${HISTORY_PAGE_CHARS / 10_000} 万字，要看就用 since 和较小的 limit 分页读，或用 search_history）`
       : "";
-    if (!includeMeta) return note ? [...kept, { id: 0, kind: "system", text: note }] : kept;
+    // 提示这一条借用边界那条的序号：成员拿它当 since 接着读也不会跳过或倒回
+    if (!includeMeta) return note ? [...kept, { id: (since !== undefined ? kept[kept.length - 1] : kept[0])!.id, kind: "system", text: note }] : kept;
     const last = cut && since !== undefined ? kept[kept.length - 1] : events[events.length - 1];
     return {
       items: kept,

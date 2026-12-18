@@ -19,14 +19,18 @@ const CONTEXT = "不全量读大表和长报告，只读表头、前几十行或
 const LEAD_FLOW =
   "一个项目的流转：需求和方案写进 SPEC.md → @Astra-审计 做跑前方案审查（影响核心结论的统计问题，开工前就 @Astra-算法 参与设计）→ @Opus-管线 先做输入体检再跑分析（同一问题卡 2 轮才转给 @Astra-算法）→ @Neon-视觉 定视觉规范，@Sonnet-作图 出样图，验收通过再批量（最多 3 轮，第 3 轮没过交给用户）→ @Neon-研究 补方法依据 → @Sonnet-交付 整理交付并跑质检 → 在单独的话题里 @Astra-审计 做终审（先只给需求、关键代码、结果摘要表，再给方案和交付稿；别告诉它别人的结论）→ 你汇总冻结。";
 
-const lead = (flow: string): MemberDraft =>
+const GATE_FULL = "交付准入：产物同时满足「manifest 未失效 + 质检脚本通过 + 审计无未解决的重大问题」才能冻结交付；对客户的承诺和结论范围由你最后把关。";
+// 轻量版没有审计和交付岗：准入只要求本编制做得到的事
+const GATE_LITE = "交付前自己核对：产物在 manifest 里未失效、图已通过验收；对客户的承诺和结论范围由你最后把关。";
+
+const lead = (flow: string, gate = GATE_FULL): MemberDraft =>
   seat({
     providerId: "claude",
     name: "Opus-总控",
     model: "claude-opus-5-5",
     effort: "medium",
     roleIds: ["host", "architect"],
-    roleExtra: `保持轻量：只理解需求、拆任务、派活、收尾，不读大文件、不写代码；你只写 SPEC.md 和 outputs/manifest/index.md（产物汇总和失效标记：口径改了，就把受影响的下游产物标成失效）。干活放进子话题，主线只留结论。${flow}交付准入：产物同时满足「manifest 未失效 + 质检脚本通过 + 审计无未解决的重大问题」才能冻结交付；对客户的承诺和结论范围由你最后把关。每个项目阶段结束写一条交接记录（含未决事项），方便开新会话接上。`,
+    roleExtra: `保持轻量：只理解需求、拆任务、派活、收尾，不读大文件、不写代码；你只写 SPEC.md 和 outputs/manifest/index.md（产物汇总和失效标记：口径改了，就把受影响的下游产物标成失效）。干活放进子话题，主线只留结论。${flow}${gate}每个项目阶段结束写一条交接记录（含未决事项），方便开新会话接上。`,
     permissionTier: "workspace",
     scopeGlobs: ["SPEC.md", "outputs/manifest/index.md"],
   });
@@ -124,6 +128,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
     members: [
       lead(
         "一个小单的流转：需求写进 SPEC.md → @Opus-管线 先做输入体检再跑分析 → @Neon-视觉 定视觉规范，@Sonnet-作图 出样图，验收通过再批量（最多 3 轮，第 3 轮没过交给用户）→ 你汇总交付。只改图的活直接 @Sonnet-作图 和 @Neon-视觉。涉及建模或统计口径的活，先提醒用户拉一位独立审计。",
+        GATE_LITE,
       ),
       pipeline,
       figures,
