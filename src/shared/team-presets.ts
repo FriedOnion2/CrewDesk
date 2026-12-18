@@ -46,7 +46,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
       {
         providerId: "claude",
         name: "Claude-作图",
-        model: "claude-opus-5-5",
+        model: "claude-sonnet-5-5",
         effort: "medium",
         roleIds: ["bio-viz"],
         roleExtra: `只读干净的结果表，不碰管线脚本。${ONLY_AT}`,
@@ -91,7 +91,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
         providerId: "claude",
         name: "Sonnet-质检",
         model: "claude-sonnet-5-5",
-        effort: "medium",
+        effort: "low",
         roleIds: ["delivery-qa"],
         roleExtra: `只跑校验，不改文件。${ONLY_AT}`,
         permissionTier: "readonly",
