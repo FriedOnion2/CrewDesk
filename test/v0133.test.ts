@@ -161,6 +161,8 @@ test("自动换新会话：没到阈值不换；设成 0 关掉后只照旧提�
   const { hub, group, topicId, sysTexts } = await setup([draft("Sol")], adapter);
   try {
     await assert.rejects(hub.updateGroup(group.id, { autoFreshAt: 99 }), /阈值要在 30 到 95 之间/);
+    // 这里只看百分比阈值：把 token 上限关掉
+    await hub.updateGroup(group.id, { autoFreshTokens: 0 });
     await hub.sendMessage(group.id, topicId, "@Sol 一");
     await waitFor(() => adapter.promptsOf("Sol").length === 1, 8000, "第一轮");
     await sleep(200);
@@ -186,6 +188,7 @@ test("自动换新会话：提醒线和阈值之间时，提醒里说到阈值�
   });
   const { hub, group, topicId, sysTexts } = await setup([draft("Sol")], adapter);
   try {
+    await hub.updateGroup(group.id, { autoFreshTokens: 0 });
     await hub.sendMessage(group.id, topicId, "@Sol 一");
     await waitFor(() => sysTexts().some((t) => t.includes("Sol 的上下文快满了")), 8000, "提醒");
     assert.ok(sysTexts().some((t) => t.includes("到 86% 时 Hub 会让它写交接摘要并自动换新会话")));

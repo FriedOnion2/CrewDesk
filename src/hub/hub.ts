@@ -238,6 +238,9 @@ interface DeferredWake {
   noticeIds: number[];
 }
 
+/** read_history 一页最多返回多少字（至少返回一条） */
+const HISTORY_PAGE_CHARS = 60_000;
+
 interface ReplyCollect {
   hostId: string;
   groupId: string;
@@ -250,6 +253,8 @@ interface ReplyCollect {
   waiting: string[];
   /** 这些成员之后在群里发的消息 */
   replies: number[];
+  /** 被等的成员在这期间把任务标成完成：不单独叫主持人，和回复一起交回 */
+  taskNotes: string[];
   timer: NodeJS.Timeout;
 }
 
@@ -759,6 +764,7 @@ export class Hub implements HubApi, RunnerHost {
       hops: event.hops,
       waiting,
       replies: [],
+      taskNotes: [],
       timer,
     });
   }
@@ -790,12 +796,13 @@ export class Hub implements HubApi, RunnerHost {
     const host = this.runners.get(c.hostId);
     if (!host) return;
     const unseen = c.replies.filter((id) => !host.hasReceived(id));
-    if (c.replies.length && !unseen.length) return;
+    const tasksDone = c.taskNotes.length > 0;
+    if (c.replies.length && !unseen.length && !tasksDone) return;
     // 没人回话、主持人在这个话题里后来又被叫醒过（比如你插了话）：它已经看到了，不再多叫一轮
-    if (!c.replies.length && host.sawTopicAfter(c.topicId, askId)) return;
+    if (!c.replies.length && !tasksDone && host.sawTopicAfter(c.topicId, askId)) return;
     // 都正常处理完、谁也没回话（多半是「收到」一类知会）：没有新东西要主持人看，不叫它
     const asked = (this.store.getEvent(askId)?.payload as MessagePayload | undefined)?.delivery;
-    if (!c.replies.length && !timedOut && c.waiting.every((id) => asked?.[id] === "done")) return;
+    if (!c.replies.length && !tasksDone && !timedOut && c.waiting.every((id) => asked?.[id] === "done")) return;
     const used = this.hostCollectWakes.get(c.rootId) ?? 0;
     if (used >= MAX_HOST_COLLECT_WAKES) {
       this.system(g.id, c.topicId, tr(`成员回复了主持人 #${askId}，但这条消息链已经自动叫回主持人 ${MAX_HOST_COLLECT_WAKES} 次，先停在这里；你说句话它就接着推进`, `Members replied to the host's #${askId}, but this thread has already woken the host automatically ${MAX_HOST_COLLECT_WAKES} times, so it stops here. Say something and the host will pick it up`));
@@ -809,6 +816,7 @@ export class Hub implements HubApi, RunnerHost {
     const failed = c.waiting.filter((id) => state(id) === "failed" || state(id) === "cancelled");
     const parts = [
       unseen.length ? `你在 #${askId} @ 的 ${names(c.waiting)} 回复了：${unseen.map((id) => `#${id}`).join("、")}` : `你在 #${askId} @ 的 ${names(c.waiting)} 都处理完了，没有发言`,
+      ...c.taskNotes,
       ...(failed.length ? [`${names(failed)} 那一轮出错或被取消了`] : []),
       ...(timedOut && pending.length ? [`${names(pending)} 过了 ${COLLECT_MAX_WAIT_MS / 60_000} 分钟还没回，先把已有的交给你`] : []),
     ];
@@ -1507,7 +1515,7 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
@@ -1560,6 +1568,10 @@ export class Hub implements HubApi, RunnerHost {
     if ("autoFreshAt" in patch) {
       if (patch.autoFreshAt) next.autoFreshAt = whole(patch.autoFreshAt, 30, 95, tr("自动换新会话的阈值", "The auto new-session threshold"));
       else next.autoFreshAt = 0;
+    }
+    if ("autoFreshTokens" in patch) {
+      if (patch.autoFreshTokens) next.autoFreshTokens = whole(patch.autoFreshTokens, 50_000, 2_000_000, tr("自动换新会话的 token 上限", "The auto new-session token cap"));
+      else next.autoFreshTokens = 0;
     }
     if ("codexContextCap" in patch) {
       if (patch.codexContextCap) next.codexContextCap = whole(patch.codexContextCap, 32_000, 2_000_000, tr("Codex 上下文上限", "The Codex context cap"));
@@ -3782,6 +3794,14 @@ export class Hub implements HubApi, RunnerHost {
     const host = this.runners.get(g.hostMemberId);
     if (!host) return;
     const root = ev.rootId ?? ev.id;
+    // 主持人正等着它回这条链上的 @：完成的回报并进那一次交回，不为同一件事叫醒主持人两轮；卡住要马上知道，照常叫
+    if (status === "done" && g.hostCollect !== false) {
+      const pending = [...this.collects.values()].find((c) => c.groupId === g.id && c.hostId === host.member.id && c.rootId === root && c.topicId === ev.topicId && c.waiting.includes(by.id));
+      if (pending) {
+        pending.taskNotes.push(`${by.name} 把任务 ${task.code}「${task.title}」标为完成${note ? `：${note}` : ""}（看一下验收条件是否满足）`);
+        return;
+      }
+    }
     const used = this.hostTaskWakes.get(root) ?? 0;
     if (used >= MAX_HOST_TASK_WAKES) {
       this.system(g.id, ev.topicId, tr(`${by.name} 把 ${task.code} 标为${status === "done" ? "完成" : "卡住"}，但这条消息链已经叫醒主持人 ${MAX_HOST_TASK_WAKES} 次了，这次不叫；主持人下次醒来会看到`, `${by.name} marked ${task.code} as ${status === "done" ? "done" : "blocked"}, but this thread has already woken the host ${MAX_HOST_TASK_WAKES} times, so it isn't woken this time; the host will see it next time it wakes`));
@@ -3872,13 +3892,34 @@ export class Hub implements HubApi, RunnerHost {
       if (!line) skippedByKind[e.kind] = (skippedByKind[e.kind] ?? 0) + 1;
       return line ? [{ id: e.id, kind: e.kind, text: line }] : [];
     });
-    if (!includeMeta) return items;
-    const last = events[events.length - 1];
+    // 一页有字数预算：单条最多 2 万字、最多 100 条，不设上限一次能塞回 200 万字，之后每一步都要重读
+    let kept = items;
+    let cut = 0;
+    if (items.length > 1) {
+      let total = 0;
+      const order = since !== undefined ? items : [...items].reverse();
+      const take: typeof items = [];
+      for (const it of order) {
+        if (take.length && total + it.text.length > HISTORY_PAGE_CHARS) break;
+        take.push(it);
+        total += it.text.length;
+      }
+      cut = items.length - take.length;
+      kept = since !== undefined ? take : take.reverse();
+    }
+    const note = cut
+      ? since !== undefined
+        ? `（这一页到 #${kept[kept.length - 1]!.id} 为止，后面还有 ${cut} 条没返回：单页约 ${HISTORY_PAGE_CHARS / 10_000} 万字，用 since=${kept[kept.length - 1]!.id} 接着读）`
+        : `（更早的 ${cut} 条没返回：单页约 ${HISTORY_PAGE_CHARS / 10_000} 万字，要看就用 since 和较小的 limit 分页读，或用 search_history）`
+      : "";
+    if (!includeMeta) return note ? [...kept, { id: 0, kind: "system", text: note }] : kept;
+    const last = cut && since !== undefined ? kept[kept.length - 1] : events[events.length - 1];
     return {
-      items,
+      items: kept,
       skippedByKind,
       nextSince: last?.id ?? since ?? null,
-      hasMore: since !== undefined ? events.length === limit : false,
+      hasMore: since !== undefined ? cut > 0 || events.length === limit : false,
+      ...(note ? { note } : {}),
     };
   }
 

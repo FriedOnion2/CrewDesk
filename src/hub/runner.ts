@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -1386,8 +1386,9 @@ export class MemberRunner {
     const ratio = window ? used / window : 0;
     if (ratio < CONTEXT_REARM) warned = false;
     const at = this.autoFreshAt();
+    const cap = this.autoFreshTokens();
     // 开了自动换新会话、这次已经过了阈值：这一轮结束就换，换的时候另有说明，不再先提醒一次
-    if (window && ratio >= CONTEXT_WARN && !warned && !(at && ratio >= at / 100)) {
+    if (window && ratio >= CONTEXT_WARN && !warned && !(at && ratio >= at / 100) && !(cap && used >= cap)) {
       warned = true;
       const selfCompact = ["claude", "codex"].includes(m.providerId) || isApiProviderId(m.providerId);
       this.system(
@@ -1407,6 +1408,10 @@ export class MemberRunner {
     return this.host.group(this.member.groupId).autoFreshAt ?? DEFAULT_AUTO_FRESH_AT;
   }
 
+  private autoFreshTokens(): number {
+    return this.host.group(this.member.groupId).autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS;
+  }
+
   /**
    * 上下文过了群设的阈值：在旧会话里让成员写一份交接摘要（不发到群里），然后丢掉旧会话。
    * 下次唤醒开新会话，提示里带上摘要和最近的话题消息。摘要没写成也照样换，新会话靠群聊记录接上。
@@ -1417,15 +1422,23 @@ export class MemberRunner {
     const at = this.autoFreshAt();
     const ctx = this.state.context;
     const session = this.session;
-    if (!at || !ctx?.window || !session || !this.lastTurnOk || this.disposed || g.frozen || this.state.handoff) return;
-    const ratio = ctx.used / ctx.window;
-    if (ratio < at / 100) return;
+    const cap = this.autoFreshTokens();
+    if (!ctx || !session || !this.lastTurnOk || this.disposed || g.frozen || this.state.handoff) return;
+    const ratio = ctx.window ? ctx.used / ctx.window : 0;
+    const overPct = !!at && !!ctx.window && ratio >= at / 100;
+    const overCap = !!cap && ctx.used >= cap;
+    if (!overPct && !overCap) return;
     const pct = Math.round(ratio * 100);
     this.system(
-      tr(
-        `${m.name} 的上下文已用 ${pct}%（约 ${fmtK(ctx.used)} / ${fmtK(ctx.window)}），超过 ${at}%：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
-        `${m.name}'s context is ${pct}% used (about ${fmtK(ctx.used)} / ${fmtK(ctx.window)}), over ${at}%: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
-      ),
+      overPct
+        ? tr(
+            `${m.name} 的上下文已用 ${pct}%（约 ${fmtK(ctx.used)} / ${fmtK(ctx.window!)}），超过 ${at}%：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
+            `${m.name}'s context is ${pct}% used (about ${fmtK(ctx.used)} / ${fmtK(ctx.window!)}), over ${at}%: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
+          )
+        : tr(
+            `${m.name} 的上下文已到约 ${fmtK(ctx.used)}，超过群里设的 ${fmtK(cap)} 上限：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
+            `${m.name}'s context reached about ${fmtK(ctx.used)}, over this group's ${fmtK(cap)} cap: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
+          ),
       "info",
       topicId,
     );

@@ -168,6 +168,11 @@ export interface Group {
    */
   autoFreshAt?: number;
   /**
+   * 上下文用到多少 token 时自动换新会话（和 autoFreshAt 哪个先到算哪个）：窗口很大的模型按百分比要滚到几十万才换，
+   * 每一步都重读这么长的上下文最费 token。0 关闭；不填按 DEFAULT_AUTO_FRESH_TOKENS
+   */
+  autoFreshTokens?: number;
+  /**
    * Codex 成员的上下文窗口上限（token）：启动时用 -c 把窗口和自动压缩压到这以内，只往小调。
    * 0 不限；不填按 DEFAULT_CODEX_CONTEXT_CAP（OpenAI 输入超过 272K 按长上下文价收）
    */
@@ -470,6 +475,8 @@ export const DEFAULT_SPEC_TARGET = 8_000;
 export const DEFAULT_USER_MESSAGE_CAP = 30_000;
 /** 上下文占到窗口的百分之多少时自动换新会话（可按群改，0 关闭） */
 export const DEFAULT_AUTO_FRESH_AT = 86;
+/** 上下文用到多少 token 时自动换新会话（可按群改，0 关闭） */
+export const DEFAULT_AUTO_FRESH_TOKENS = 250_000;
 /** Codex 成员默认的上下文上限：OpenAI 一次请求输入超过 272K token 时整次按长上下文价收 */
 export const DEFAULT_CODEX_CONTEXT_CAP = 272_000;
 
@@ -825,7 +832,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
