@@ -183,6 +183,11 @@ const BUILTIN_ROLE_EN: Record<string, string> = {
   writer: "Writer",
   "devils-advocate": "Devil's advocate",
   advisor: "Advisor",
+  "bio-pipeline": "Bioinformatics pipeline",
+  "bio-viz": "Visualization",
+  "bio-stats-auditor": "Stats auditor",
+  "bio-figure-qa": "Figure QA",
+  "delivery-qa": "Delivery QA",
 };
 
 /** 界面上显示的角色名：英文界面下内置角色换成英文名 */

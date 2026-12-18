@@ -9,6 +9,7 @@ import { cx, initials, providerColor, providerFamily, providerLabel, providerOpt
 import { Avatar, Modal, VendorGlyph } from "./common";
 import { ICheck, IChevronRight, IFolder, IPlus } from "./icons";
 import { DraftFields, draftFromCard, draftProblem, newDraft } from "./DraftFields";
+import { TEAM_PRESETS, draftsFromPreset } from "../../../shared/team-presets.js";
 
 const STEPS = [tr("选项目", "Project"), tr("拉人", "Members"), tr("写目标", "Goal"), tr("开工", "Start")];
 
@@ -168,6 +169,12 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
     setDrafts((list) => [...list, d]);
     setOpenIdx(drafts.length);
   };
+  const addPreset = (id: string) => {
+    const preset = TEAM_PRESETS.find((p) => p.id === id);
+    if (!preset) return;
+    setDrafts((list) => [...list, ...draftsFromPreset(preset, list.map((d) => d.name.trim()))]);
+    setOpenIdx(null);
+  };
   const removeDraft = (i: number) => {
     setDrafts((list) => list.filter((_, j) => j !== i));
     setOpenIdx(null);
@@ -310,6 +317,19 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
                 ))}
               </select>
             )}
+            <select
+              className="card-pick"
+              value=""
+              title={tr("一次拉进一整套配好角色的成员，拉进来后还能逐个改", "Add a whole team with roles already set; you can still edit each member")}
+              onChange={(e) => addPreset(e.target.value)}
+            >
+              <option value="">{tr("套用团队预设…", "Use a team preset…")}</option>
+              {TEAM_PRESETS.map((p) => (
+                <option key={p.id} value={p.id} title={p.description}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
           </div>
           {!providers.some(usable) && (
             <p className="mute">
