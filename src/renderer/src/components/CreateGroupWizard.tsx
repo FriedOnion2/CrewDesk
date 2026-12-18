@@ -104,6 +104,8 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
   const [goal, setGoal] = useState("");
   const [mode, setMode] = useState<DispatchMode>("confirm");
   const [hostIdx, setHostIdx] = useState<number | null>(null);
+  /** 套用过的团队预设带来的 token 上限 */
+  const [freshTokens, setFreshTokens] = useState<number | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   /** 选的目录的情况（对应 dirInfo.dir；目录变了还没查完时不显示） */
   const [dirInfo, setDirInfo] = useState<{ dir: string; info: DirectoryInfo } | null>(null);
@@ -172,6 +174,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
   const addPreset = (id: string) => {
     const preset = TEAM_PRESETS.find((p) => p.id === id);
     if (!preset) return;
+    if (preset.autoFreshTokens) setFreshTokens(preset.autoFreshTokens);
     setDrafts((list) => [...list, ...draftsFromPreset(preset, list.map((d) => d.name.trim()))]);
     setOpenIdx(null);
   };
@@ -202,6 +205,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
         dispatchMode: mode,
         members: drafts.map((d) => ({ ...d, name: d.name.trim() })),
         hostIndex: hostIdx ?? undefined,
+        autoFreshTokens: drafts.length ? freshTokens : undefined,
         // 只在「不是 git、但有文件」时才有意义；其他情况不传，由 Hub 按默认处理
         commitExisting: askCommit ? commitExisting : undefined,
         useGit,

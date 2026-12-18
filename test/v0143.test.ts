@@ -26,7 +26,7 @@ async function setup(adapter: FakeAdapter, members: MemberDraft[], hostIndex?: n
   return { hub, group, topicId, events, sysTexts };
 }
 
-test("自动换新会话：没到百分比阈值，但过了 token 上限（默认 250K）也换；设成 0 就不换", async () => {
+test("自动换新会话：默认不设 token 上限；设了以后没到百分比阈值也换；设回 0 就不换", async () => {
   const adapter = new FakeAdapter();
   let asked = 0;
   adapter.scripts.set("Sol", async (c) => {
@@ -41,13 +41,18 @@ test("自动换新会话：没到百分比阈值，但过了 token 上限（默�
   const { hub, group, topicId, sysTexts } = await setup(adapter, [draft("Sol")]);
   try {
     await assert.rejects(hub.updateGroup(group.id, { autoFreshTokens: 10 }), /token 上限要在/);
+    await hub.sendMessage(group.id, topicId, "@Sol 零");
+    await waitFor(() => adapter.promptsOf("Sol").length === 1, 8000, "默认那一轮");
+    await sleep(300);
+    assert.equal(asked, 0, "默认不设上限，30% 不换");
+    await hub.updateGroup(group.id, { autoFreshTokens: 250_000 });
     await hub.sendMessage(group.id, topicId, "@Sol 一");
     await waitFor(() => asked === 1, 8000, "收交接摘要");
     await waitFor(() => sysTexts().some((t) => /Sol 的上下文已到约 300k，超过群里设的 250k 上限/i.test(t)), 3000, "换会话说明");
 
     await hub.updateGroup(group.id, { autoFreshTokens: 0 });
     await hub.sendMessage(group.id, topicId, "@Sol 二");
-    await waitFor(() => adapter.promptsOf("Sol").filter((p) => !p.startsWith("[Hub]")).length === 2, 8000, "第二轮");
+    await waitFor(() => adapter.promptsOf("Sol").filter((p) => !p.startsWith("[Hub]")).length === 3, 8000, "第三轮");
     await sleep(300);
     assert.equal(asked, 1, "关掉上限后 30% 不换");
   } finally {
@@ -107,6 +112,20 @@ test("read_history：一页有字数预算，超出的不返回并告诉它怎�
     assert.equal(paged!.hasMore, true);
     assert.equal(paged!.nextSince, paged!.items.at(-1)!.id, "游标停在返回的最后一条");
     assert.match(paged!.note!, /接着读/);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("建群时带上预设的 token 上限；不带就不设", async () => {
+  const adapter = new FakeAdapter();
+  const hub = new Hub({ dbPath: join(tmp("awg-0143-db-"), "hub.db"), adapters: [adapter], modelsFile: join(tmp("awg-0143-m-"), "m.json"), watchModels: false });
+  await hub.start();
+  try {
+    const a = await hub.createGroup({ name: "a", rootDir: join(tmp("awg-0143-proj-"), "a"), goal: "", dispatchMode: "manual", members: [draft("Sol")], useGit: false, autoFreshTokens: 250_000 });
+    const b = await hub.createGroup({ name: "b", rootDir: join(tmp("awg-0143-proj-"), "b"), goal: "", dispatchMode: "manual", members: [draft("Sol")], useGit: false });
+    assert.equal((await hub.getSnapshot(a.id)).group.autoFreshTokens, 250_000);
+    assert.equal((await hub.getSnapshot(b.id)).group.autoFreshTokens, undefined);
   } finally {
     await hub.close();
   }

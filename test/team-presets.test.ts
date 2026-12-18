@@ -57,3 +57,10 @@ test("轻量版的总控不要求本编制没有的质检和审计", () => {
   assert.doesNotMatch(lite.members[0]!.roleExtra, /质检脚本通过/);
   assert.match(std.members[0]!.roleExtra, /质检脚本通过/);
 });
+
+test("生信预设建的群带 25 万 token 换会话上限，角色卡不重复纪律段", () => {
+  for (const p of TEAM_PRESETS) {
+    assert.equal(p.autoFreshTokens, 250_000);
+    for (const m of p.members) assert.doesNotMatch(m.roleExtra, /只在被 @ 或派到任务时说话/, `${m.name} 的补充要求重复了说话规则`);
+  }
+});

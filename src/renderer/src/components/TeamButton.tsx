@@ -392,12 +392,12 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             "Applies only to members that report context usage (Claude, Codex, API members). Past the threshold, when the turn ends the member writes a handoff summary in the old session (not posted to the group); the next wake starts a new session with that summary and recent topic messages. Smaller context per turn saves tokens, at the cost of one extra request at the switch.",
           )}</p>
           <label>{tr("上下文到多少 token 时自动换新会话", "Start a new session when context reaches")}　<select aria-label={tr("自动换新会话的 token 上限", "Auto new session token cap")} value={g.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS} onChange={(e) => fire("updateGroup", g.id, { autoFreshTokens: Number(e.target.value) })}>
-            {[...new Set([0, 100_000, 150_000, 200_000, DEFAULT_AUTO_FRESH_TOKENS, 400_000, g.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS])].sort((a, b) => a - b).map((v) =>
-              <option key={v} value={v}>{v === 0 ? tr("不限制", "No cap") : `${Math.round(v / 1000)}K${v === DEFAULT_AUTO_FRESH_TOKENS ? tr("（默认）", " (default)") : ""}`}</option>)}
+            {[...new Set([0, 100_000, 150_000, 200_000, 250_000, 400_000, g.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS])].sort((a, b) => a - b).map((v) =>
+              <option key={v} value={v}>{v === 0 ? tr("不限制（默认）", "No cap (default)") : `${Math.round(v / 1000)}K`}</option>)}
           </select></label>
           <p className="hint">{tr(
-            "和上面的百分比哪个先到算哪个。窗口 100 万的模型按 86% 要滚到 86 万才换，而每一步工具调用都要重读整段上下文；设一个绝对上限，会话更早换新，每步读得更少。调小更省，但交接更频繁、细节更容易丢。",
-            "Whichever comes first, this or the percentage above. A model with a 1M window only switches at 860K under the 86% rule, and every tool step rereads the whole context; an absolute cap switches sooner so each step reads less. Lower saves more, but hand-offs happen more often and details are easier to lose.",
+            "和上面的百分比哪个先到算哪个。窗口 100 万的模型按 86% 要滚到 86 万才换，而每一步工具调用都要重读整段上下文；设一个绝对上限，会话更早换新，每步读得更少。调小更省，但交接更频繁、细节更容易丢。用生信工作室预设建的群默认 250K。",
+            "Whichever comes first, this or the percentage above. A model with a 1M window only switches at 860K under the 86% rule, and every tool step rereads the whole context; an absolute cap switches sooner so each step reads less. Lower saves more, but hand-offs happen more often and details are easier to lose. Groups created from a bioinformatics studio preset default to 250K.",
           )}</p>
           <label>{tr("Codex 成员的上下文上限", "Codex members' context cap")}　<select aria-label={tr("Codex 上下文上限", "Codex context cap")} value={g.codexContextCap ?? DEFAULT_CODEX_CONTEXT_CAP} onChange={(e) => fire("updateGroup", g.id, { codexContextCap: Number(e.target.value) })}>
             {[...new Set([0, 128_000, 200_000, DEFAULT_CODEX_CONTEXT_CAP, 400_000, g.codexContextCap ?? DEFAULT_CODEX_CONTEXT_CAP])].sort((a, b) => a - b).map((v) =>

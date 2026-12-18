@@ -1325,6 +1325,7 @@ export class Hub implements HubApi, RunnerHost {
       goal: input.goal.trim(),
       hostMemberId: null,
       dispatchMode: input.dispatchMode,
+      ...(input.autoFreshTokens ? { autoFreshTokens: Math.max(50_000, Math.min(2_000_000, Math.round(input.autoFreshTokens))) } : {}),
       hopLimit: 3,
       turnTimeoutMin: 20,
       wakeHostOnTaskDone: false,

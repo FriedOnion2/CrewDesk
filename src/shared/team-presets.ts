@@ -7,13 +7,17 @@ export interface TeamPreset {
   name: string;
   description: string;
   members: MemberDraft[];
+  /** 用这套预设建的群，上下文到多少 token 自动换新会话（别的群默认不设） */
+  autoFreshTokens?: number;
 }
 
 type Seat = Omit<MemberDraft, "inheritPersonalSetup" | "scopeGlobs"> & { scopeGlobs?: string[] };
 const seat = (s: Seat): MemberDraft => ({ inheritPersonalSetup: true, scopeGlobs: [], ...s });
 
-// 全员共用的三条纪律，写进每个人的补充要求（群里再设成 P0 核心规则更稳）
-const DISCIPLINE = "只在被 @ 或派到任务时说话；交接走 outputs/manifest/，不转述聊天记录；主线只回「产物路径 + 关键结果 + 3 行摘要」。";
+// 角色定位和「什么时候说话」里已经写了的（只在被 @ 时说话、manifest 怎么写）不在补充要求里再说一遍：角色卡每次唤醒都带上
+const BRIEF = "主线只回结论和 3 行摘要，细节写进文件，不转述聊天记录。";
+/** 生信项目的会话容易滚得很长：这两套预设建的群默认 25 万 token 就换新会话 */
+const PRESET_FRESH_TOKENS = 250_000;
 const CONTEXT = "不全量读大表和长报告，只读表头、前几十行或汇总统计。";
 
 const LEAD_FLOW =
@@ -30,7 +34,7 @@ const lead = (flow: string, gate = GATE_FULL): MemberDraft =>
     model: "claude-opus-5-5",
     effort: "medium",
     roleIds: ["host", "architect"],
-    roleExtra: `保持轻量：只理解需求、拆任务、派活、收尾，不读大文件、不写代码；你只写 SPEC.md 和 outputs/manifest/index.md（产物汇总和失效标记：口径改了，就把受影响的下游产物标成失效）。干活放进子话题，主线只留结论。${flow}${gate}每个项目阶段结束写一条交接记录（含未决事项），方便开新会话接上。`,
+    roleExtra: `保持轻量，上下文尽量压在 40k 以内：不读大文件；你只写 SPEC.md 和 outputs/manifest/index.md（产物汇总和失效标记：口径改了，就把受影响的下游产物标成失效）。干活放进子话题，主线只留结论。${flow}${gate}每个项目阶段结束写一条交接记录（含未决事项），方便开新会话接上。`,
     permissionTier: "workspace",
     scopeGlobs: ["SPEC.md", "outputs/manifest/index.md"],
   });
@@ -41,7 +45,7 @@ const pipeline = seat({
   model: "claude-opus-5-5",
   effort: "medium",
   roleIds: ["bio-pipeline", "tester"],
-  roleExtra: `每做完一个分析模块写一条交接记录（含未决事项），不把上一个模块的报错带进下一个。${DISCIPLINE}`,
+  roleExtra: `每做完一个分析模块写一条交接记录（含未决事项），不把上一个模块的报错带进下一个。`,
   permissionTier: "exec",
 });
 
@@ -51,7 +55,7 @@ const figures = seat({
   model: "claude-sonnet-5-5",
   effort: "medium",
   roleIds: ["bio-viz"],
-  roleExtra: `不碰管线脚本。每做完一个图组写一条交接记录。${DISCIPLINE}`,
+  roleExtra: `不碰管线脚本。每做完一个图组写一条交接记录。${BRIEF}`,
   permissionTier: "exec",
 });
 
@@ -61,7 +65,7 @@ const visual = seat({
   model: "gemini-4-neon",
   effort: "high",
   roleIds: ["bio-figure-qa"],
-  roleExtra: `不通过就写清楚要改什么；同一张图最多打回 3 轮。${DISCIPLINE}`,
+  roleExtra: `不通过就写清楚要改什么；同一张图最多打回 3 轮。`,
   permissionTier: "readonly",
 });
 
@@ -73,6 +77,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
       "完整分析项目用：Opus 总控和管线，Sonnet 作图和交付，Astra 算法和独立审计（每单默认 3 次），Neon 视觉和研究。交接走 outputs/manifest/。",
       "For full analysis projects: Opus lead and pipeline, Sonnet figures and delivery, Astra for algorithms and independent audit (3 calls per job by default), Neon for visuals and research. Hand-offs go through outputs/manifest/.",
     ),
+    autoFreshTokens: PRESET_FRESH_TOKENS,
     members: [
       lead(
         `${LEAD_FLOW}Astra 额度最紧：每单默认 3 次（跑前审查 1、终审 1 且两阶段合算、攻关 1），再多先问用户。`,
@@ -85,7 +90,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
         model: "gpt-6.3-astra",
         effort: "high",
         roleIds: ["implementer", "advisor"],
-        roleExtra: `专攻复杂统计和核心算法（Cox、LASSO、Bootstrap、约束优化）：影响核心结论的统计问题在开工前参与设计；工程问题等 Opus-管线 连续 2 轮没解决再接手。干完就交。${CONTEXT}${DISCIPLINE}`,
+        roleExtra: `专攻复杂统计和核心算法（Cox、LASSO、Bootstrap、约束优化）：影响核心结论的统计问题在开工前参与设计；工程问题等 Opus-管线 连续 2 轮没解决再接手。干完就交，上下文守在 80k 以内。${CONTEXT}${BRIEF}`,
         permissionTier: "exec",
       }),
       seat({
@@ -94,7 +99,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
         model: "gpt-6.3-astra",
         effort: "high",
         roleIds: ["bio-stats-auditor", "devils-advocate"],
-        roleExtra: `在单独的审计话题里工作。${DISCIPLINE}`,
+        roleExtra: `在单独的审计话题里工作。`,
         permissionTier: "readonly",
       }),
       visual,
@@ -104,7 +109,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
         model: "gemini-4-neon",
         effort: "high",
         roleIds: ["researcher"],
-        roleExtra: `查文献和方法学依据，给原始出处、证据和局限性，写进 docs/ 下的文档；不写交付说明。${CONTEXT}${DISCIPLINE}`,
+        roleExtra: `查文献和方法学依据，给原始出处、证据和局限性，写进 docs/ 下的文档；不写交付说明。${BRIEF}`,
         permissionTier: "workspace",
       }),
       seat({
@@ -113,7 +118,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
         model: "claude-sonnet-5-5",
         effort: "medium",
         roleIds: ["delivery-qa", "writer"],
-        roleExtra: `不改分析结果和图，只整理、检查和写交付文档。${CONTEXT}${DISCIPLINE}`,
+        roleExtra: `不改分析结果和图，只整理、检查和写交付文档。${CONTEXT}`,
         permissionTier: "exec",
       }),
     ],
@@ -125,6 +130,7 @@ export const TEAM_PRESETS: TeamPreset[] = [
       "日常小单、补图、返修用：Opus 总控和管线，Sonnet 作图，Neon 视觉。需要审计或攻关时再临时拉人。",
       "For small jobs, extra figures and revisions: Opus lead and pipeline, Sonnet figures, Neon visuals. Add an auditor or specialist only when needed.",
     ),
+    autoFreshTokens: PRESET_FRESH_TOKENS,
     members: [
       lead(
         "一个小单的流转：需求写进 SPEC.md → @Opus-管线 先做输入体检再跑分析 → @Neon-视觉 定视觉规范，@Sonnet-作图 出样图，验收通过再批量（最多 3 轮，第 3 轮没过交给用户）→ 你汇总交付。只改图的活直接 @Sonnet-作图 和 @Neon-视觉。涉及建模或统计口径的活，先提醒用户拉一位独立审计。",
