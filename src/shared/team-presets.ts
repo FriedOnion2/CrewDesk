@@ -9,106 +9,125 @@ export interface TeamPreset {
   members: MemberDraft[];
 }
 
-const ONLY_AT = "除了被 @ 或派到任务，不在主线插嘴。";
+type Seat = Omit<MemberDraft, "inheritPersonalSetup" | "scopeGlobs"> & { scopeGlobs?: string[] };
+const seat = (s: Seat): MemberDraft => ({ inheritPersonalSetup: true, scopeGlobs: [], ...s });
+
+// 全员共用的三条纪律，写进每个人的补充要求（群里再设成 P0 核心规则更稳）
+const DISCIPLINE = "只在被 @ 或派到任务时说话；交接走 outputs/manifest/，不转述聊天记录；主线只回「产物路径 + 关键结果 + 3 行摘要」。";
+const CONTEXT = "不全量读大表和长报告，只读表头、前几十行或汇总统计。";
+
+const LEAD_FLOW =
+  "一个项目的流转：需求和方案写进 SPEC.md → @Astra-审计 做跑前方案审查（影响核心结论的统计问题，开工前就 @Astra-算法 参与设计）→ @Opus-管线 先做输入体检再跑分析（同一问题卡 2 轮才转给 @Astra-算法）→ @Neon-视觉 定视觉规范，@Sonnet-作图 出样图，验收通过再批量（最多 3 轮，第 3 轮没过交给用户）→ @Neon-研究 补方法依据 → @Sonnet-交付 整理交付并跑质检 → 在单独的话题里 @Astra-审计 做终审（先只给需求、关键代码、结果摘要表，再给方案和交付稿；别告诉它别人的结论）→ 你汇总冻结。";
+
+const lead = (flow: string): MemberDraft =>
+  seat({
+    providerId: "claude",
+    name: "Opus-总控",
+    model: "claude-opus-5-5",
+    effort: "medium",
+    roleIds: ["host", "architect"],
+    roleExtra: `保持轻量：只理解需求、拆任务、派活、收尾，不读大文件、不写代码；你只写 SPEC.md 和 outputs/manifest/index.md（产物汇总和失效标记：口径改了，就把受影响的下游产物标成失效）。干活放进子话题，主线只留结论。${flow}交付准入：产物同时满足「manifest 未失效 + 质检脚本通过 + 审计无未解决的重大问题」才能冻结交付；对客户的承诺和结论范围由你最后把关。每个项目阶段结束写一条交接记录（含未决事项），方便开新会话接上。`,
+    permissionTier: "workspace",
+    scopeGlobs: ["SPEC.md", "outputs/manifest/index.md"],
+  });
+
+const pipeline = seat({
+  providerId: "claude",
+  name: "Opus-管线",
+  model: "claude-opus-5-5",
+  effort: "medium",
+  roleIds: ["bio-pipeline", "tester"],
+  roleExtra: `每做完一个分析模块写一条交接记录（含未决事项），不把上一个模块的报错带进下一个。${DISCIPLINE}`,
+  permissionTier: "exec",
+});
+
+const figures = seat({
+  providerId: "claude",
+  name: "Sonnet-作图",
+  model: "claude-sonnet-5-5",
+  effort: "medium",
+  roleIds: ["bio-viz"],
+  roleExtra: `不碰管线脚本。每做完一个图组写一条交接记录。${DISCIPLINE}`,
+  permissionTier: "exec",
+});
+
+const visual = seat({
+  providerId: "agy",
+  name: "Neon-视觉",
+  model: "gemini-4-neon",
+  effort: "high",
+  roleIds: ["bio-figure-qa"],
+  roleExtra: `不通过就写清楚要改什么；同一张图最多打回 3 轮。${DISCIPLINE}`,
+  permissionTier: "readonly",
+});
 
 export const TEAM_PRESETS: TeamPreset[] = [
   {
     id: "bio-studio",
-    name: tr("生信工作室（8 人）", "Bioinformatics studio (8 members)"),
+    name: tr("生信工作室 · 标准版（8 人）", "Bioinformatics studio · standard (8 members)"),
     description: tr(
-      "按上下文生命周期拆岗：Opus 总控只派活，Claude 管线、作图各自干重活，Astra 攻统计难题和盲审，Neon 审图、调研写文档，Sonnet 做交付自核。交接走 outputs/manifest.md。",
-      "Roles split by context lifetime: an Opus lead only dispatches, Claude members run the pipeline and draw figures, Astra handles hard stats and blind review, Neon checks figures and writes docs, Sonnet does delivery checks. Hand-offs go through outputs/manifest.md.",
+      "完整分析项目用：Opus 总控和管线，Sonnet 作图和交付，Astra 算法和独立审计（每单默认 3 次），Neon 视觉和研究。交接走 outputs/manifest/。",
+      "For full analysis projects: Opus lead and pipeline, Sonnet figures and delivery, Astra for algorithms and independent audit (3 calls per job by default), Neon for visuals and research. Hand-offs go through outputs/manifest/.",
     ),
     members: [
-      {
-        providerId: "claude",
-        name: "Opus-总控",
-        model: "claude-opus-5-5",
-        effort: "medium",
-        roleIds: ["host", "architect"],
-        roleExtra:
-          "保持轻量：只拆任务、派活、维护 SPEC.md、收尾汇总，不读大文件、不写代码，主线上下文压在 40k 以内。干活放进子话题，主线只留结论（产物路径 + 关键结果 + 3 行摘要）。交接走 outputs/manifest.md：让下一位去读 manifest，不转述聊天记录。一个分析模块的流转：跑前方案 @Astra-盲审 挑漏洞定稿 → @Claude-管线 跑分析写 manifest（同一问题卡 2 轮就转给 @Astra-尖刀）→ @Claude-作图 读表出图 → @Neon-审图 验图直到通过 → @Sonnet-质检 做哈希、禁用词、数值一致性自核，@Neon-调研文档 写口径说明和问答稿 → 你汇总冻结交付。",
-        permissionTier: "readonly",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
-        providerId: "claude",
-        name: "Claude-管线",
-        model: "claude-opus-5-5",
-        effort: "medium",
-        roleIds: ["bio-pipeline", "tester"],
-        roleExtra: `每跑完一个分析模块就收尾，不把上一个模块的报错带进下一个。${ONLY_AT}`,
-        permissionTier: "exec",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
-        providerId: "claude",
-        name: "Claude-作图",
-        model: "claude-sonnet-5-5",
-        effort: "medium",
-        roleIds: ["bio-viz"],
-        roleExtra: `只读干净的结果表，不碰管线脚本。${ONLY_AT}`,
-        permissionTier: "exec",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
+      lead(
+        `${LEAD_FLOW}Astra 额度最紧：每单默认 3 次（跑前审查 1、终审 1 且两阶段合算、攻关 1），再多先问用户。`,
+      ),
+      pipeline,
+      figures,
+      seat({
         providerId: "codex",
-        name: "Astra-尖刀",
+        name: "Astra-算法",
         model: "gpt-6.3-astra",
-        effort: "medium",
+        effort: "high",
         roleIds: ["implementer", "advisor"],
-        roleExtra: `专啃数学、统计敏感的核心建模脚本（Cox、LASSO、Bootstrap、约束优化），也接手 Claude-管线 改 2 轮还没解决的问题。干完就交，上下文守在 80k 以内。${ONLY_AT}`,
+        roleExtra: `专攻复杂统计和核心算法（Cox、LASSO、Bootstrap、约束优化）：影响核心结论的统计问题在开工前参与设计；工程问题等 Opus-管线 连续 2 轮没解决再接手。干完就交。${CONTEXT}${DISCIPLINE}`,
         permissionTier: "exec",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
+      }),
+      seat({
         providerId: "codex",
-        name: "Astra-盲审",
+        name: "Astra-审计",
         model: "gpt-6.3-astra",
         effort: "high",
         roleIds: ["bio-stats-auditor", "devils-advocate"],
-        roleExtra: `写审分离：你只审不写。${ONLY_AT}`,
+        roleExtra: `在单独的审计话题里工作。${DISCIPLINE}`,
         permissionTier: "readonly",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
+      }),
+      visual,
+      seat({
         providerId: "agy",
-        name: "Neon-审图",
+        name: "Neon-研究",
         model: "gemini-4-neon",
         effort: "high",
-        roleIds: ["bio-figure-qa"],
-        roleExtra: `看 Claude-作图 导出的成品图，不通过就写清楚要改什么。${ONLY_AT}`,
-        permissionTier: "readonly",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
-        providerId: "claude",
-        name: "Sonnet-质检",
-        model: "claude-sonnet-5-5",
-        effort: "low",
-        roleIds: ["delivery-qa"],
-        roleExtra: `只跑校验，不改文件。${ONLY_AT}`,
-        permissionTier: "readonly",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
-      {
-        providerId: "agy",
-        name: "Neon-调研文档",
-        model: "gemini-4-neon",
-        effort: "high",
-        roleIds: ["researcher", "writer"],
-        roleExtra: `查方法学先例和文献依据（给出处），整理交付说明，起草客户风险问答稿。只写文档文件。${ONLY_AT}`,
+        roleIds: ["researcher"],
+        roleExtra: `查文献和方法学依据，给原始出处、证据和局限性，写进 docs/ 下的文档；不写交付说明。${CONTEXT}${DISCIPLINE}`,
         permissionTier: "workspace",
-        inheritPersonalSetup: true,
-        scopeGlobs: [],
-      },
+      }),
+      seat({
+        providerId: "claude",
+        name: "Sonnet-交付",
+        model: "claude-sonnet-5-5",
+        effort: "medium",
+        roleIds: ["delivery-qa", "writer"],
+        roleExtra: `不改分析结果和图，只整理、检查和写交付文档。${CONTEXT}${DISCIPLINE}`,
+        permissionTier: "exec",
+      }),
+    ],
+  },
+  {
+    id: "bio-studio-lite",
+    name: tr("生信工作室 · 轻量版（4 人）", "Bioinformatics studio · lite (4 members)"),
+    description: tr(
+      "日常小单、补图、返修用：Opus 总控和管线，Sonnet 作图，Neon 视觉。需要审计或攻关时再临时拉人。",
+      "For small jobs, extra figures and revisions: Opus lead and pipeline, Sonnet figures, Neon visuals. Add an auditor or specialist only when needed.",
+    ),
+    members: [
+      lead(
+        "一个小单的流转：需求写进 SPEC.md → @Opus-管线 先做输入体检再跑分析 → @Neon-视觉 定视觉规范，@Sonnet-作图 出样图，验收通过再批量（最多 3 轮，第 3 轮没过交给用户）→ 你汇总交付。只改图的活直接 @Sonnet-作图 和 @Neon-视觉。涉及建模或统计口径的活，先提醒用户拉一位独立审计。",
+      ),
+      pipeline,
+      figures,
+      visual,
     ],
   },
 ];

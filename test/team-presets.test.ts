@@ -5,6 +5,7 @@ import { BUILTIN_ROLES, composeRoleCard } from "../src/shared/roles.js";
 import { TEAM_PRESETS, draftsFromPreset } from "../src/shared/team-presets.js";
 
 test("团队预设的成员都能直接建群", () => {
+  assert.deepEqual(TEAM_PRESETS.map((p) => p.id), ["bio-studio", "bio-studio-lite"]);
   for (const preset of TEAM_PRESETS) {
     const names = preset.members.map((m) => m.name);
     assert.equal(new Set(names).size, names.length, `${preset.id} 成员重名`);
@@ -12,29 +13,40 @@ test("团队预设的成员都能直接建群", () => {
     for (const m of preset.members) {
       for (const id of m.roleIds) assert.ok(BUILTIN_ROLES.some((r) => r.id === id), `${m.name} 的角色 ${id} 不存在`);
       assert.ok(m.model && m.providerId, `${m.name} 缺模型或接入`);
+      // 主持人流程里 @ 到的名字都得是本预设里的成员
+      for (const at of m.roleExtra.match(/@[\w\u4e00-\u9fa5-]+/g) ?? []) assert.ok(names.includes(at.slice(1)), `${preset.id} ${m.name} 提到了不存在的 ${at}`);
     }
   }
 });
 
-test("生信工作室：8 人，只读和写代码的分开，角色卡带上专岗说明", () => {
+test("标准版：8 人，总控只能写 SPEC 和 manifest 索引，审计只读，交付能跑质检", () => {
   const bio = TEAM_PRESETS.find((p) => p.id === "bio-studio")!;
   assert.equal(bio.members.length, 8);
   const by = (n: string) => bio.members.find((m) => m.name === n)!;
-  assert.equal(by("Opus-总控").permissionTier, "readonly");
-  assert.equal(by("Astra-盲审").permissionTier, "readonly");
-  assert.equal(by("Claude-管线").permissionTier, "exec");
-  const roles = by("Neon-审图").roleIds.map((id) => BUILTIN_ROLES.find((r) => r.id === id)!);
-  const card = composeRoleCard(roles, by("Neon-审图").roleExtra, "Neon-审图");
-  assert.match(card, /生信图表验收员/);
-  assert.match(card, /P 值/);
-  assert.match(card, /只在被 @ 时/);
+  assert.equal(by("Opus-总控").permissionTier, "workspace");
+  assert.deepEqual(by("Opus-总控").scopeGlobs, ["SPEC.md", "outputs/manifest/index.md"]);
+  assert.equal(by("Astra-审计").permissionTier, "readonly");
+  assert.equal(by("Sonnet-交付").permissionTier, "exec");
+  assert.equal(by("Sonnet-作图").model, "claude-sonnet-5-5");
+  const roles = by("Astra-审计").roleIds.map((id) => BUILTIN_ROLES.find((r) => r.id === id)!);
+  const card = composeRoleCard(roles, by("Astra-审计").roleExtra, "Astra-审计");
+  assert.match(card, /独立审计/);
+  assert.match(card, /数据泄漏/);
+  assert.match(card, /不得交付/);
+});
+
+test("轻量版：4 人，总控、管线、作图、视觉", () => {
+  const lite = TEAM_PRESETS.find((p) => p.id === "bio-studio-lite")!;
+  assert.deepEqual(lite.members.map((m) => m.name), ["Opus-总控", "Opus-管线", "Sonnet-作图", "Neon-视觉"]);
 });
 
 test("套用预设：和已有成员重名时加序号，不改预设本身", () => {
   const bio = TEAM_PRESETS.find((p) => p.id === "bio-studio")!;
-  const drafts = draftsFromPreset(bio, ["Opus-总控", "Sonnet-质检"]);
+  const drafts = draftsFromPreset(bio, ["Opus-总控", "Sonnet-交付"]);
   assert.equal(drafts[0]!.name, "Opus-总控2");
-  assert.ok(drafts.some((d) => d.name === "Sonnet-质检2"));
+  assert.ok(drafts.some((d) => d.name === "Sonnet-交付2"));
   drafts[0]!.roleIds.push("x");
+  drafts[0]!.scopeGlobs!.push("y");
   assert.deepEqual(bio.members[0]!.roleIds, ["host", "architect"]);
+  assert.deepEqual(bio.members[0]!.scopeGlobs, ["SPEC.md", "outputs/manifest/index.md"]);
 });
