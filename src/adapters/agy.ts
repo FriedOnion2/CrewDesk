@@ -216,6 +216,7 @@ class AgySession extends BaseSession {
     const sessionId = this.sessionId;
     if (!this.proc || !sessionId) throw new Error(`${this.member.name} 还没有会话`);
     const done = this.beginTurn();
+    this.context = undefined;
     this.answer = "";
     this.thought = "";
     this.emit({ kind: "status", state: "running" });

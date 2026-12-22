@@ -1,12 +1,7 @@
-import { isApiProviderId } from "../../../shared/api-providers.js";
 import { tr } from "../../../shared/i18n.js";
 import { DEFAULT_AUTO_FRESH_TOKENS, type Group, type Member } from "../../../shared/types.js";
 import { fire } from "../actions";
 import { fmtTokens } from "../util";
-
-export function reportsContext(member: Member) {
-  return ["claude", "codex"].includes(member.providerId) || isApiProviderId(member.providerId);
-}
 
 export function ContextLimit({ member, group }: { member: Member; group: Group }) {
   const inherited = group.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS;

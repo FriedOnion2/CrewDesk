@@ -174,3 +174,36 @@ test("成员上下文上限：下调后先交接再工作，其他成员不受�
     await hub.close();
   }
 });
+
+test("未报告上下文的接入也能按估算交接，实测值优先", async () => {
+  const adapter = new FakeAdapter();
+  let turns = 0, summaries = 0;
+  adapter.scripts.set("Neon", async (c) => {
+    if (c.prompt.startsWith("[Hub]")) {
+      summaries++;
+      c.say("已交接");
+      return;
+    }
+    turns++;
+    if (turns === 2) c.context(12_345, 200_000);
+    c.say(turns === 3 ? "字".repeat(39_000) : "[不发言]");
+  });
+  const { hub, group, topicId } = await setup(adapter, [draft("Neon")]);
+  try {
+    const snapshot = () => hub.getSnapshot(group.id);
+    const member = (await snapshot()).members[0]!;
+    await hub.updateMember(member.id, { contextLimit: 50_000 });
+    for (let i = 1; i <= 3; i++) {
+      await hub.sendMessage(group.id, topicId, "@Neon 第" + i + "轮");
+      await waitFor(() => turns === i, 8000, "执行任务");
+      await sleep(200);
+      const ctx = (await snapshot()).runtimes[0]?.context;
+      if (i === 1) assert.ok(ctx?.estimated && ctx.used > 0);
+      if (i === 2) assert.deepEqual(ctx, { used: 12_345, window: 200_000 });
+    }
+    await waitFor(() => summaries === 1, 8000, "估算达到阈值");
+    assert.equal((await snapshot()).runtimes[0]?.context, undefined);
+  } finally {
+    await hub.close();
+  }
+});

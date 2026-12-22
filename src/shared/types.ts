@@ -296,7 +296,7 @@ export interface MemberRuntime {
   /** 你暂停了它：排队的留着，但不开新的一轮，直到你继续 */
   paused?: boolean;
   /** 上一轮结束时的上下文占用（token）和模型窗口；接入方式不报时没有 */
-  context?: { used: number; window?: number };
+  context?: { used: number; estimated?: boolean; window?: number };
   /** 当前工作目录：只读成员的一次性 worktree，或写代码成员的 worktree */
   cwd: string | null;
   branch: string | null;

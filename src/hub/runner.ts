@@ -1,3 +1,4 @@
+import { estimateTokens } from "../shared/estimateTokens.js";
 import { specPreview } from "../shared/spec.js";
 import { addUsage, coreRules, coreBlock, selectMemory } from "../shared/team.js";
 // 一个成员的运行器：排队串行跑每次唤醒，管它的 CLI 会话、工作目录、这一轮的文字和兜底发言。
@@ -100,6 +101,7 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 interface TurnCtx {
   req: WakeRequest;
   promptChars: number;
+  visibleTokens: number;
   afterWork?: (() => void)[];
   posted: boolean;
   /** 最后一次 post_message 之后又干了活（调了自己的工具）：那最后的回答多半是新结果，要发到群里 */
@@ -289,7 +291,7 @@ export class MemberRunner {
       turns: this.state.turns,
       lastError: null,
       ...(this.state.daily ? { today: this.state.daily } : {}),
-      ...(this.state.context ? { context: { used: this.state.context.used, window: this.state.context.window } } : {}),
+      ...(this.state.context ? { context: { used: this.state.context.used, window: this.state.context.window, ...(this.state.context.estimated ? { estimated: true } : {}) } } : {}),
     };
   }
 
@@ -639,7 +641,7 @@ export class MemberRunner {
       });
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
+      this.turn = { req, promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -1220,6 +1222,8 @@ export class MemberRunner {
     const req = t?.req;
     if (t && ev.kind !== "status" && ev.kind !== "session") {
       t.lastActivity = Date.now();
+      if (ev.kind === "tool_call") t.visibleTokens += estimateTokens(JSON.stringify(ev.input) ?? "");
+      if (ev.kind === "tool_result") t.visibleTokens += estimateTokens(ev.summary);
       if (ev.kind === "tool_call") t.openTools.add(ev.callId);
       else if (ev.kind === "tool_result") t.openTools.delete(ev.callId);
     }
@@ -1335,6 +1339,12 @@ export class MemberRunner {
           acc.cachedInputTokens = (acc.cachedInputTokens ?? 0) + (u.cachedInputTokens ?? 0);
         }
         if (u?.contextTokens) this.recordContext(u.contextTokens, u.contextWindow);
+        else if (t && !this.capture) {
+          // 累计可见的增量，整轮输入用量可能包含多次重读的历史，不能直接当作上下文。
+          const reply = Math.max(u?.outputTokens ?? 0, estimateTokens(t.finals.join("") + t.live));
+          const used = (this.state.context?.used ?? 0) + t.visibleTokens + reply;
+          this.recordContext(used, u?.contextWindow ?? this.state.context?.window, true);
+        }
         this.state.turns += 1;
         const day = localDay();
         const d = this.state.daily?.day === day ? this.state.daily : { day, usage: {}, turns: 0 };
@@ -1387,7 +1397,7 @@ export class MemberRunner {
   }
 
   /** 记下上下文占用；第一次过 85% 时在群里提醒一次，降回 70% 以下（压缩过或开了新会话）再重新计 */
-  private recordContext(used: number, reported: number | undefined): void {
+  private recordContext(used: number, reported: number | undefined, estimated = false): void {
     const m = this.member;
     const window = reported ?? this.host.contextWindowOf(m.providerId, m.model);
     const prev = this.state.context;
@@ -1409,8 +1419,8 @@ export class MemberRunner {
         this.turn?.req.topicId,
       );
     }
-    this.state.context = { used, ...(window ? { window } : {}), warned };
-    this.runtime.context = { used, ...(window ? { window } : {}) };
+    this.runtime.context = { used, ...(window ? { window } : {}), ...(estimated ? { estimated: true } : {}) };
+    this.state.context = { ...this.runtime.context, warned };
   }
 
   private autoFreshAt(): number {

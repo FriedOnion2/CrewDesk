@@ -1,4 +1,4 @@
-import { ContextLimit, reportsContext } from "./ContextLimit";
+import { ContextLimit } from "./ContextLimit";
 import { specPreview } from "../../../shared/spec.js";
 import { topicLabel } from "../util.js";
 import { useEffect, useState } from "react";
@@ -305,15 +305,14 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
   return <>
     <h3>{tr("成员上下文上限", "Member context limits")}</h3>
     <p className="hint">{tr(
-      "单独设置会替代群的 token 上限，百分比阈值仍生效。按轮检查，单轮内可能超出。达到阈值后会额外请求一次交接摘要，再换新会话。调低时不会中断正在执行的任务。",
-      "Overrides the group token cap. The percentage still applies. A turn may exceed the limit. Switching sessions takes one extra summary request and does not interrupt active work.",
+      "未上报用量时，根据可见消息和工具记录估算，可能遗漏隐藏内容。单独设置会替代群的 token 上限，百分比阈值仍生效。按轮检查，单轮内可能超出。达到阈值后会额外请求一次交接摘要，再换新会话。调低时不会中断正在执行的任务。",
+      "Missing context usage is estimated from visible messages and tool activity. Hidden content may be missed. Overrides the group token cap. The percentage still applies. A turn may exceed the limit. Switching sessions takes one extra summary request and does not interrupt active work.",
     )}</p>
     {members.map((member) => {
       const ctx = snap.runtimes.find((r) => r.memberId === member.id)?.context;
-      if (!ctx && !reportsContext(member)) return null;
       return <div className="ctx-limit-row" key={member.id}>
         <b className="ellipsis" title={member.name}>{member.name}</b>
-        <span className="num muted">{ctx ? tr("已用 ", "Used ") + fmtTokens(ctx.used) : tr("暂无用量", "No usage yet")}</span>
+        <span className="num muted">{ctx ? (ctx.estimated ? tr("估算 ", "Est. ") : tr("已用 ", "Used ")) + fmtTokens(ctx.used) : tr("暂无用量", "No usage yet")}</span>
         <ContextLimit member={member} group={snap.group} />
       </div>;
     })}
@@ -403,8 +402,8 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
               <option key={v} value={v}>{v === 0 ? tr("不自动换", "Never") : `${v}%${v === DEFAULT_AUTO_FRESH_AT ? tr("（默认）", " (default)") : ""}`}</option>)}
           </select></label>
           <p className="hint">{tr(
-            "只对报告上下文用量的成员生效（Claude、Codex、API 成员）。过了阈值，这一轮结束后先让它在旧会话里写一份交接摘要（不发到群里），下次叫醒时开新会话，带上摘要和最近的话题消息。每轮读的上下文变小，省 token；代价是换的那次多一问。",
-            "Applies only to members that report context usage (Claude, Codex, API members). Past the threshold, when the turn ends the member writes a handoff summary in the old session (not posted to the group); the next wake starts a new session with that summary and recent topic messages. Smaller context per turn saves tokens, at the cost of one extra request at the switch.",
+            "百分比需要已知的窗口大小。过了阈值，这一轮结束后先让它在旧会话里写一份交接摘要（不发到群里），下次叫醒时开新会话，带上摘要和最近的话题消息。每轮读的上下文变小，省 token；代价是换的那次多一问。",
+            "Percentages require a known context window. Past the threshold, when the turn ends the member writes a handoff summary in the old session (not posted to the group); the next wake starts a new session with that summary and recent topic messages. Smaller context per turn saves tokens, at the cost of one extra request at the switch.",
           )}</p>
           <label>{tr("上下文到多少 token 时自动换新会话", "Start a new session when context reaches")}　<select aria-label={tr("自动换新会话的 token 上限", "Auto new session token cap")} value={g.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS} onChange={(e) => fire("updateGroup", g.id, { autoFreshTokens: Number(e.target.value) })}>
             {[...new Set([0, 50_000, 75_000, 100_000, 150_000, 200_000, 250_000, 300_000, 400_000, g.autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS])].sort((a, b) => a - b).map((v) =>

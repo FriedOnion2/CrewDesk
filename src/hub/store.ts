@@ -28,7 +28,7 @@ export interface MemberState {
   /** 开这个会话时继承的本机配置文件的内容指纹；warnedFor：已经为哪一版变化提醒过 */
   config?: { stamp: import("./personal-config.js").ConfigStamp; warnedFor?: string };
   /** 上一轮结束时的上下文占用；warned：已经提醒过快满了 */
-  context?: { used: number; window?: number; warned?: boolean };
+  context?: { used: number; estimated?: boolean; window?: number; warned?: boolean };
   /**
    * 上下文过了阈值、Hub 已经换掉旧会话：下次唤醒按交接处理（补最近的话题消息、带上交接摘要），
    * 那一轮正常跑完再清掉。note 是成员在旧会话里写的交接摘要，没写成就是空串
