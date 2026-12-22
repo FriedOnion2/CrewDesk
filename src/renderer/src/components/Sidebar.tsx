@@ -8,7 +8,7 @@ import { cx, fmtAgo, groupColor } from "../util";
 import { Kbd, MOD_KEY, Skeleton } from "./common";
 import { AppMark, ICard, IChevronRight, IMonitor, IMoon, IPhone, IPlug, IPlus, IRole, ISearch, ISnow, ISun } from "./icons";
 
-export type GlobalPage = "providers" | "roles" | "cards" | "remote";
+export type GlobalPage = "providers" | "roles" | "cards" | "remote" | "team-presets";
 
 function GroupRow({ g, active }: { g: Group; active: boolean }) {
   const preview = useApp((s) => s.previews[g.id]);
@@ -123,6 +123,10 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
         <button className="side-link" onClick={() => onOpenPage("cards")}>
           <ICard />
           {tr("名片夹", "Member cards")}
+        </button>
+        <button className="side-link" onClick={() => onOpenPage("team-presets")}>
+          <ICard />
+          {tr("团队预设", "Team presets")}
         </button>
         <button className="side-link" onClick={() => onOpenPage("remote")} title={tr("手机扫码，在手机上批准审批、确认派活、急停", "Scan with your phone to approve requests, confirm assignments and emergency-stop from there")}>
           <IPhone />

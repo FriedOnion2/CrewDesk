@@ -11,6 +11,7 @@ import { CardsPage } from "./components/pages/CardsPage";
 import { ProvidersPage } from "./components/pages/ProvidersPage";
 import { RemotePage } from "./components/pages/RemotePage";
 import { RolesPage } from "./components/pages/RolesPage";
+import { TeamPresetsPage } from "./components/pages/TeamPresetsPage";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { Sidebar, type GlobalPage } from "./components/Sidebar";
 import { DiffStat } from "./components/events/shared";
@@ -88,6 +89,7 @@ export function App() {
       {page === "remote" && <RemotePage onClose={() => setPage(null)} />}
       {page === "roles" && <RolesPage onClose={() => setPage(null)} />}
       {page === "cards" && <CardsPage onClose={() => setPage(null)} />}
+      {page === "team-presets" && <TeamPresetsPage onClose={() => setPage(null)} />}
       {switcher && <QuickSwitcher onClose={() => setSwitcher(false)} />}
       <ConfirmHost />
       <Toasts />

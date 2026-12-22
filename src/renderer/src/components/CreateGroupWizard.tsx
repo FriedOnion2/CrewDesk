@@ -9,7 +9,8 @@ import { cx, initials, providerColor, providerFamily, providerLabel, providerOpt
 import { Avatar, Modal, VendorGlyph } from "./common";
 import { ICheck, IChevronRight, IFolder, IPlus } from "./icons";
 import { DraftFields, draftFromCard, draftProblem, newDraft } from "./DraftFields";
-import { TEAM_PRESETS, draftsFromPreset } from "../../../shared/team-presets.js";
+import { draftsFromPreset } from "../../../shared/team-presets.js";
+import { availableTeamPresets } from "../teamPresets";
 
 const STEPS = [tr("选项目", "Project"), tr("拉人", "Members"), tr("写目标", "Goal"), tr("开工", "Start")];
 
@@ -92,6 +93,7 @@ function DirStatus({
 }
 
 export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
+  const teamPresets = availableTeamPresets();
   const providers = useApp((s) => s.providers);
   const roles = useApp((s) => s.roles);
   const cards = useApp((s) => s.cards);
@@ -172,7 +174,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
     setOpenIdx(drafts.length);
   };
   const addPreset = (id: string) => {
-    const preset = TEAM_PRESETS.find((p) => p.id === id);
+    const preset = teamPresets.find((p) => p.id === id);
     if (!preset) return;
     if (preset.autoFreshTokens) setFreshTokens(preset.autoFreshTokens);
     setDrafts((list) => [...list, ...draftsFromPreset(preset, list.map((d) => d.name.trim()))]);
@@ -328,7 +330,7 @@ export function CreateGroupWizard({ onClose }: { onClose: () => void }) {
               onChange={(e) => addPreset(e.target.value)}
             >
               <option value="">{tr("套用团队预设…", "Use a team preset…")}</option>
-              {TEAM_PRESETS.map((p) => (
+              {teamPresets.map((p) => (
                 <option key={p.id} value={p.id} title={p.description}>
                   {p.name}
                 </option>
