@@ -130,3 +130,47 @@ test("建群时带上预设的 token 上限；不带就不设", async () => {
     await hub.close();
   }
 });
+
+test("成员上下文上限：下调后先交接再工作，其他成员不受影响，可恢复跟随群设置", async () => {
+  const adapter = new FakeAdapter();
+  const order: string[] = [];
+  adapter.scripts.set("Sol", async (c) => {
+    if (c.prompt.startsWith("[Hub]")) {
+      order.push("摘要");
+      c.say("交接标记XYZ");
+    } else {
+      order.push(c.prompt.includes("交接标记XYZ") ? "续接" : "普通");
+      c.context(order.length === 1 ? 180_000 : 70_000, 1_000_000);
+      c.say("[不发言]");
+    }
+  });
+  const { hub, group, topicId } = await setup(adapter, [draft("Sol"), draft("Bob")]);
+  try {
+    const members = async () => (await hub.getSnapshot(group.id)).members;
+    const id = (await members()).find((m) => m.name === "Sol")!.id;
+    for (const n of [49_999, 2_000_001, NaN, 50_000.5]) {
+      await assert.rejects(hub.updateMember(id, { contextLimit: n }), /上下文上限/);
+    }
+    await hub.sendMessage(group.id, topicId, "@Sol 第一轮");
+    await waitFor(() => order.length === 1, 8000, "第一轮");
+    await sleep(300);
+    await hub.updateMember(id, { contextLimit: 100_000 });
+    assert.equal((await members()).find((m) => m.name === "Bob")?.contextLimit, undefined);
+    await hub.sendMessage(group.id, topicId, "@Sol 第二轮");
+    await waitFor(() => order.length >= 3, 8000, "先交接再续接");
+    assert.deepEqual(order, ["普通", "摘要", "续接"]);
+    await hub.updateMember(id, { contextLimit: 0 });
+    await hub.updateGroup(group.id, { autoFreshTokens: 50_000 });
+    await hub.sendMessage(group.id, topicId, "@Sol 第三轮");
+    await waitFor(() => order.length >= 4, 8000, "关闭成员阈值");
+    await sleep(300);
+    assert.equal(order.length, 4);
+    await hub.updateMember(id, { contextLimit: undefined });
+    assert.equal((await members()).find((m) => m.id === id)?.contextLimit, undefined);
+    await hub.sendMessage(group.id, topicId, "@Sol 第四轮");
+    await waitFor(() => order.length >= 6, 8000, "恢复群上限");
+    assert.equal(order.at(-1), "摘要");
+  } finally {
+    await hub.close();
+  }
+});

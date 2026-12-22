@@ -274,6 +274,8 @@ export interface Member {
   roleExtra: string;
   permissionTier: PermissionTier;
   inheritPersonalSetup: boolean;
+  /** 成员换会话阈值，未设时跟随群设置，0 仅关闭绝对阈值 */
+  contextLimit?: number;
   /** 写代码成员声明的负责范围（glob），只读成员为空 */
   scopeGlobs: string[];
   /** 已离群的成员保留记录，不再唤醒 */
@@ -880,7 +882,7 @@ export interface HubApi {
    */
   updateMember(
     memberId: string,
-    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs" | "contextLimit">>,
     opts?: { confirmEscalation?: boolean; applyNow?: boolean },
   ): Promise<{ member: Member; needsConfirm: boolean }>;
   removeMember(memberId: string): Promise<void>;

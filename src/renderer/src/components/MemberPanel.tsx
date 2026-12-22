@@ -1,3 +1,4 @@
+import { ContextLimit, reportsContext } from "./ContextLimit";
 import { useState } from "react";
 import { topicLabel } from "../util.js";
 import type { GroupSnapshot, Member, MemberRuntime, PermissionTier } from "../../../shared/types.js";
@@ -265,6 +266,12 @@ function MemberCard({ m, rt, snap, onEdit }: { m: Member; rt: MemberRuntime | un
             <dd>
               <ContextMeter used={rt.context.used} window={rt.context.window} />
             </dd>
+          </>
+        )}
+        {(reportsContext(m) || rt?.context) && (
+          <>
+            <dt>{tr("上限", "Limit")}</dt>
+            <dd><ContextLimit member={m} group={snap.group} /></dd>
           </>
         )}
       </dl>

@@ -561,7 +561,16 @@ export class MemberRunner {
         if (this.host.sessionMode(m) !== mode) throw new Error(tr("CC Switch 正在切换，未发送，请稍后重新唤醒", "CC Switch is switching profiles; not sent. Wake the member again shortly."));
       }
       if (this.disposed || this.host.group(m.groupId).frozen) return 0;
-      const sessionResult = await this.ensureSession(ws.cwd, mode);
+      const before = this.stopSeq;
+      let sessionResult = await this.ensureSession(ws.cwd, mode);
+      // 成员在两轮之间调低上限时，先在同一接入交接，避免带超长历史再做一轮任务。
+      if (m.contextLimit && this.state.context && this.state.context.used >= m.contextLimit && this.session &&
+          (sessionResult === "active" || sessionResult === "resumed") && prevMode === mode) {
+        if (before !== this.stopSeq || this.disposed || this.host.sessionMode(m) !== mode || this.host.group(m.groupId).frozen) return 0;
+        await this.maybeRollover(req.topicId, true);
+        if (before !== this.stopSeq || this.disposed || this.host.sessionMode(m) !== mode || this.host.group(m.groupId).frozen) return 0;
+        if (!this.session) sessionResult = await this.ensureSession(ws.cwd, mode);
+      }
       resumed = sessionResult === "resumed";
       const handoff = retried || sessionResult === "fallback";
       if (prevMode && prevMode !== mode && (mode.includes(":cc:") || mode.includes(":api:"))) {
@@ -1409,21 +1418,21 @@ export class MemberRunner {
   }
 
   private autoFreshTokens(): number {
-    return this.host.group(this.member.groupId).autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS;
+    return this.member.contextLimit ?? this.host.group(this.member.groupId).autoFreshTokens ?? DEFAULT_AUTO_FRESH_TOKENS;
   }
 
   /**
    * 上下文过了群设的阈值：在旧会话里让成员写一份交接摘要（不发到群里），然后丢掉旧会话。
    * 下次唤醒开新会话，提示里带上摘要和最近的话题消息。摘要没写成也照样换，新会话靠群聊记录接上。
    */
-  private async maybeRollover(topicId: string): Promise<void> {
+  private async maybeRollover(topicId: string, beforeTurn = false): Promise<void> {
     const m = this.member;
     const g = this.host.group(m.groupId);
     const at = this.autoFreshAt();
     const ctx = this.state.context;
     const session = this.session;
     const cap = this.autoFreshTokens();
-    if (!ctx || !session || !this.lastTurnOk || this.disposed || g.frozen || this.state.handoff) return;
+    if (!ctx || !session || (!beforeTurn && !this.lastTurnOk) || this.disposed || g.frozen || this.state.handoff) return;
     const ratio = ctx.window ? ctx.used / ctx.window : 0;
     const overPct = !!at && !!ctx.window && ratio >= at / 100;
     const overCap = !!cap && ctx.used >= cap;
@@ -1436,8 +1445,8 @@ export class MemberRunner {
             `${m.name}'s context is ${pct}% used (about ${fmtK(ctx.used)} / ${fmtK(ctx.window!)}), over ${at}%: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
           )
         : tr(
-            `${m.name} 的上下文已到约 ${fmtK(ctx.used)}，超过群里设的 ${fmtK(cap)} 上限：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
-            `${m.name}'s context reached about ${fmtK(ctx.used)}, over this group's ${fmtK(cap)} cap: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
+            `${m.name} 的上下文已到约 ${fmtK(ctx.used)}，超过${m.contextLimit ? "该成员设的" : "群里设的"} ${fmtK(cap)} 上限：先让它写交接摘要，下次叫醒时开新会话并带上摘要。`,
+            `${m.name}'s context reached about ${fmtK(ctx.used)}, over the ${fmtK(cap)} cap: asking it for a handoff summary first; next time it wakes it gets a new session with that summary.`,
           ),
       "info",
       topicId,
@@ -1458,6 +1467,7 @@ export class MemberRunner {
       );
     }
     if (this.disposed) return;
+    if (this.session !== session) return;
     this.state.handoff = { note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
     this.state.cliSessionId = null;
     this.state.context = undefined;

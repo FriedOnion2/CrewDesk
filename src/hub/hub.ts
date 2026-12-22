@@ -2333,12 +2333,16 @@ export class Hub implements HubApi, RunnerHost {
 
   async updateMember(
     memberId: string,
-    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs">>,
+    patch: Partial<Pick<Member, "name" | "model" | "effort" | "roleIds" | "roleExtra" | "permissionTier" | "inheritPersonalSetup" | "scopeGlobs" | "contextLimit">>,
     opts: { confirmEscalation?: boolean; applyNow?: boolean } = {},
   ): Promise<{ member: Member; needsConfirm: boolean }> {
     const m = this.member(memberId);
     if (m.removed) throw new Error(tr("成员已离群", "That member has left the group"));
     const next: Member = { ...m, ...patch };
+    const limit = patch.contextLimit;
+    if (limit !== undefined && limit !== 0 && (!Number.isInteger(limit) || limit < 50_000 || limit > 2_000_000)) {
+      throw new Error(tr("上下文上限须为 50,000 到 2,000,000 之间的整数，或 0 关闭", "Context limit must be an integer from 50,000 to 2,000,000, or 0 to disable"));
+    }
     if (patch.name !== undefined) {
       this.checkName(m.groupId, patch.name, m.id);
       next.name = patch.name.trim();

@@ -3631,6 +3631,20 @@ input[type="radio"] {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+select.ctx-limit {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  padding: 3px 6px;
+}
+.ctx-limit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(150px, 35%);
+  align-items: center;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
 .mem-kv dd.mono {
   display: block;
 }
