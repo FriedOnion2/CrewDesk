@@ -250,7 +250,9 @@ class CodexSession extends BaseSession {
       ...(await readCapOverrides(m.model, m.contextCap)),
       ...(this.adapterOpts.extraConfig ?? []),
     ]);
-    await findCodex().catch(() => undefined); // 找不到时 spawnCodex 会照旧报错
+    // Codex 桌面版可以在群匠运行时更新，旧版 WindowsApps 路径会随即失效。
+    // 每次启动成员都重新问系统当前安装路径，避免复用上次启动时缓存的 exe。
+    await findCodex(true).catch(() => undefined); // 找不到时 spawnCodex 会照旧报错
     const child = spawnCodex(args, { cwd: m.cwd, env: { ...m.env, ...cleanHome, [TOKEN_ENV]: m.groupMcp.token } });
     this.child = child;
     this.exited = new Promise((r) => child.once("exit", () => r()));

@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliInfo, pickNewest } from "../src/adapters/cli-pick.js";
+import { findCodex, resetCodexCache } from "../src/adapters/codex/spawn.js";
 
 function files(...names: string[]): string[] {
   const dir = mkdtempSync(join(tmpdir(), "cli-pick-"));
@@ -47,4 +48,21 @@ test("版本一样按顺序；读不到版本的排在读得到的后面；同�
   assert.equal(r?.pick.how, "2");
   assert.equal(r?.all.length, 3);
   assert.equal(await pickNewest([{ path: join(tmpdir(), "none-1.exe"), how: "x" }]), null);
+});
+
+test("Codex 桌面版更新后 fresh 查找不复用旧 exe 路径", async () => {
+  const [oldExe, newExe] = files("old-codex.exe", "new-codex.exe");
+  const previous = process.env.AIWG_CODEX_BIN;
+  try {
+    resetCodexCache();
+    process.env.AIWG_CODEX_BIN = oldExe!;
+    assert.equal((await findCodex()).pick.path, oldExe);
+
+    process.env.AIWG_CODEX_BIN = newExe!;
+    assert.equal((await findCodex(true)).pick.path, newExe);
+  } finally {
+    if (previous === undefined) delete process.env.AIWG_CODEX_BIN;
+    else process.env.AIWG_CODEX_BIN = previous;
+    resetCodexCache();
+  }
 });
