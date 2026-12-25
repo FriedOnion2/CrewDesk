@@ -5,7 +5,15 @@ import { BUILTIN_ROLES, composeRoleCard } from "../src/shared/roles.js";
 import { TEAM_PRESETS, draftsFromPreset } from "../src/shared/team-presets.js";
 
 test("团队预设的成员都能直接建群", () => {
-  assert.deepEqual(TEAM_PRESETS.map((p) => p.id), ["bio-studio", "bio-studio-lite"]);
+  assert.deepEqual(TEAM_PRESETS.map((p) => p.id), [
+    "bio-studio",
+    "bio-studio-lite",
+    "bio-studio-astra-host",
+    "dev-team",
+    "bio-delivery-lean",
+    "courseware-delivery",
+    "paper-repro",
+  ]);
   for (const preset of TEAM_PRESETS) {
     const names = preset.members.map((m) => m.name);
     assert.equal(new Set(names).size, names.length, `${preset.id} 成员重名`);
@@ -17,6 +25,23 @@ test("团队预设的成员都能直接建群", () => {
       for (const at of m.roleExtra.match(/@[\w\u4e00-\u9fa5-]+/g) ?? []) assert.ok(names.includes(at.slice(1)), `${preset.id} ${m.name} 提到了不存在的 ${at}`);
     }
   }
+});
+
+test("Astra 主持版：保留完整八席，点名即派工，关键岗位和权限分开", () => {
+  const preset = TEAM_PRESETS.find((p) => p.id === "bio-studio-astra-host")!;
+  assert.equal(preset.members.length, 8);
+  const by = (name: string) => preset.members.find((m) => m.name === name)!;
+  assert.equal(by("Astra-主持").providerId, "codex");
+  assert.equal(by("Astra-主持").model, "gpt-6.3-astra");
+  assert.deepEqual(by("Astra-主持").scopeGlobs, ["SPEC.md", "outputs/manifest/index.md"]);
+  assert.equal(by("Astra-主持").contextLimit, 80_000);
+  assert.match(by("Astra-主持").roleExtra, /用户点名成员时，本轮立即把任务派给该成员/);
+  assert.match(by("Astra-主持").roleExtra, /不查资料、不读大表、不跑分析或服务器命令/);
+  assert.equal(by("Opus-审计").permissionTier, "readonly");
+  assert.equal(by("Opus-管线").roleIds.includes("bio-pipeline"), true);
+  assert.equal(by("Astra-算法").model, "gpt-6.3-astra");
+  assert.ok(preset.members.every((m) => m.contextLimit), "每个席位都带上下文上限");
+  assert.equal(preset.autoFreshTokens, 250_000);
 });
 
 test("标准版：8 人，总控只能写 SPEC 和 manifest 索引，审计只读，交付能跑质检", () => {
@@ -63,4 +88,27 @@ test("生信预设建的群带 25 万 token 换会话上限，角色卡不重复
     assert.equal(p.autoFreshTokens, 250_000);
     for (const m of p.members) assert.doesNotMatch(m.roleExtra, /只在被 @ 或派到任务时说话/, `${m.name} 的补充要求重复了说话规则`);
   }
+});
+
+test("新增四套精简预设：主持人锁写范围、审计跨家族且只读", () => {
+  const byPreset = (id: string) => TEAM_PRESETS.find((p) => p.id === id)!;
+
+  const dev = byPreset("dev-team");
+  assert.deepEqual(dev.members.map((m) => m.name), ["Opus-主持", "Sonnet-开发", "Astra-审计", "Neon-UI验收"]);
+  assert.deepEqual(dev.members[0]!.scopeGlobs, ["SPEC.md"]);
+  assert.equal(dev.members.find((m) => m.name === "Astra-审计")!.permissionTier, "readonly");
+
+  const bioLean = byPreset("bio-delivery-lean");
+  assert.equal(bioLean.members.length, 5);
+  assert.deepEqual(bioLean.members[0]!.scopeGlobs, ["SPEC.md", "outputs/manifest/index.md"]);
+  assert.equal(bioLean.members.find((m) => m.name === "Astra-统计审计")!.permissionTier, "readonly");
+
+  const courseware = byPreset("courseware-delivery");
+  assert.deepEqual(courseware.members.map((m) => m.name), ["Opus-教研主持", "Sonnet-制作", "Neon-逐页验收"]);
+  assert.deepEqual(courseware.members[0]!.scopeGlobs, ["SPEC.md"]);
+
+  const paper = byPreset("paper-repro");
+  assert.deepEqual(paper.members.map((m) => m.name), ["Opus-主持综合", "Neon-文献溯源", "Sonnet-复现实现", "Astra-方法审计"]);
+  assert.deepEqual(paper.members.find((m) => m.name === "Neon-文献溯源")!.scopeGlobs, ["docs/**"]);
+  assert.equal(paper.members.find((m) => m.name === "Astra-方法审计")!.permissionTier, "readonly");
 });

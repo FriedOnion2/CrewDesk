@@ -1247,6 +1247,7 @@ export class Hub implements HubApi, RunnerHost {
       permissionTier: d.permissionTier,
       // 默认带上你的插件、MCP 和技能：成员的能力不削；想省 token 再关
       inheritPersonalSetup: d.inheritPersonalSetup ?? true,
+      contextLimit: d.contextLimit,
       scopeGlobs: d.scopeGlobs ?? [],
       removed: false,
       createdAt: Date.now(),
@@ -1586,6 +1587,7 @@ export class Hub implements HubApi, RunnerHost {
     if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
     this.store.saveGroup(next);
+    if (patch.coordinateWrites === false && g.coordinateWrites) this.writes.releaseGroup(groupId);
     if (patch.dispatchMode || patch.requireFullSpec !== undefined || patch.specCompact || patch.specLimit !== undefined) this.specSized.delete(groupId);
     if (patch.teamNotes) this.clearPrompts(groupId);
     if (patch.dispatchMode && patch.dispatchMode !== g.dispatchMode) this.system(groupId, undefined, tr(`派活方式改为「${DISPATCH_LABEL[patch.dispatchMode]}」`, `Dispatch mode changed to "${DISPATCH_EN[patch.dispatchMode]}"`));

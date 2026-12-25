@@ -406,6 +406,7 @@ class MockHub implements HubApi {
       roleExtra: d.roleExtra,
       permissionTier: d.permissionTier,
       inheritPersonalSetup: d.inheritPersonalSetup ?? true,
+      contextLimit: d.contextLimit,
       scopeGlobs: d.scopeGlobs ?? [],
       removed: false,
       createdAt,

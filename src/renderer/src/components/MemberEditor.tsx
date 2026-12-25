@@ -17,6 +17,7 @@ function memberToDraft(m: Member): MemberDraft {
     roleExtra: m.roleExtra,
     permissionTier: m.permissionTier,
     inheritPersonalSetup: m.inheritPersonalSetup,
+    contextLimit: m.contextLimit,
     scopeGlobs: m.scopeGlobs,
   };
 }
@@ -32,6 +33,7 @@ function diffPatch(m: Member, d: MemberDraft): Patch {
   if (d.roleExtra !== m.roleExtra) p.roleExtra = d.roleExtra;
   if (d.permissionTier !== m.permissionTier) p.permissionTier = d.permissionTier;
   if ((d.inheritPersonalSetup ?? true) !== m.inheritPersonalSetup) p.inheritPersonalSetup = d.inheritPersonalSetup ?? true;
+  if (d.contextLimit !== m.contextLimit) p.contextLimit = d.contextLimit;
   const globs = d.scopeGlobs ?? [];
   if (globs.join("\n") !== m.scopeGlobs.join("\n")) p.scopeGlobs = globs;
   return p;

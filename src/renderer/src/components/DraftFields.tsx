@@ -326,6 +326,16 @@ export function DraftFields({
           ))}
         </select>
       </label>
+      <label className="field">
+        <span>{tr("上下文上限", "Context limit")}</span>
+        <select value={draft.contextLimit ?? ""} onChange={(e) => set({ contextLimit: e.target.value === "" ? undefined : Number(e.target.value) })}>
+          <option value="">{tr("跟随群设置（默认 25 万）", "Group setting (default 250k)")}</option>
+          {[50_000, 75_000, 100_000, 125_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 750_000, 1_000_000].map((n) => (
+            <option key={n} value={n}>{new Intl.NumberFormat().format(n)} tokens</option>
+          ))}
+          <option value={0}>{tr("不限 token", "No token cap")}</option>
+        </select>
+      </label>
       <label className="field full">
         <span>{draft.roleIds.length === 0 ? tr("角色定位（手写）", "Role (written by you)") : tr("在角色上补充", "Additions to the role")}</span>
         <textarea

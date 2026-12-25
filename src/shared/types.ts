@@ -641,6 +641,8 @@ export interface MemberDraft {
   roleExtra: string;
   permissionTier: PermissionTier;
   inheritPersonalSetup?: boolean;
+  /** 成员独立的上下文换会话上限，未设时跟随群设置 */
+  contextLimit?: number;
   scopeGlobs?: string[];
 }
 

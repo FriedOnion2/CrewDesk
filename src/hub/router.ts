@@ -167,6 +167,17 @@ export class WriteCoordinator {
     });
   }
 
+  /** 关掉「协调共享目录写入」时，立刻放行本组所有正在等锁的成员 */
+  releaseGroup(groupId: string): void {
+    const waiting = this.entries.filter((e) => e.groupId === groupId && e.grant);
+    this.entries = this.entries.filter((e) => e.groupId !== groupId);
+    for (const e of waiting) {
+      const grant = e.grant;
+      e.grant = undefined;
+      grant?.();
+    }
+  }
+
   private pump(): void {
     this.entries.forEach((entry, i) => {
       if (!entry.grant || this.entries.slice(0, i).some((old) =>

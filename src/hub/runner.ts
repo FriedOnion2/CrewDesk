@@ -225,6 +225,12 @@ function isWriter(m: Member): boolean {
   return m.permissionTier !== "readonly";
 }
 
+const HOST_META_FILES = new Set(["spec.md", "outputs/manifest/index.md"]);
+function isHostSpecOnly(g: Group, m: Member, scope: string[]): boolean {
+  if (g.hostMemberId !== m.id && !m.roleIds.includes("host")) return false;
+  return scope.length > 0 && scope.every((p) => HOST_META_FILES.has(p.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase()));
+}
+
 /** 给成员 CLI（和它跑的命令）的端口环境变量：PORT 是段里第一个，整段在 AIWG_PORTS */
 export function portEnv(base: number): Record<string, string> {
   return { PORT: String(base), AIWG_PORT_BASE: String(base), AIWG_PORTS: `${base}-${base + PORT_BLOCK - 1}` };
@@ -510,14 +516,20 @@ export class MemberRunner {
     let unlock: (() => void) | undefined;
     let release: (() => void) | undefined;
     try {
-      // 等待期间可能有新任务改变负责范围。重新排队时先释放旧范围和接入名额。
+      // 等待期间可能有新任务改变负责范围或关闭协调写入。重新排队时先释放旧范围和接入名额。
+      const lockScope = () => {
+        const latest = this.host.group(m.groupId);
+        if (latest.useGit !== false || !latest.coordinateWrites || !isWriter(m)) return undefined;
+        const s = this.host.effectiveScope(m);
+        return isHostSpecOnly(latest, m, s) ? undefined : s;
+      };
       while (true) {
-        const scope = g.useGit === false && g.coordinateWrites && isWriter(m) ? this.host.effectiveScope(m) : undefined;
+        const scope = lockScope();
         if (scope) unlock = await this.host.writes.acquire(g.id, scope);
         if (this.disposed || seq !== this.stopSeq) return 0;
         release = await this.host.acquireSlot(m.providerId);
         if (this.disposed || seq !== this.stopSeq || this.host.group(m.groupId).frozen) return 0;
-        if (!scope || JSON.stringify(scope) === JSON.stringify(this.host.effectiveScope(m))) break;
+        if (JSON.stringify(scope) === JSON.stringify(lockScope())) break;
         release();
         unlock?.();
         release = unlock = undefined;

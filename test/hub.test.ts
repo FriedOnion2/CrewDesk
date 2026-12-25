@@ -1246,6 +1246,52 @@ test("协作：共享目录写入重叠要排队，不相交的成员可以同�
   }
 });
 
+test("协作：仅写 SPEC.md 的主持人不受共享目录写锁阻塞", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  adapter.scripts.set("Worker", async () => { await gate; });
+  const lead = draft("Lead", { permissionTier: "workspace", roleIds: ["host"], scopeGlobs: ["SPEC.md"] });
+  const worker = draft("Worker", { permissionTier: "exec", scopeGlobs: [] });
+  const other = draft("Other", { permissionTier: "exec", scopeGlobs: ["src/**"] });
+  const { hub, group, topicId } = await setup([lead, worker, other], { adapter, hostIndex: 0, useGit: false, maxConcurrent: 3 });
+  try {
+    await hub.updateGroup(group.id, { coordinateWrites: true });
+    await hub.sendMessage(group.id, topicId, "@Worker 开始干活");
+    await waitFor(() => adapter.promptsOf("Worker").length > 0, 5000, "执行者开跑");
+    await hub.sendMessage(group.id, topicId, "@Lead @Other 同步一下");
+    await waitFor(() => adapter.promptsOf("Lead").length > 0, 5000, "主持人不被写锁阻塞");
+    assert.equal(adapter.promptsOf("Other").length, 0);
+    release();
+    await waitFor(() => adapter.promptsOf("Other").length > 0, 5000, "普通写入者仍需排队");
+  } finally {
+    release();
+    await hub.close();
+  }
+});
+
+test("协作：关闭共享目录写入协调时立刻放行正在等锁的成员", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  adapter.scripts.set("First", async () => { await gate; });
+  const writer = (name: string) => draft(name, { permissionTier: "exec", scopeGlobs: [] });
+  const { hub, group, topicId } = await setup([writer("First"), writer("Second")], { adapter, useGit: false, maxConcurrent: 3 });
+  try {
+    await hub.updateGroup(group.id, { coordinateWrites: true });
+    await hub.sendMessage(group.id, topicId, "@First 先跑");
+    await waitFor(() => adapter.promptsOf("First").length > 0, 5000, "第一位开跑");
+    await hub.sendMessage(group.id, topicId, "@Second 也跑");
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(adapter.promptsOf("Second").length, 0);
+    await hub.updateGroup(group.id, { coordinateWrites: false });
+    await waitFor(() => adapter.promptsOf("Second").length > 0, 5000, "关掉协调写入后立刻放行");
+  } finally {
+    release();
+    await hub.close();
+  }
+});
+
 test("协作：超过 300 条增量保留最新消息、用户指令和补读位置", async () => {
   const { hub, group, topicId, adapter, idOf } = await setup([draft("Reader"), draft("Writer")], { useGit: false });
   try {
