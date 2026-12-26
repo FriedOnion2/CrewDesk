@@ -51,6 +51,7 @@ async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
   const root = join(tmp("awg-api-proj-"), "proj");
   const draft: MemberDraft = { providerId: view.id, name: "Api", model: "m-1", effort: "medium", roleIds: ["advisor"], roleExtra: "", permissionTier: tier };
   const group = await hub.createGroup({ name: "API 群", rootDir: root, goal: "测 API 接入", dispatchMode: "auto", members: [draft], useGit: false });
+  await hub.updateGroup(group.id, { requireFullSpec: true });
   const snap = await hub.getSnapshot(group.id);
   const topicId = snap.topics[0]!.id;
   const memberId = snap.members[0]!.id;

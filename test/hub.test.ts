@@ -615,7 +615,7 @@ test("讨论提前收场：每轮后主持人判断，「继续」不发到群�
   }
 });
 
-test("完成任务叫醒主持人：开关打开才叫，同一条消息链最多 3 次", async () => {
+test("任务通知合并：完成与卡住状态快速变化时合并给主持人，关闭开关后不再叫", async () => {
   const adapter = new FakeAdapter();
   adapter.scripts.set("Sonnet", async (c) => {
     if (c.prompt.includes("用户在")) await c.tool("create_task", { title: "写 hello", owner: "Astra" });
@@ -623,7 +623,7 @@ test("完成任务叫醒主持人：开关打开才叫，同一条消息链最�
   });
   adapter.scripts.set("Astra", async (c) => {
     if (c.prompt.includes("派给你一个任务")) {
-      // 连着两次 done 只算一次；状态变了才叫主持人
+      // 连续状态变化产生多条后台通知，主持人排队时合并处理
       for (const status of ["done", "done", "blocked", "done", "blocked"]) await c.tool("update_task", { taskId: "T-1", status });
     }
     c.say("好");
@@ -633,18 +633,18 @@ test("完成任务叫醒主持人：开关打开才叫，同一条消息链最�
   try {
     assert.equal(group.wakeHostOnTaskDone, true, "有主持人的新群默认打开");
     await hub.sendMessage(group.id, topicId, "做个 hello");
-    await waitFor(() => hostWakes() === 3, 10000, "主持人被叫醒 3 次");
+    await waitFor(() => hostWakes() >= 1, 10000, "主持人收到任务状态通知");
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(hostWakes(), 3, "重复的 done 不叫，第 4 次状态变化超过上限也不叫");
-    assert.ok(events.some((e) => e.kind === "system" && /已经叫醒主持人 3 次/.test((e.payload as { text: string }).text)));
+    assert.ok(hostWakes() < 3, "排队期间的多条状态通知合并为更少的主持人唤醒");
 
     // 关掉后不叫
     await hub.updateGroup(group.id, { wakeHostOnTaskDone: false });
     const before = adapter.promptsOf("Sonnet").length;
+    const hostBefore = hostWakes();
     await hub.sendMessage(group.id, topicId, "再做一个");
     await waitFor(() => adapter.promptsOf("Astra").length >= 2, 10000, "Astra 第二次干活");
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(hostWakes(), 3);
+    assert.equal(hostWakes(), hostBefore, "关闭后不再因成员任务状态唤醒");
     assert.ok(adapter.promptsOf("Sonnet").length === before + 1, "只因为你的消息被叫醒一次");
   } finally {
     await hub.close();

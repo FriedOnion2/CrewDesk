@@ -61,6 +61,10 @@ function isPlainMessageWake(req: WakeRequest): boolean {
   return req.kind === "message" && req.triggerEventId !== null && !req.onDone && !req.quiet;
 }
 
+function isHostNotification(req: WakeRequest): boolean {
+  return (req.kind === "host_task" || req.kind === "host_collect") && !req.onDone;
+}
+
 /** 续接确实不兼容时才新开会话。 */
 const RESUME_ERROR = /(?:session|thread|conversation|rollout).{0,80}(?:not found|unknown|missing|invalid|incompatible|does not exist|unsupported)|(?:no|unknown|invalid|missing|cannot find|could not find) (?:saved )?(?:session|thread|conversation|rollout)|无法接续会话|找不到这个会话的记录|会话不存在|会话不兼容/i;
 function incompatibleHistory(message: string): boolean {
@@ -317,9 +321,16 @@ export class MemberRunner {
       req.onDone?.();
       return;
     }
-    const id = req.triggerEventId;
-    const dup = id !== null && (this.queue.some((q) => triggersOf(q).includes(id)) || (this.turn ? triggersOf(this.turn.req).includes(id) : false));
-    if (dup) {
+    const incomingIds = triggersOf(req);
+    const alreadyQueued = this.queue.find((q) => incomingIds.some((id) => triggersOf(q).includes(id)));
+    const alreadyRunning = this.turn && incomingIds.some((id) => triggersOf(this.turn!.req).includes(id));
+    if (incomingIds.length && (alreadyQueued || alreadyRunning)) {
+      // If the same event arrived through two notification paths, preserve any extra context
+      // while keeping a single queued turn.
+      if (alreadyQueued && isHostNotification(req) && isHostNotification(alreadyQueued)) {
+        alreadyQueued.reason += `\n${req.reason}`;
+        alreadyQueued.triggerIds = [...new Set([...triggersOf(alreadyQueued), ...incomingIds])];
+      }
       req.onDone?.();
       return;
     }
@@ -327,8 +338,22 @@ export class MemberRunner {
     if (isPlainMessageWake(req)) {
       const same = this.queue.find((q) => isPlainMessageWake(q) && q.topicId === req.topicId && q.rootId === req.rootId);
       if (same) {
-        same.triggerIds = [...triggersOf(same), id!];
+        same.triggerIds = [...triggersOf(same), req.triggerEventId!];
         same.reason = `${same.reason}\n另外：${req.reason}`;
+        same.hops = Math.max(same.hops, req.hops);
+        this.updateRuntime();
+        return;
+      }
+    }
+    // Task completion and collected replies often arrive together. Fold queued host notices
+    // for the same thread into one pass so the host receives all facts in one prompt.
+    if (isHostNotification(req)) {
+      const same = this.queue.find((q) => isHostNotification(q) && q.topicId === req.topicId && q.rootId === req.rootId);
+      if (same) {
+        same.kind = "host_task";
+        same.reason += `\n${req.reason}`;
+        same.triggerIds = [...new Set([...triggersOf(same), ...incomingIds])];
+        same.triggerEventId = same.triggerIds.at(-1) ?? null;
         same.hops = Math.max(same.hops, req.hops);
         this.updateRuntime();
         return;
@@ -632,12 +657,15 @@ export class MemberRunner {
       const roleCard = this.host.roleCard(m);
       const source = readSpec(group.rootDir);
       const version = specVersion(source);
-      const spec = group.foldedSpecVersion === version && !group.requireFullSpec ? specPreview(source).text : source;
+      const includeFullSpec = !!group.requireFullSpec || group.foldedSpecVersion !== undefined || tasks.some((task) => task.systemKind === "spec-compact" || task.systemKind === "spec-review");
+      const spec = includeFullSpec
+        ? (group.foldedSpecVersion === version ? specPreview(source).text : source)
+        : "";
       const core = coreRules(group.teamNotes, req.topicId);
       const memory = selectMemory(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
           e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n"));
       const prompt = buildWakePrompt({
-        member: m, roleCard, spec, core, memory: memory.text,
+        member: m, roleCard, spec, includeFullSpec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         now: nowLine(group.workTimeZone),
@@ -659,7 +687,7 @@ export class MemberRunner {
       let span;
       try {
         if ((group.sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(m) !== mode) throw new Error(tr("准备期间接入已变化，请重新唤醒", "The provider changed while preparing the turn. Wake the member again."));
-        span = verifyPrompt(prompt, core, roleCard, spec, !!group.requireFullSpec);
+        span = verifyPrompt(prompt, core, roleCard, spec, includeFullSpec);
       } catch (error) {
         this.turn.failed = true;
         this.runtime.lastError = String(error);

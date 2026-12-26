@@ -450,7 +450,7 @@ export class Hub implements HubApi, RunnerHost {
       this.specSized.delete(g.id);
       if (this.specCompactWarned.has(g.id)) return;
       this.specCompactWarned.add(g.id);
-      this.system(g.id, topicId, tr(`SPEC.md 有 ${size}，超过 ${fmtN(limit)}，但群里没有空闲可用的成员${auto ? "压缩" : "评估"}；每次唤醒仍会带上全文`, `SPEC.md is ${fmtNEn(spec.length)}, over the ${fmtNEn(limit)} limit, but no member in the group is free to ${auto ? "compact" : "review"} it. Every wake still includes the full text`), "warn");
+      this.system(g.id, topicId, tr(`SPEC.md 有 ${size}，超过 ${fmtN(limit)}，但群里没有空闲可用的成员${auto ? "压缩" : "评估"}；默认唤醒只提供读取入口，只有显式要求时才自动带上全文`, `SPEC.md is ${fmtNEn(spec.length)}, over the ${fmtNEn(limit)} limit, but no member in the group is free to ${auto ? "compact" : "review"} it. Wakes provide a read path by default and include the full text only when explicitly requested.`), "warn");
       return;
     }
     const task: Task = {
@@ -476,7 +476,7 @@ export class Hub implements HubApi, RunnerHost {
       return;
     }
     const ev = this.system(g.id, topicId, tr(`SPEC.md 有 ${size}，超过 ${fmtN(limit)}，已派 ${task.code}「${SPEC_COMPACT_TITLE}」${auto ? "" : "（只读评估）"}给 ${owner.name}`, `SPEC.md is ${fmtNEn(spec.length)}, over the ${fmtNEn(limit)} limit. Assigned ${task.code} "${SPEC_COMPACT_TITLE}"${auto ? "" : " (read-only review)"} to ${owner.name}`));
-    this.wakeTaskOwner(task, "SPEC.md 太长了，每次唤醒都要带全文", ev.id, 1);
+    this.wakeTaskOwner(task, "SPEC.md 太长，需要压缩或评估；默认按需读取，不会自动注入全文", ev.id, 1);
   }
 
   /** 自动建的压缩任务再叫负责人一次；每次运行每个任务最多一次。返回叫没叫 */
@@ -1351,7 +1351,7 @@ export class Hub implements HubApi, RunnerHost {
     let specNote = "";
     if (!existsSync(specPath)) {
       writeFileSync(specPath, initialSpec(name, group.goal), "utf8");
-      if (!useGit) specNote = tr("已在项目根目录生成初版 SPEC.md。它的内容每次唤醒成员都会注入。", "Created a first SPEC.md in the project root. Its content is included every time a member is woken.");
+      if (!useGit) specNote = tr("已在项目根目录生成初版 SPEC.md。默认唤醒只提供读取入口，成员按任务需要调用 read_spec。", "Created a first SPEC.md in the project root. Wakes provide a read path by default, and members use read_spec when the task needs it.");
       else {
         const committed = await commitFile(rootDir, "SPEC.md", tr("SPEC：建群时生成（群匠）", "SPEC: created with the group (CrewDesk)")).catch(() => false);
         specNote = committed
@@ -2726,9 +2726,11 @@ export class Hub implements HubApi, RunnerHost {
     if (!g || g.status !== "active" || g.frozen) return;
     this.releaseReady(groupId);
     for (const t of this.store.listTasks(groupId)) {
-      if (t.status !== "review" || !t.reviewerId || t.cancelled || t.proposed) continue;
-      if (this.runners.get(t.reviewerId)?.hasReviewWake(t.id)) continue;
-      this.wakeReviewer(t);
+      if (t.cancelled || t.proposed || t.waitingForDeps) continue;
+      if (t.status === "review" && t.reviewerId) {
+        if (!this.runners.get(t.reviewerId)?.hasReviewWake(t.id)) this.wakeReviewer(t);
+        continue;
+      }
     }
   }
 

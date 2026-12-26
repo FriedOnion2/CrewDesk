@@ -57,6 +57,7 @@ const figures = seat({
   roleIds: ["bio-viz"],
   roleExtra: `不碰管线脚本。每做完一个图组写一条交接记录。${BRIEF}`,
   permissionTier: "exec",
+  contextLimit: 150_000,
 });
 
 const visual = seat({
@@ -67,6 +68,7 @@ const visual = seat({
   roleIds: ["bio-figure-qa"],
   roleExtra: `不通过就写清楚要改什么；同一张图最多打回 3 轮。`,
   permissionTier: "readonly",
+  contextLimit: 120_000,
 });
 
 export const TEAM_PRESETS: TeamPreset[] = [

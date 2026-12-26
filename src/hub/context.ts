@@ -184,6 +184,8 @@ export interface WakeContext {
   member: Member;
   roleCard: string;
   spec: string;
+  /** 仅兼容明确要求完整 SPEC 的群。普通唤醒只给按需读取指引。 */
+  includeFullSpec?: boolean;
   memory?: string;
   core?: TeamNote[];
   digest: string;
@@ -222,7 +224,9 @@ export function buildWakePrompt(c: WakeContext): string {
   const parts = [
     ...(c.core?.length ? [coreBlock(c.core)] : []),
     `[角色卡]\n${c.roleCard}`,
-    `[SPEC.md]\n${specForPrompt(c.spec)}`,
+    c.includeFullSpec
+      ? `[SPEC.md]\n${specForPrompt(c.spec)}`
+      : `[SPEC.md]\n项目规格文件位于工作区根目录。为节省上下文，本轮没有自动载入全文。只有任务确实依赖项目约定时才用 read_spec 读取相关部分；没读到的内容不得声称已核实。任务卡验收条件和用户本轮指令优先。`,
     ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
     ...(c.handoffNote ? [`[交接摘要] 你的上下文快满了，Hub 给你开了新会话。下面是你在旧会话结束前写的交接摘要，先据此接上工作，细节不清楚时用 read_history / search_history 查。\n${c.handoffNote}`] : []),
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
@@ -256,8 +260,10 @@ export function verifyPrompt(prompt: string, expected: TeamNote[], roleCard: str
   const prefix = [
     ...(expected.length ? [block] : []),
     `[角色卡]\n${roleCard}`,
-    `[SPEC.md]\n${spec || "（还没有 SPEC）"}`,
+    full
+      ? `[SPEC.md]\n${spec}`
+      : `[SPEC.md]\n项目规格文件位于工作区根目录。为节省上下文，本轮没有自动载入全文。只有任务确实依赖项目约定时才用 read_spec 读取相关部分；没读到的内容不得声称已核实。任务卡验收条件和用户本轮指令优先。`,
   ].join("\n\n") + "\n\n";
   if (!prompt.startsWith(prefix) || expected.some((n) => !block.includes(n.text))) throw new Error("核心规则、角色卡或 SPEC.md 校验不通过");
-  return spec ? { start: prefix.length - 2 - spec.length, length: spec.length } : undefined;
+  return full && spec ? { start: prefix.length - 2 - spec.length, length: spec.length } : undefined;
 }

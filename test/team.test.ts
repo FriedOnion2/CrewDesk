@@ -87,7 +87,7 @@ test("SPEC 精确去重只修改请求视图，版本变化、伪造标题和用
   const { compactSpecs } = await import("../src/adapters/api/neutral.js");
   const core: TeamNote[] = [{ id: "1", kind: "约定", updatedAt: 1, text: "必须保留", priority: "P0" }];
   const create = (spec: string) => {
-    const text = buildWakePrompt({ core, member: { providerId: "fake" } as Member, roleCard: "角色", spec, digest: "必须保留", tasks: [], reason: "检查", topicName: "主线", workspaceNote: "" });
+    const text = buildWakePrompt({ core, member: { providerId: "fake" } as Member, roleCard: "角色", spec, includeFullSpec: true, digest: "必须保留", tasks: [], reason: "检查", topicName: "主线", workspaceNote: "" });
     const specSpan = verifyPrompt(text, core, "角色", spec, true);
     assert.throws(() => verifyPrompt(text.replace("必须保留", ""), core, "角色", spec, true));
     assert.throws(() => verifyPrompt(text.replace(spec, spec.slice(0, -1)), core, "角色", spec, true));
@@ -106,6 +106,29 @@ test("SPEC 精确去重只修改请求视图，版本变化、伪造标题和用
   assert.equal((view[0] as typeof a).text.replace(/（此版本.*?。）/, spec), a.text);
   assert.equal(compactSpecs([a, b])[0], a);
   assert.equal(history[0], a);
+});
+
+test("默认唤醒只引用 SPEC，不把整份项目文档塞进每轮上下文", async () => {
+  const { buildWakePrompt } = await import("../src/hub/context.js");
+  const spec = "内部项目细节".repeat(20_000);
+  const base = {
+    member: { providerId: "fake" } as Member,
+    roleCard: "主持人",
+    spec,
+    digest: "请处理 T-1",
+    tasks: [],
+    reason: "有任务待处理",
+    topicName: "主线",
+    workspaceNote: "",
+  };
+
+  const compact = buildWakePrompt(base);
+  assert.ok(compact.length < 2_000, "默认提示应保持短小");
+  assert.ok(!compact.includes("内部项目细节"));
+  assert.match(compact, /read_spec/);
+
+  const full = buildWakePrompt({ ...base, includeFullSpec: true });
+  assert.ok(full.includes(spec), "显式要求全文时仍可完整注入");
 });
 
 test("分流：要动手的问句不交给只读成员；只读成员被告知找主持人；建议的成员写进主持人提示", () => {
