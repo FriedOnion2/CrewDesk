@@ -20,6 +20,8 @@ import {
   ATTACHMENT_LIMITS,
   type Attachment,
   type AttachmentUpload,
+  RULES_MAX_CHARS,
+  type ImportantRules,
   type ApprovalPayload,
   type ArtifactPayload,
   type Card,
@@ -69,6 +71,7 @@ import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
 import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
+import { markerParts, markerReady } from "./marker.js";
 import { specMatches } from "./spec-search.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -118,6 +121,8 @@ export interface HubOptions {
   /** 手动模型表的位置，默认 ~/.ai-workgroup/models.json */
   modelsFile?: string;
   pickDirectory?: () => Promise<string | null>;
+  confirmRules?: (group: string, before: string, after: string) => Promise<boolean>;
+  exportRules?: (text: string) => Promise<boolean>;
   /** 用系统程序打开文件，或在文件夹里显示（Electron 的 shell）；不给就不能从界面打开附件 */
   openPath?: (path: string, reveal: boolean) => Promise<void>;
   /** 截取应用窗口的画面（PNG）；不给就不能截图 */
@@ -261,6 +266,7 @@ interface ReplyCollect {
 
 /** 存在设置里的定时回来（重启后接着算） */
 interface ScheduledWake {
+  untilFile?: string;
   memberId: string;
   topicId: string;
   at: number;
@@ -829,7 +835,8 @@ export class Hub implements HubApi, RunnerHost {
     host.wake({
       kind: "host_collect",
       topicId: c.topicId,
-      reason: `${parts.join("；")}。你是主持人：看完接着推进（采纳哪些意见、下一步派给谁、要不要向用户汇报）；要等服务器之类的外部任务就用 schedule_wake 约个时间回来看。确实没什么要做的就回「[不发言]」。`,
+      reason: `${parts.join("；")}。`,
+      hostGuidance: ["看完接着推进（采纳哪些意见、下一步派给谁、要不要向用户汇报）；要等服务器之类的外部任务就用 schedule_wake 约个时间回来看。确实没什么要做的就回「[不发言]」。"],
       rootId: c.rootId,
       hops: c.hops,
       triggerEventId: unseen[unseen.length - 1] ?? askId,
@@ -851,11 +858,23 @@ export class Hub implements HubApi, RunnerHost {
   }
 
   /** 定好时间叫醒成员；已经过了点的（比如软件关着时到点了）几秒后就叫 */
-  private armScheduledWake(w: ScheduledWake): void {
+  private armScheduledWake(w: ScheduledWake, checking = false): void {
     clearTimeout(this.wakeTimers.get(w.memberId));
-    const t = setTimeout(() => this.fireScheduledWake(w.memberId), Math.max(3_000, w.at - Date.now()));
+    const delay = Math.max(3_000, w.at - Date.now());
+    const t = setTimeout(() => {
+      if (!w.untilFile || Date.now() >= w.at) return this.fireScheduledWake(w.memberId);
+      const member = this.runners.get(w.memberId)?.member;
+      if (!member) return;
+      void markerReady(this.group(member.groupId).rootDir, w.untilFile).then(ready => {
+        // A cancellation, replacement, freeze or shutdown invalidates outstanding checks.
+        if (this.wakeTimers.get(w.memberId) !== t) return;
+        if (ready || Date.now() >= w.at) this.fireScheduledWake(w.memberId, ready);
+        else this.armScheduledWake(w, true);
+      });
+    }, w.untilFile ? Math.min(delay, 10_000) : delay);
     t.unref?.();
     this.wakeTimers.set(w.memberId, t);
+    if (checking) return;
     const r = this.runners.get(w.memberId);
     if (r) {
       r.runtime.wakeAt = w.at;
@@ -878,7 +897,7 @@ export class Hub implements HubApi, RunnerHost {
     return had;
   }
 
-  private fireScheduledWake(memberId: string): void {
+  private fireScheduledWake(memberId: string, ready = false): void {
     const w = this.clearScheduledWake(memberId);
     const r = this.runners.get(memberId);
     if (!w || !r) return;
@@ -888,14 +907,16 @@ export class Hub implements HubApi, RunnerHost {
     r.wake({
       kind: "scheduled",
       topicId,
-      reason: `到了你 ${hm(w.setAt, g.workTimeZone, true)} 约的回来时间：${w.note}。看看情况（比如服务器上的任务跑完没有、结果对不对），接着推进或向大家汇报；还没好就再用 schedule_wake 约下一次，别在这一轮里反复轮询等待。`,
+      reason: w.untilFile
+        ? `${ready ? "检测到完成标记" : "等待标记已到截止时间，请检查"} ${w.untilFile}。原计划：${w.note}。先核对实际产物和运行状态，不能仅凭标记判断成功。`
+        : `到了你 ${hm(w.setAt, g.workTimeZone, true)} 约的回来时间：${w.note}。看看情况（比如服务器上的任务跑完没有、结果对不对），接着推进或向大家汇报；还没好就再用 schedule_wake 约下一次，别在这一轮里反复轮询等待。`,
       rootId: null,
       hops: 0,
       triggerEventId: null,
     });
   }
 
-  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string }): string {
+  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string }): string {
     const r = this.runnerOf(who);
     const m = r.member;
     const minutes = Number(args.minutes);
@@ -914,12 +935,17 @@ export class Hub implements HubApi, RunnerHost {
     const now = Date.now();
     const at = now + Math.max(1, Math.round(minutes)) * 60_000;
     const replaced = this.loadScheduledWakes()[m.id];
-    const w: ScheduledWake = { memberId: m.id, topicId: r.turn?.req.topicId ?? this.mainTopic(g.id).id, at, note, setAt: now };
+    if (args.untilFile) {
+      if (g.useGit !== false) throw new Error("untilFile 仅适用于共享目录，请改用普通定时唤醒");
+      markerParts(args.untilFile);
+    }
+    const w: ScheduledWake = { untilFile: args.untilFile, memberId: m.id, topicId: r.turn?.req.topicId ?? this.mainTopic(g.id).id, at, note, setAt: now };
     this.selfWakes.set(m.id, streak + 1);
     this.saveScheduledWake(m.id, w);
     this.armScheduledWake(w);
     const mins = Math.round(minutes);
     this.system(g.id, w.topicId, tr(`⏰ ${m.name} 约了 ${Math.round(minutes)} 分钟后（${hm(at, g.workTimeZone)}）回来：${note}${replaced ? `（替换了原来 ${hm(replaced.at, g.workTimeZone)} 的约定）` : ""}`, `⏰ ${m.name} will be back in ${mins} ${mins === 1 ? "minute" : "minutes"} (at ${hm(at, g.workTimeZone)}): ${note}${replaced ? ` (replaces the check-in at ${hm(replaced.at, g.workTimeZone)})` : ""}`), "info", { fold: "schedule", memberId: m.id });
+    if (w.untilFile) return `Hub 检测到 ${w.untilFile} 后叫醒你，最迟 ${hm(at, g.workTimeZone, true)}。请结束本轮。`;
     return `好的，Hub 会在 ${hm(at, g.workTimeZone, true)}（${Math.round(minutes)} 分钟后）叫醒你。现在可以结束这一轮了，不用在这一轮里等着。`;
   }
 
@@ -1512,6 +1538,38 @@ export class Hub implements HubApi, RunnerHost {
     const report = structuredClone(summary);
     for (const p of report.providers) p.label = this.providerViews.get(p.provider)?.label ?? p.provider;
     return { ...report, untasked, tasks: results };
+  }
+
+  async getImportantRules(groupId: string): Promise<ImportantRules> {
+    this.group(groupId);
+    return this.store.importantRules(groupId);
+  }
+
+  async exportImportantRules(groupId: string): Promise<boolean> {
+    const { text } = await this.getImportantRules(groupId);
+    if (!text || !this.opts.exportRules) return false;
+    return this.opts.exportRules(text);
+  }
+
+  async saveImportantRules(groupId: string, revision: number, text: string): Promise<ImportantRules | null> {
+    const group = this.group(groupId);
+    if (typeof text !== "string" || text.length > RULES_MAX_CHARS || text.includes("\0"))
+      throw new Error(tr("规则须为不超过 32,000 字符的 Markdown 文本", "Use Markdown text up to 32,000 characters"));
+    const stale = () => new Error(tr("规则已更新，请重新打开核对", "Rules changed. Reopen to review the latest version."));
+    const current = this.store.importantRules(groupId);
+    if (current.revision !== revision) throw stale();
+    if (!text.trim()) text = "";
+    if (text === current.text) return current;
+    // No group auto-approval, mobile approval or member tool can grant this permission.
+    if (!await this.opts.confirmRules?.(group.name, current.text, text)) return null;
+    if (this.store.importantRules(groupId).revision !== revision) throw stale();
+    const next = { revision: revision + 1, text, previous: current.text, updatedAt: Date.now() };
+    this.store.setSetting("importantRules:" + groupId, next);
+    this.clearPrompts(groupId);
+    this.system(groupId, undefined, tr(
+      `用户确认${text ? "更新" : "清空"} RULES.md（第 ${next.revision} 版），从下一次唤醒或插话生效。`,
+      `User confirmed RULES.md ${text ? "update" : "removal"} (revision ${next.revision}). Applies on the next wake or steering message.`));
+    return next;
   }
 
   async lastPrompt(groupId: string, memberId: string) {
@@ -3859,7 +3917,8 @@ export class Hub implements HubApi, RunnerHost {
     host.wake({
       kind: "host_task",
       topicId: ev.topicId,
-      reason: `${by.name} 把任务 ${task.code}「${task.title}」标为${status === "done" ? "完成" : "卡住"}${note ? `：${note}` : ""}。你是主持人：${status === "done" ? "看一下验收条件是否满足，决定下一步（派下一个任务、请人评审，或向用户汇报）" : "看看卡在哪，帮它解决或调整分工"}。`,
+      reason: `${by.name} 把任务 ${task.code}「${task.title}」标为${status === "done" ? "完成" : "卡住"}${note ? `：${note}` : ""}。`,
+      hostGuidance: [status === "done" ? "看一下验收条件是否满足，决定下一步（派下一个任务、请人评审，或向用户汇报）。" : "看看卡在哪，帮它解决或调整分工。"],
       rootId: root,
       hops: ev.hops,
       triggerEventId: ev.id,

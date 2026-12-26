@@ -8,7 +8,7 @@ import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "..
 import { createHash } from "node:crypto";
 import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
-import { buildWakePrompt, digestWithIds, topicScope, verifyPrompt } from "./context.js";
+import { buildWakePrompt, rulesBlock, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import { nowLine } from "../shared/time.js";
 import { plural, tr } from "../shared/i18n.js";
@@ -37,6 +37,7 @@ export interface WakeRequest {
   kind?: "message" | "task" | "host_task" | "host_collect" | "scheduled" | "discussion" | "resume";
   /** 用户点名、私聊或补充的消息优先于后台排队项。 */
   userDirected?: boolean;
+  hostGuidance?: string[];
   /** 派活唤醒对应的任务：任务被取消时据此丢掉还没开跑的那次唤醒 */
   taskId?: string;
   dispatchId?: number;
@@ -318,7 +319,7 @@ export class MemberRunner {
       req.dispatchId = row.id;
       req.queuedAt = row.queuedAt;
     }
-    const queued = enqueueWake(this.queue, req, this.activeRequest ?? this.turn?.req);
+    const queued = enqueueWake(this.queue, req, this.activeRequest ?? this.turn?.req, this.preparing);
     if (queued === "duplicate") {
       req.onDone?.();
       return;
@@ -334,6 +335,7 @@ export class MemberRunner {
   }
 
   private activeRequest?: WakeRequest;
+  private preparing = false;
   private closing = false;
 
   /** Stop accepting work before other members release their slots during shutdown. */
@@ -355,12 +357,14 @@ export class MemberRunner {
         if (isPlainMessageWake(req) && triggersOf(req).every((t) => this.delivered.has(t))) continue;
         try {
           this.activeRequest = req;
+          this.preparing = true;
           await this.runTurn(req);
           if (this.resetAfterTurn) {
             this.resetAfterTurn = false;
             await this.disposeSession();
           }
         } finally {
+          this.preparing = false;
           this.activeRequest = undefined;
           if (req.dispatchId && !this.closing && this.queue[0]?.dispatchId !== req.dispatchId) {
             this.host.store.removeDispatch(req.dispatchId);
@@ -400,7 +404,7 @@ export class MemberRunner {
     try {
       if ((this.host.group(this.member.groupId).sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(this.member) !== this.state.sessionMode) return false;
       const block = coreBlock(coreRules(this.host.group(this.member.groupId).teamNotes, this.turn.req.topicId));
-      await this.session.steer(block ? block + "\n\n" + text : text);
+      await this.session.steer([rulesBlock(this.host.store.importantRules(this.member.groupId)), block, text].filter(Boolean).join("\n\n"));
       return true;
     } catch {
       return false;
@@ -408,7 +412,7 @@ export class MemberRunner {
   }
 
   hasQueuedHostNotification(topicId: string, rootId: number): boolean {
-    return !!queuedHostNotification(this.queue, topicId, rootId);
+    return !!queuedHostNotification(this.preparing && this.activeRequest ? [this.activeRequest, ...this.queue] : this.queue, topicId, rootId);
   }
 
   /** 这个任务的验收是不是已经在跑或排着队 */
@@ -615,6 +619,7 @@ export class MemberRunner {
 
       group = this.host.group(m.groupId);
       if (this.disposed || group.frozen) return 0;
+      this.preparing = false;
       // 已读位置按话题记：在 A 话题被叫醒，不该让 B 话题里没看过的消息被跳过
       const seen = this.state.lastSeenByTopic ? (this.state.lastSeenByTopic[req.topicId] ?? 0) : this.state.lastSeenEventId;
       const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
@@ -648,17 +653,20 @@ export class MemberRunner {
       const core = coreRules(group.teamNotes, req.topicId);
       const memory = selectMemory(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
           e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n"));
+      const importantRules = this.host.store.importantRules(m.groupId);
+      const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
       const prompt = buildWakePrompt({
+        importantRules,
         member: m, roleCard, spec, includeFullSpec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         now: nowLine(group.workTimeZone),
         handoffNote: rolled?.note || undefined,
-        reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + req.reason
-          : rolled ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + req.reason
+        reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
+          : rolled ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
           : prevMode && prevMode !== mode
-          ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + req.reason
-          : req.reason,
+          ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + reason
+          : reason,
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
         topicScope: (() => { const t = this.host.topic(req.topicId); return t ? topicScope(t, m.id, (id) => this.host.nameOf(id)) : undefined; })(),
         workspaceNote: ws.note,
@@ -677,7 +685,7 @@ export class MemberRunner {
       let span;
       try {
         if ((group.sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(m) !== mode) throw new Error(tr("准备期间接入已变化，请重新唤醒", "The provider changed while preparing the turn. Wake the member again."));
-        span = verifyPrompt(prompt, core, roleCard, spec, includeFullSpec);
+        span = verifyPrompt(prompt, core, roleCard, spec, includeFullSpec, importantRules);
       } catch (error) {
         this.turn.failed = true;
         this.runtime.lastError = String(error);
@@ -1527,7 +1535,7 @@ export class MemberRunner {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        session.sendTurn(handoffPrompt(pct)),
+        session.sendTurn([rulesBlock(this.host.store.importantRules(this.member.groupId)), handoffPrompt(pct)].filter(Boolean).join("\n\n")),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(tr(`${HANDOFF_TIMEOUT_MS / 60_000} 分钟没写完`, `not finished after ${plural(HANDOFF_TIMEOUT_MS / 60_000, "minute")}`))), HANDOFF_TIMEOUT_MS);
         }),

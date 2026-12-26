@@ -32,7 +32,7 @@ function insertWake(queue: WakeRequest[], req: WakeRequest): void {
 export type QueueWakeResult = "queued" | "merged" | "duplicate";
 
 /** Keep unseen ids even when a deferred batch overlaps an active or queued wake. */
-export function enqueueWake(queue: WakeRequest[], incoming: WakeRequest, active?: WakeRequest): QueueWakeResult {
+export function enqueueWake(queue: WakeRequest[], incoming: WakeRequest, active?: WakeRequest, preparing = false): QueueWakeResult {
   const ids = wakeTriggerIds(incoming);
   if (ids.length) {
     const seen = new Set(active ? wakeTriggerIds(active) : []);
@@ -46,8 +46,10 @@ export function enqueueWake(queue: WakeRequest[], incoming: WakeRequest, active?
   }
 
   const host = isHostNotification(incoming);
-  const same = host ? queuedHostNotification(queue, incoming.topicId, incoming.rootId)
-    : isPlainMessageWake(incoming) ? queue.find(q => isPlainMessageWake(q) &&
+  // A runner may spend minutes waiting for a provider slot. A frozen prompt must never be mutated.
+  const candidates = preparing && active ? [active, ...queue] : queue;
+  const same = host ? queuedHostNotification(candidates, incoming.topicId, incoming.rootId)
+    : isPlainMessageWake(incoming) ? candidates.find(q => isPlainMessageWake(q) &&
       q.topicId === incoming.topicId && q.rootId === incoming.rootId) : undefined;
   if (!same) {
     insertWake(queue, incoming);
@@ -56,13 +58,16 @@ export function enqueueWake(queue: WakeRequest[], incoming: WakeRequest, active?
 
   if (incoming.userDirected && !same.userDirected && !host) {
     same.userDirected = true;
-    queue.splice(queue.indexOf(same), 1);
-    insertWake(queue, same);
+    if (same !== active) {
+      queue.splice(queue.indexOf(same), 1);
+      insertWake(queue, same);
+    }
   }
   same.triggerIds = [...wakeTriggerIds(same), ...wakeTriggerIds(incoming)];
   same.hops = Math.max(same.hops, incoming.hops);
   same.reason += (host ? "\n" : "\n另外：") + incoming.reason;
   if (host) {
+    if (incoming.hostGuidance) same.hostGuidance = [...new Set([...(same.hostGuidance ?? []), ...incoming.hostGuidance])];
     if (incoming.kind === "host_task") same.kind = "host_task";
     same.triggerEventId = same.triggerIds.at(-1) ?? null;
   }

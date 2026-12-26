@@ -328,6 +328,11 @@ export class Store {
 
   // ---------- 全局设置（键值） ----------
 
+  importantRules(groupId: string): import("../shared/types.js").ImportantRules {
+    return this.getSetting<import("../shared/types.js").ImportantRules>("importantRules:" + groupId)
+      ?? { revision: 0, text: "", updatedAt: 0 };
+  }
+
   getSetting<T>(key: string): T | undefined {
     const r = this.db.prepare("SELECT json FROM settings WHERE key = ?").get(key) as { json: string } | undefined;
     return r ? (JSON.parse(r.json) as T) : undefined;
@@ -385,7 +390,12 @@ export class Store {
       count(*) FILTER (WHERE outcome IN ('failed','timeout')) errors,
       sum(approval_ms) approvalMs, sum(queue_ms) queueMs ${source} AND provider_id IS NOT NULL
       GROUP BY provider_id ORDER BY turns DESC`).all(groupId) as unknown as NonNullable<import("../shared/types.js").UsageReport["providers"]>;
-    return { providers, since, outcomes: { failed, timeout, retried, interrupted, tools }, total, days, rows };
+    const recent = this.db.prepare(`SELECT ${sums}, sum(tools) tools,
+      count(*) FILTER (WHERE outcome IN ('failed','timeout')) errors FROM (
+        SELECT *, (row_number() OVER (ORDER BY id DESC)-1)/50 AS batch
+        FROM (SELECT * ${source} ORDER BY id DESC LIMIT 100)
+      ) GROUP BY batch ORDER BY batch`).all(groupId) as unknown as (Bucket & { tools: number; errors: number })[];
+    return { recent, providers, since, outcomes: { failed, timeout, retried, interrupted, tools }, total, days, rows };
   }
 
   listTurnLogs(groupId: string, since = 0): TurnLog[] {

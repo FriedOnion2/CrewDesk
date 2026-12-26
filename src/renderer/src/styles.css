@@ -6491,3 +6491,8 @@ button.queue.on {
   margin-left: 8px;
   vertical-align: baseline;
 }
+
+.rules-panel .modal-body { grid-template-columns: minmax(0, 1fr); }
+.rules-panel textarea { width: 100%; font-family: var(--mono, monospace); line-height: 1.65; resize: vertical; }
+.rules-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rules-panel summary { cursor: pointer; }

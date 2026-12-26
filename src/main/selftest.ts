@@ -78,6 +78,12 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     });
     await sleep(800);
     await shot("3-group");
+    await click("重要规则");
+    await sleep(350);
+    log.push({ step: "importantRules", ok: await js<boolean>(`!!document.querySelector('.rules-panel textarea:not(:disabled)') && !!document.querySelector('.rules-panel button.primary:disabled,.rules-panel button.danger:disabled')`) });
+    await shot("3-important-rules");
+    await esc();
+    await sleep(250);
 
     await click("团队协作");
     await sleep(300);

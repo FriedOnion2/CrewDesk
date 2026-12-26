@@ -23,6 +23,9 @@ const METHODS = [
   "createGroup",
   "getSnapshot",
   "lastPrompt",
+  "getImportantRules",
+  "saveImportantRules",
+  "exportImportantRules",
   "setSpecFold",
   "specSnapshot",
   "restoreSpec",
@@ -348,6 +351,26 @@ async function main(): Promise<void> {
   }
   hub = new Hub({
     dbPath: join(DATA_DIR, "hub.db"),
+    confirmRules: async (name, before, after) => {
+      if (!win || win.isDestroyed()) return false;
+      const result = await dialog.showMessageBox(win, {
+        type: "warning", title: "RULES.md",
+        message: after ? tr(`确认修改「${name}」的重要规则？`, `Change important rules for “${name}”?`)
+          : tr(`确认清空「${name}」的重要规则？`, `Clear important rules for “${name}”?`),
+        detail: tr(`原文 ${before.length} 字符，修改后 ${after.length} 字符。对本群全部成员和话题生效，优先于其他项目文件。`,
+          `${before.length} → ${after.length} characters. Applies to all members and topics, ahead of other project files.`),
+        buttons: [tr("取消", "Cancel"), tr("确认生效", "Confirm")], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      return result.response === 1;
+    },
+    exportRules: async text => {
+      if (!win) return false;
+      const result = await dialog.showSaveDialog(win, { defaultPath: "RULES.md", filters: [{ name: "Markdown", extensions: ["md"] }] });
+      if (result.canceled || !result.filePath) return false;
+      if (!/\.md$/i.test(result.filePath)) throw new Error(tr("请选择 .md 文件", "Choose a .md file"));
+      writeFileSync(result.filePath, text, "utf8");
+      return true;
+    },
     adapters: [new ClaudeAdapter(), new CodexAdapter(), new AgyAdapter({})],
     // 导入的 API Key 用系统钥匙串（Windows 上是 DPAPI）加密后存在数据目录，不进数据库、不落明文
     secrets: {
@@ -375,6 +398,8 @@ async function main(): Promise<void> {
   await hub.start();
 
   ipcMain.handle("aiwg:call", async (_e, method: string, args: unknown[]) => {
+    if (method.endsWith("ImportantRules") && (!win || _e.senderFrame !== win.webContents.mainFrame))
+      throw new Error("RULES.md is only accessible from the main window");
     if (!hub) throw new Error(tr("Hub 还没启动", "The hub hasn't started yet"));
     if (!ALLOWED.has(method)) throw new Error(tr(`不允许调用 ${method}`, `Calling ${method} is not allowed`));
     const fn = (hub as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[method]!;

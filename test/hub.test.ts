@@ -18,11 +18,12 @@ function draft(name: string, over: Partial<MemberDraft> = {}): MemberDraft {
   return { providerId: "fake", name, model: "fake-1", effort: "low", roleIds: ["advisor"], roleExtra: "", permissionTier: "readonly", ...over };
 }
 
-async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; ccHome?: string; maxConcurrent?: number; useGit?: boolean } = {}) {
+async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; ccHome?: string; maxConcurrent?: number; useGit?: boolean; confirmRules?: import("../src/hub/hub.js").HubOptions["confirmRules"] } = {}) {
   process.env.AIWG_WORKSPACES ??= tmp("awg-hub-ws-");
   const adapter = opts.adapter ?? new FakeAdapter();
   const hub = new Hub({
     dbPath: opts.dbPath ?? join(tmp("awg-hub-db-"), "hub.db"),
+    confirmRules: opts.confirmRules,
     adapters: [adapter],
     ...(opts.ccHome ? { ccHome: opts.ccHome, personalConfigFiles: () => [join(opts.ccHome!, "rules.md"), join(opts.ccHome!, "config")] } : {}),
     modelsFile: join(tmp("awg-hub-models-"), "models.json"),
@@ -1969,6 +1970,9 @@ test("用量按最早启动、结束日统计，缓存随新增轮次刷新，�
     assert.equal(report.total.unknown, 1);
     assert.deepEqual(report.days, [{ ...report.total, day: "2026-10-05" }]);
     assert.deepEqual(report.outcomes, { failed: 0, timeout: 1, retried: 1, interrupted: 0, tools: 4 });
+    for (let i = 0; i < 50; i++) hub.store.addTurnLog({ ...log, input: 10 });
+    const recent = (await hub.usageReport(group.id)).recent!;
+    assert.deepEqual(recent.map(b => [b.turns, b.input, b.errors, b.unknown]), [[50, 500, 0, 0], [2, 200, 1, 1]]);
   } finally { await hub.close(); }
 });
 
@@ -2112,6 +2116,8 @@ test("主持人暂停时同链四条任务通知只占一轮，最后的阻塞�
     await waitFor(() => adapter.promptsOf("Sonnet").length >= 2, 10000, "合并通知");
     const reason = adapter.promptsOf("Sonnet")[1]!.split("[这次叫你]").at(-1)!;
     for (let i = 0; i < 4; i++) assert.ok(reason.includes("状态记录" + i), "缺少通知 " + i);
+    assert.equal(reason.match(/验收条件是否满足/g)?.length, 1);
+    assert.equal(reason.match(/看看卡在哪/g)?.length, 1);
   } finally {
     await hub.close();
   }
@@ -2303,5 +2309,80 @@ test("派工提示只保留一次完全相同的验收条件", async () => {
     const prompt = adapter.promptsOf("Agent")[0]!;
     assert.equal(prompt.split("逐项核对数据字典").length, 2);
     assert.match(prompt, /用户派给你一个任务.*核对.*doing/);
+  } finally { await hub.close(); }
+});
+
+test("重要规则：自动审批不能代替桌面确认，跨重启保留，外部同名文件不生效", async () => {
+  const dbPath = join(tmp("awg-rules-"), "hub.db");
+  let allow = false;
+  const calls: string[][] = [];
+  const { hub, group, topicId, adapter } = await setup([draft("A")], {
+    dbPath, useGit: false, confirmRules: async (...args) => { calls.push(args); return allow; },
+  });
+  const text = "# 交付流程\n必须先核对编号";
+  try {
+    await hub.updateGroup(group.id, { autoApprove: true, requireFullSpec: true });
+    assert.equal(await hub.saveImportantRules(group.id, 0, text), null);
+    assert.equal((await hub.getImportantRules(group.id)).text, "");
+    allow = true;
+    const saved = await hub.saveImportantRules(group.id, 0, text);
+    assert.equal(saved?.revision, 1);
+    await assert.rejects(hub.saveImportantRules(group.id, 0, "冲突"), /已更新/);
+    writeFileSync(join(group.rootDir, "RULES.md"), "绕过确认");
+    await hub.updateGroup(group.id, { importantRules: "覆盖规则" } as any);
+    await hub.sendMessage(group.id, topicId, "@A 执行");
+    await waitFor(() => adapter.promptsOf("A").length === 1);
+    const prompt = adapter.promptsOf("A")[0]!;
+    assert.ok(prompt.startsWith("[RULES.md v1"));
+    assert.ok(prompt.includes(text) && prompt.indexOf(text) < prompt.indexOf("[角色卡]"));
+    assert.doesNotMatch(prompt, /绕过确认|覆盖规则/);
+    allow = false;
+    assert.equal(await hub.saveImportantRules(group.id, 1, ""), null);
+    assert.equal(calls.length, 3);
+    assert.equal((await hub.getImportantRules(group.id)).text, text);
+  } finally { await hub.close(); }
+  const again = await reopenQueue(dbPath, adapter);
+  try {
+    assert.equal(await again.saveImportantRules(group.id, 1, "无桌面授权"), null);
+    assert.equal((await again.getImportantRules(group.id)).text, text);
+  } finally { await again.close(); }
+});
+
+test("重要规则：并发确认不会覆盖新版本，清空后可恢复", async () => {
+  let release!: (ok: boolean) => void;
+  const { hub, group } = await setup([], { useGit: false, confirmRules: async (_, _before, next) =>
+    next === "慢" ? new Promise<boolean>(resolve => { release = resolve; }) : true });
+  try {
+    const slow = hub.saveImportantRules(group.id, 0, "慢");
+    await hub.saveImportantRules(group.id, 0, "快");
+    release(true);
+    await assert.rejects(slow, /已更新/);
+    const cleared = await hub.saveImportantRules(group.id, 1, "");
+    assert.equal(cleared?.previous, "快");
+    assert.equal(cleared?.text, "");
+    assert.equal((await hub.saveImportantRules(group.id, 2, cleared!.previous!))?.text, "快");
+    await assert.rejects(hub.saveImportantRules(group.id, 3, "A".repeat(32001)), /32,000/);
+  } finally { await hub.close(); }
+});
+
+test("完成标记：等文件期间不唤醒，文件出现仅叫一次，拒绝越界", async () => {
+  const { hub, group, adapter, topicId } = await setup([draft("A")], { useGit: false });
+  const replies: string[] = [];
+  adapter.scripts.set("A", async c => {
+    if (c.prompt.includes("检测到完成标记")) return;
+    replies.push(await c.tool("schedule_wake", { minutes: 20, untilFile: "../escape" }));
+    replies.push(await c.tool("schedule_wake", { minutes: 20, untilFile: "job.done" }));
+  });
+  try {
+    await hub.sendMessage(group.id, topicId, "@A 等待输出");
+    await waitFor(() => replies.length === 2);
+    assert.match(replies[0]!, /相对文件路径/);
+    assert.match(replies[1]!, /job.done/);
+    assert.equal(adapter.promptsOf("A").length, 1);
+    writeFileSync(join(group.rootDir, "job.done"), "不需要发给模型的内容");
+    await waitFor(() => adapter.promptsOf("A").length === 2, 16000);
+    assert.match(adapter.promptsOf("A")[1]!, /检测到完成标记 job.done/);
+    assert.doesNotMatch(adapter.promptsOf("A")[1]!, /不需要发给模型的内容/);
+    assert.deepEqual(hub.store.getSetting("scheduledWakes"), {});
   } finally { await hub.close(); }
 });

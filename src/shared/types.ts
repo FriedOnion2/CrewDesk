@@ -105,6 +105,7 @@ export interface TaskUsageRow extends UsageBucket {
 
 /** 用量分析（每轮记录汇总） */
 export interface UsageReport {
+  recent?: (UsageBucket & { tools: number; errors: number })[];
   /** 最早一条记录的时间；还没有记录时为 null */
   since: number | null;
   providers?: { label?: string; provider: string; turns: number; errors: number; approvalMs: number; queueMs: number; input: number; output: number }[];
@@ -815,11 +816,23 @@ export interface OpenTarget {
   eventId: number | null;
 }
 
+export interface ImportantRules {
+  revision: number;
+  text: string;
+  updatedAt: number;
+  previous?: string;
+}
+
+export const RULES_MAX_CHARS = 32_000;
+
 /**
  * 界面能调用的全部 Hub 方法。主进程用 ipcMain.handle 暴露，渲染进程经 preload 的 window.aiwg.call 调用。
  * 所有方法都返回 Promise（IPC 本来就是异步）。
  */
 export interface HubApi {
+  getImportantRules(groupId: string): Promise<ImportantRules>;
+  saveImportantRules(groupId: string, revision: number, text: string): Promise<ImportantRules | null>;
+  exportImportantRules(groupId: string): Promise<boolean>;
   // 群
   listGroups(): Promise<Group[]>;
   createGroup(input: CreateGroupInput): Promise<Group>;

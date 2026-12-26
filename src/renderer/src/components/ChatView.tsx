@@ -1,5 +1,6 @@
 import { plural, tr } from "../../../shared/i18n.js";
 import { stripDiscussion, topicLabel } from "../util.js";
+import { ImportantRulesButton } from "./ImportantRulesButton";
 import { TeamButton } from "./TeamButton";
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { DispatchMode, GroupSnapshot, Topic } from "../../../shared/types.js";
@@ -324,6 +325,7 @@ function ChatHeader({ snap, onDiscuss, railOpen, onToggleRail }: { snap: GroupSn
             <span className="btn-label">{tr("发起讨论", "Start discussion")}</span>
           </button>
         )}
+        <ImportantRulesButton key={"rules-" + g.id} groupId={g.id} name={g.name} />
         <TeamButton key={g.id} snap={snap} />
         <InboxButton snap={snap} />
         <SearchButton snap={snap} />

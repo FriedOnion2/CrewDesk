@@ -777,6 +777,9 @@ class MockHub implements HubApi {
     this.system(g.id, topic.id, `群已创建，拉进 ${ms.length} 位成员`);
     return clone(g);
   }
+  async getImportantRules() { return { revision: 0, text: "", updatedAt: 0 }; }
+  async saveImportantRules(): Promise<null> { throw new Error("请在群匠桌面端确认规则"); }
+  async exportImportantRules() { return false; }
   async lastPrompt() { return null; }
   async setSpecFold() { throw new Error("请在桌面版使用 SPEC 折叠"); }
   async specSnapshot() { return ""; }

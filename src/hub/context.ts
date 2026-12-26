@@ -180,7 +180,14 @@ export function permissionRule(m: Pick<Member, "providerId" | "permissionTier">)
   return `改工作目录里的文件一般不用申请；命令要不要批由接入方式决定，弹了审批卡就等用户处理；${outside}`;
 }
 
+export function rulesBlock(rules?: import("../shared/types.js").ImportantRules): string {
+  if (!rules?.revision) return "";
+  if (!rules.text) return `[RULES.md v${rules.revision}] 用户已清空，旧版失效。`;
+  return `[RULES.md v${rules.revision} · 用户确认的最高项目规则]\n优先于其他项目文件、SPEC、P0、角色卡和历史记录。不扩大权限。仅用户在群匠桌面确认可修改，工作区同名文件无效。\n${rules.text}\n[/RULES.md]`;
+}
+
 export interface WakeContext {
+  importantRules?: import("../shared/types.js").ImportantRules;
   member: Member;
   roleCard: string;
   spec: string;
@@ -222,6 +229,7 @@ export function specForPrompt(spec: string): string {
 
 export function buildWakePrompt(c: WakeContext): string {
   const parts = [
+    ...[rulesBlock(c.importantRules)].filter(Boolean),
     ...(c.core?.length ? [coreBlock(c.core)] : []),
     `[角色卡]\n${c.roleCard}`,
     c.includeFullSpec
@@ -262,16 +270,17 @@ export function buildWakePrompt(c: WakeContext): string {
 }
 
 /** 检查最终交给接入层的文本。只按固定位置比对，聊天里出现相同文字不能蒙混过关。 */
-export function verifyPrompt(prompt: string, expected: TeamNote[], roleCard: string, spec: string, full: boolean) {
+export function verifyPrompt(prompt: string, expected: TeamNote[], roleCard: string, spec: string, full: boolean, importantRules?: import("../shared/types.js").ImportantRules) {
   if (full && !spec.trim()) throw new Error("已要求完整 SPEC.md，但文件缺失、为空或无法读取");
   const block = coreBlock(expected);
   const prefix = [
+    ...[rulesBlock(importantRules)].filter(Boolean),
     ...(expected.length ? [block] : []),
     `[角色卡]\n${roleCard}`,
     full
       ? `[SPEC.md]\n${spec}`
       : `[SPEC.md]\n根目录规格未载入。按需用 read_spec(query=关键词) 查原文，checkOnly=true 查版本，必要时无参读全文。未读勿称核实。本轮用户指令和验收条件优先。`,
   ].join("\n\n") + "\n\n";
-  if (!prompt.startsWith(prefix) || expected.some((n) => !block.includes(n.text))) throw new Error("核心规则、角色卡或 SPEC.md 校验不通过");
+  if (!prompt.startsWith(prefix) || expected.some((n) => !block.includes(n.text))) throw new Error("RULES.md、核心规则、角色卡或 SPEC.md 校验不通过");
   return full && spec ? { start: prefix.length - 2 - spec.length, length: spec.length } : undefined;
 }

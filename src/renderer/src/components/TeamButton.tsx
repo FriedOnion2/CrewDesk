@@ -55,6 +55,17 @@ function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   const since = new Date(report.since).toLocaleString(locale());
   const onTaskTurns = report.total.turns - report.untasked.turns;
   return <>
+    {!!report.recent?.length && <>
+      <h3>{tr("近期用量 · 每 50 轮", "Recent usage · 50-turn windows")}</h3>
+      <table className="team-table">
+        <thead><tr>{[tr("范围","Window"), tr("有用量 / 总轮次","Reported / turns"), tr("输入 + 输出","Input + output"), tr("缓存读取","Cache reads"), tr("工具调用","Tools"), tr("失败或超时","Failed or timed out")].map(h => <th key={h}>{h}</th>)}</tr></thead>
+        <tbody>{report.recent.map((v,i) => <tr key={i}>
+          <td>{i ? tr("此前","Previous") : tr("最近","Latest")}</td><td>{v.turns - v.unknown} / {v.turns}</td>
+          {cell(v.input + v.output, "total")}{cell(v.cached, "cache")}<td>{v.tools}</td><td>{v.errors}</td>
+        </tr>)}</tbody>
+      </table>
+      <p className="hint">{tr("按本群实际记录汇总，缓存不重复加总。工作量、模型和缺报会影响比较。", "Recorded usage for this group. Cache reads are not added again. Workload, models and missing reports affect comparisons.")}</p>
+    </>}
     {!!report.providers?.length && <>
       <h3>{tr("按接入 · 累计等待", "By provider · total wait")}</h3>
       <table className="team-table"><thead><tr>{providerHeads.map((x) => <th key={x}>{x}</th>)}</tr></thead>

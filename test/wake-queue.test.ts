@@ -75,3 +75,16 @@ test("用户点名按到达顺序优先，补充消息提升原队列项，保�
   assert.deepEqual(queue.map(q => q.kind), ["resume", "message", "message", "message", "task"]);
   assert.deepEqual(queue.map(wakeTriggerIds), [[], [11], [10, 12], [13], []]);
 });
+
+test("同链通知只在准备阶段加入本轮，开始发送后保持独立", () => {
+  const active = wake({ kind: "host_collect" });
+  const queue: WakeRequest[] = [];
+  for (let i = 11; i <= 110; i++)
+    assert.equal(enqueueWake(queue, wake({ kind: "host_task", triggerEventId: i, reason: "状态" + i }), active, true), "merged");
+  assert.equal(queue.length, 0);
+  assert.equal(wakeTriggerIds(active).length, 101);
+  assert.match(active.reason, /状态110/);
+  assert.equal(enqueueWake(queue, wake({ kind: "host_task", triggerEventId: 111 }), active, false), "queued");
+  assert.equal(wakeTriggerIds(active).length, 101);
+  assert.equal(enqueueWake(queue, wake({ rootId: 9, triggerEventId: 112 }), active, true), "queued");
+});

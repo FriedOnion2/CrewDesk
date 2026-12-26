@@ -57,7 +57,7 @@ export interface GroupBackend {
   /** 截本机网页发到群里，返回图片文件路径 */
   capturePage(who: Identity, args: { url: string; title?: string }): Promise<string>;
   /** 约个时间让 Hub 再叫醒自己（minutes 为 0 时取消） */
-  scheduleWake(who: Identity, args: { minutes: number; note?: string }): Promise<string>;
+  scheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string }): Promise<string>;
   /** 主持人给讨论写结论 */
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
   /** 把手上的工作交接给另一个成员 */
@@ -118,7 +118,7 @@ export class MemoryGroupBackend implements GroupBackend {
   async capturePage(who: Identity, args: { url: string; title?: string }): Promise<string> {
     return `截图卡片已发到群里（#${this.record(who, "artifact", { type: "image", path: args.url, title: args.title ?? args.url }).seq}）`;
   }
-  async scheduleWake(who: Identity, args: { minutes: number; note?: string }): Promise<string> {
+  async scheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string }): Promise<string> {
     return `已约好 ${args.minutes} 分钟后回来（#${this.record(who, "schedule_wake", { ...args }).seq}）`;
   }
   async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
@@ -382,9 +382,9 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "schedule_wake",
     description:
-      "约个时间让 Hub 再叫醒你：服务器上的下载、训练、长脚本这类要等很久的外部任务，启动后用它约好过多久回来看结果，然后直接结束这一轮——不要在这一轮里 sleep 或反复轮询。minutes 是 1–720 分钟，note 写回来要看什么（比如「看 GSE241405 下载和 QC 跑完没有」）。每人同时只有一个约定，再约会替换旧的；minutes 填 0 取消。",
-    shape: { minutes: z.number().min(0).max(720), note: z.string().optional() },
-    run: (b, who, args: { minutes: number; note?: string }) => b.scheduleWake(who, args),
+      "约个时间让 Hub 再叫醒你：服务器上的下载、训练、长脚本这类要等很久的外部任务，启动后用它约好过多久回来看结果，然后直接结束这一轮——不要在这一轮里 sleep 或反复轮询。minutes 是 1–720 分钟，note 写回来要看什么（比如「看 GSE241405 下载和 QC 跑完没有」）。每人同时只有一个约定，再约会替换旧的；minutes 填 0 取消。可选 untilFile 指定共享项目根目录下的相对完成标记文件，出现时提前叫醒，minutes 仍为最晚期限。只用本次任务专属的新标记，远程文件和独立 worktree 不适用。",
+    shape: { minutes: z.number().min(0).max(720), note: z.string().optional(), untilFile: z.string().min(1).max(500).optional() },
+    run: (b, who, args: { minutes: number; note?: string; untilFile?: string }) => b.scheduleWake(who, args),
   },
   {
     name: "conclude_discussion",
