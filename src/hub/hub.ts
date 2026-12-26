@@ -469,7 +469,7 @@ export class Hub implements HubApi, RunnerHost {
       createdAt: now,
       updatedAt: now,
     };
-    this.store.saveTask(task);
+    this.store.saveTask(task, true);
     this.emit({ type: "task", task });
     if (task.proposed) {
       this.system(g.id, topicId, tr(`SPEC.md 有 ${size}，超过 ${fmtN(limit)}，${task.code}「${SPEC_COMPACT_TITLE}」${auto ? "" : "（只读评估）"}等待你确认`, `SPEC.md is ${fmtNEn(spec.length)}, over the ${fmtNEn(limit)} limit. ${task.code} "${SPEC_COMPACT_TITLE}"${auto ? "" : " (read-only review)"} is waiting for your confirmation`));
@@ -487,6 +487,7 @@ export class Hub implements HubApi, RunnerHost {
     const r = t.ownerId ? this.runners.get(t.ownerId) : undefined;
     if (!r || r.paused || r.hasTaskWake(t.id)) return false;
     this.specCompactRetried.add(t.id);
+    this.store.queueDispatch(t, r.member.id, false);
     const ev = this.system(t.groupId, t.topicId, tr(`${why}，${t.code}「${t.title}」还没做完，再叫 ${r.member.name} 接着做一次`, `${why}. ${t.code} "${t.title}" isn't finished yet, so ${r.member.name} is being woken to continue once more`));
     this.wakeTaskOwner(t, t.systemKind === "spec-compact"
       ? "上次没压完，接着做：先 read_spec 拿最新 version，再用 compact_spec 一次提交，不要直接改文件"
@@ -587,6 +588,7 @@ export class Hub implements HubApi, RunnerHost {
   }
 
   async close(): Promise<void> {
+    for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();
     if (this.specTimer) clearInterval(this.specTimer);
     for (const t of this.wakeTimers.values()) clearTimeout(t);
@@ -804,11 +806,12 @@ export class Hub implements HubApi, RunnerHost {
     const asked = (this.store.getEvent(askId)?.payload as MessagePayload | undefined)?.delivery;
     if (!c.replies.length && !tasksDone && !timedOut && c.waiting.every((id) => asked?.[id] === "done")) return;
     const used = this.hostCollectWakes.get(c.rootId) ?? 0;
-    if (used >= MAX_HOST_COLLECT_WAKES) {
+    const merging = host.hasQueuedHostNotification(c.topicId, c.rootId);
+    if (!merging && used >= MAX_HOST_COLLECT_WAKES) {
       this.system(g.id, c.topicId, tr(`成员回复了主持人 #${askId}，但这条消息链已经自动叫回主持人 ${MAX_HOST_COLLECT_WAKES} 次，先停在这里；你说句话它就接着推进`, `Members replied to the host's #${askId}, but this thread has already woken the host automatically ${MAX_HOST_COLLECT_WAKES} times, so it stops here. Say something and the host will pick it up`));
       return;
     }
-    this.hostCollectWakes.set(c.rootId, used + 1);
+    if (!merging) this.hostCollectWakes.set(c.rootId, used + 1);
     const p = this.store.getEvent(askId)?.payload as MessagePayload | undefined;
     const state = (id: string) => p?.delivery?.[id];
     const names = (ids: string[]) => ids.map((id) => this.nameOf(id)).join("、");
@@ -1043,7 +1046,10 @@ export class Hub implements HubApi, RunnerHost {
             ? `用户在 #${event.id} 跟你私聊（这个话题只有你），请回应`
             : `用户在 #${event.id} 发了消息但没有 @ 具体的人；你是主持人，请决定怎么处理`
           : `${author} 在 #${event.id} 里 @ 了你，请回应（这是 AI 之间的第 ${decision.hops} 跳，最多 ${group.hopLimit} 跳）`;
-      this.runners.get(id)?.wake({ kind: "message", topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id });
+      this.runners.get(id)?.wake({
+        kind: "message", topicId: event.topicId, reason, rootId, hops: decision.hops, triggerEventId: event.id,
+        userDirected: event.memberId === null && (directlyMentioned || topic.memberIds?.length === 1),
+      });
     }
     if (event.memberId && event.memberId === group.hostMemberId && decision.wake.length) this.startCollect(group, event, decision.wake, rootId);
     if (deferred.length) {
@@ -1191,6 +1197,7 @@ export class Hub implements HubApi, RunnerHost {
     const token = this.mcp.issueToken(m.id, m.name);
     const r = new MemberRunner(m, token, this);
     this.runners.set(m.id, r);
+    if (this.store.getSetting<boolean>("memberPaused:" + m.id)) r.setPaused(true);
     r.init();
     const w = this.loadScheduledWakes()[m.id];
     if (w) {
@@ -2615,6 +2622,7 @@ export class Hub implements HubApi, RunnerHost {
       r.wake({
         kind: "message",
         topicId: orig.topicId,
+        userDirected: true,
         reason: original.includes(id)
           ? `用户给 #${orig.id} 追加了补充（#${ev.id}），请连同原来的要求一起处理`
           : `用户在 #${ev.id} 里叫了你：这是对 #${orig.id} 的补充，先看 #${orig.id} 原来要做什么（需要时用 read_history 查），再回应`,
@@ -2684,6 +2692,7 @@ export class Hub implements HubApi, RunnerHost {
     // 先冻结并关掉自动通过，再拒绝待批的请求；解除冻结不会恢复自动通过
     const frozen: Group = { ...g, frozen: true, autoApprove: false };
     this.store.saveGroup(frozen);
+    this.store.clearDispatches(groupId);
     this.emit({ type: "group", group: frozen });
     const runners = [...this.runners.values()].filter((r) => r.member.groupId === groupId);
     const busy = runners.filter((r) => r.busy).length;
@@ -2714,24 +2723,50 @@ export class Hub implements HubApi, RunnerHost {
     this.emit({ type: "group", group: { ...g, frozen: false } });
     this.system(groupId, undefined, tr("已解除冻结，成员可以被唤醒了", "Unfrozen. Members can be woken again"));
     this.specSized.delete(groupId);
-    this.resumeTaskFlow(groupId);
+    this.resumeTaskFlow(groupId, true);
   }
 
   /**
    * 解冻或软件重启后接上任务流程：前置已完成的放行；提交了验收、验收人却没在跑也没排队的，重新叫验收人。
    * （急停清空了排队、软件关掉时收尾的 afterWork 也跑不到，这两种情况都会卡住）
    */
-  private resumeTaskFlow(groupId: string): void {
+  private resumeTaskFlow(groupId: string, unfreezing = false): void {
     const g = this.store.getGroup(groupId);
     if (!g || g.status !== "active" || g.frozen) return;
-    this.releaseReady(groupId);
-    for (const t of this.store.listTasks(groupId)) {
-      if (t.cancelled || t.proposed || t.waitingForDeps) continue;
-      if (t.status === "review" && t.reviewerId) {
-        if (!this.runners.get(t.reviewerId)?.hasReviewWake(t.id)) this.wakeReviewer(t);
+    const rows = this.store.dispatches(groupId);
+    for (const row of rows) {
+      const t = this.store.getTask(row.taskId);
+      const runner = this.runners.get(row.memberId);
+      if (!t || t.groupId !== groupId || !runner || runner.member.groupId !== groupId ||
+          t.cancelled || t.proposed || t.waitingForDeps || t.status === "done" ||
+          (row.review ? t.status !== "review" || t.reviewerId !== row.memberId :
+            t.ownerId !== row.memberId || (t.status === "review" && t.reviewerId))) {
+        this.store.removeDispatch(row.id);
         continue;
       }
+      if (row.started) {
+        this.system(groupId, t.topicId, tr(
+          `${t.code} 上次已交给 ${runner.member.name}，退出前未确认本轮结束。请核对工作日志和产物，未自动重跑。`,
+          `${t.code} was sent to ${runner.member.name} before shutdown. Check logs and outputs before retrying. It was not replayed.`), "warn");
+        this.store.removeDispatch(row.id);
+      } else if (row.review) {
+        this.wakeReviewer(t);
+      } else if (row.reason) {
+        runner.wake({ kind: "task", taskId: t.id, topicId: t.topicId, rootId: row.rootId,
+          hops: row.hops, triggerEventId: null, reason: row.reason });
+      } else {
+        this.wakeTaskOwner(t, t.feedback ? "恢复返工：" + t.feedback : "恢复未送达的派工", null, 1);
+      }
     }
+    if (unfreezing) {
+      const restored = new Set(rows.map(row => row.taskId));
+      for (const t of this.store.listTasks(groupId)) {
+        if (t.status !== "review" || !t.reviewerId || t.cancelled || t.proposed || t.waitingForDeps || restored.has(t.id)) continue;
+        this.store.queueDispatch(t, t.reviewerId, true);
+        this.wakeReviewer(t);
+      }
+    }
+    this.releaseReady(groupId);
   }
 
   async decideApproval(eventId: number, decision: "allow" | "deny"): Promise<void> {
@@ -2810,7 +2845,7 @@ export class Hub implements HubApi, RunnerHost {
     for (const t of tasks) {
       if (!t.waitingForDeps || t.cancelled || t.proposed || !t.dependsOn?.every((id) => done.has(id))) continue;
       const next = { ...t, waitingForDeps: false, updatedAt: Date.now() };
-      this.store.saveTask(next);
+      this.store.saveTask(next, true);
       this.emit({ type: "task", task: next });
       const ev = this.system(groupId, t.topicId, tr(`${t.code} 前置条件已满足${t.ownerId ? "，派给 " + this.nameOf(t.ownerId) : "，等待指派"}`, `${t.code}'s prerequisites are done${t.ownerId ? "; assigned to " + this.enName(t.ownerId) : "; waiting for an owner"}`));
       this.applyTaskScope(next);
@@ -2912,7 +2947,7 @@ export class Hub implements HubApi, RunnerHost {
       createdAt: now,
       updatedAt: now,
     };
-    this.store.saveTask(task);
+    this.store.saveTask(task, true);
     this.emit({ type: "task", task });
     const ev = this.system(groupId, input.topicId, tr(`你建了任务 ${task.code}「${title}」${task.ownerId ? `，派给 ${this.nameOf(task.ownerId)}` : ""}`, `You created task ${task.code} "${title}"${task.ownerId ? ` and assigned it to ${this.enName(task.ownerId)}` : ""}`));
     if (task.ownerId && !task.waitingForDeps) {
@@ -2954,7 +2989,7 @@ export class Hub implements HubApi, RunnerHost {
       delete next.reviewerId;
     }
     if (patch.ownerId !== undefined) this.taskPlan(t.groupId, t.topicId, next.ownerId, [], next.ownerId ? next.reviewerId : undefined);
-    this.store.saveTask(next);
+    this.store.saveTask(next, next.ownerId !== t.ownerId);
     this.emit({ type: "task", task: next });
     if (patch.status && patch.status !== t.status) {
       this.appendEvent({
@@ -2986,7 +3021,7 @@ export class Hub implements HubApi, RunnerHost {
     const t = this.store.getTask(taskId);
     if (!t || !t.proposed) throw new Error(tr("这不是待确认的任务", "This task isn't waiting for confirmation"));
     const next: Task = accept ? { ...t, proposed: false, updatedAt: Date.now() } : { ...t, proposed: false, cancelled: true, updatedAt: Date.now() };
-    this.store.saveTask(next);
+    this.store.saveTask(next, accept);
     this.emit({ type: "task", task: next });
     const ev = this.system(t.groupId, t.topicId, accept
       ? tr(`你确认了 ${t.code}「${t.title}」，${t.waitingForDeps ? "检查前置条件后" : ""}派给 ${this.nameOf(t.ownerId)}`, `You confirmed ${t.code} "${t.title}"; it goes to ${this.enName(t.ownerId)}${t.waitingForDeps ? " once its prerequisites are done" : ""}`)
@@ -3765,7 +3800,7 @@ export class Hub implements HubApi, RunnerHost {
         }
       }
     } else if (args.status === "done" && note) next.evidence = note;
-    this.store.saveTask(next);
+    this.store.saveTask(next, rework);
     this.emit({ type: "task", task: next });
     if (r.turn) (r.turn.touched ??= []).push(t.id);
     const req = r.turn?.req;
@@ -3812,11 +3847,12 @@ export class Hub implements HubApi, RunnerHost {
       }
     }
     const used = this.hostTaskWakes.get(root) ?? 0;
-    if (used >= MAX_HOST_TASK_WAKES) {
+    const merging = host.hasQueuedHostNotification(ev.topicId, root);
+    if (!merging && used >= MAX_HOST_TASK_WAKES) {
       this.system(g.id, ev.topicId, tr(`${by.name} 把 ${task.code} 标为${status === "done" ? "完成" : "卡住"}，但这条消息链已经叫醒主持人 ${MAX_HOST_TASK_WAKES} 次了，这次不叫；主持人下次醒来会看到`, `${by.name} marked ${task.code} as ${status === "done" ? "done" : "blocked"}, but this thread has already woken the host ${MAX_HOST_TASK_WAKES} times, so it isn't woken this time; the host will see it next time it wakes`));
       return;
     }
-    this.hostTaskWakes.set(root, used + 1);
+    if (!merging) this.hostTaskWakes.set(root, used + 1);
     host.wake({
       kind: "host_task",
       topicId: ev.topicId,
@@ -3958,7 +3994,7 @@ export class Hub implements HubApi, RunnerHost {
       createdAt: now,
       updatedAt: now,
     };
-    this.store.saveTask(task);
+    this.store.saveTask(task, true);
     this.emit({ type: "task", task });
     if (task.proposed) {
       const ev = this.system(g.id, task.topicId, tr(`${r.member.name} 提议：${task.code}「${task.title}」派给 ${owner.name}，等你确认`, `${r.member.name} proposes assigning ${task.code} "${task.title}" to ${owner.name}. Waiting for your confirmation`));

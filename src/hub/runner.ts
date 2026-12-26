@@ -16,6 +16,7 @@ import type { MemberState, Store } from "./store.js";
 import { changedConfigFiles, configStamp, tildePath } from "./personal-config.js";
 import { isReadOnlyToolCall } from "./readonly-tools.js";
 import { canon, diffSnapshots, openReadonlyWorkspace, openWriterWorkspace, snapshotDir, type ReadonlyWorkspace, type WriterWorkspace } from "./workspace.js";
+import { enqueueWake, isPlainMessageWake, queuedHostNotification, wakeTriggerIds } from "./wake-queue.js";
 
 /** 一次唤醒请求 */
 export interface WakeRequest {
@@ -32,13 +33,14 @@ export interface WakeRequest {
   onDone?: () => void;
   /** 安静的一轮（比如问主持人「有没有共识」）：没调用 post_message 时回答只进工作日志，不代发 */
   quiet?: boolean;
-  /**
-   * 为什么叫醒：只有 message（群里有人 @ 它）会被合并和去重；
-   * 任务、讨论、任务完成通知主持人、被打断后重跑都各跑各的。
-   */
+  /** 普通消息和主持人通知分别按话题与消息链合并。 */
   kind?: "message" | "task" | "host_task" | "host_collect" | "scheduled" | "discussion" | "resume";
+  /** 用户点名、私聊或补充的消息优先于后台排队项。 */
+  userDirected?: boolean;
   /** 派活唤醒对应的任务：任务被取消时据此丢掉还没开跑的那次唤醒 */
   taskId?: string;
+  dispatchId?: number;
+  claimed?: boolean;
   review?: boolean;
   /** 合并后的全部触发消息（含 triggerEventId） */
   triggerIds?: number[];
@@ -52,18 +54,7 @@ export interface WakeRequest {
 }
 
 /** 一次唤醒的全部触发消息 */
-export function triggersOf(req: WakeRequest): number[] {
-  return req.triggerIds ?? (req.triggerEventId !== null ? [req.triggerEventId] : []);
-}
-
-/** 可以合并 / 去重的普通 @ 唤醒 */
-function isPlainMessageWake(req: WakeRequest): boolean {
-  return req.kind === "message" && req.triggerEventId !== null && !req.onDone && !req.quiet;
-}
-
-function isHostNotification(req: WakeRequest): boolean {
-  return (req.kind === "host_task" || req.kind === "host_collect") && !req.onDone;
-}
+export const triggersOf = wakeTriggerIds;
 
 /** 续接确实不兼容时才新开会话。 */
 const RESUME_ERROR = /(?:session|thread|conversation|rollout).{0,80}(?:not found|unknown|missing|invalid|incompatible|does not exist|unsupported)|(?:no|unknown|invalid|missing|cannot find|could not find) (?:saved )?(?:session|thread|conversation|rollout)|无法接续会话|找不到这个会话的记录|会话不存在|会话不兼容/i;
@@ -321,52 +312,35 @@ export class MemberRunner {
       req.onDone?.();
       return;
     }
-    const incomingIds = triggersOf(req);
-    const alreadyQueued = this.queue.find((q) => incomingIds.some((id) => triggersOf(q).includes(id)));
-    const alreadyRunning = this.turn && incomingIds.some((id) => triggersOf(this.turn!.req).includes(id));
-    if (incomingIds.length && (alreadyQueued || alreadyRunning)) {
-      // If the same event arrived through two notification paths, preserve any extra context
-      // while keeping a single queued turn.
-      if (alreadyQueued && isHostNotification(req) && isHostNotification(alreadyQueued)) {
-        alreadyQueued.reason += `\n${req.reason}`;
-        alreadyQueued.triggerIds = [...new Set([...triggersOf(alreadyQueued), ...incomingIds])];
-      }
+    if (req.taskId) {
+      const row = this.host.store.prepareDispatch(req.taskId, this.member.id, !!req.review, req.reason, req.rootId, req.hops);
+      if (!row || this.activeRequest?.dispatchId === row.id || this.queue.some(q => q.dispatchId === row.id)) return;
+      req.dispatchId = row.id;
+      req.queuedAt = row.queuedAt;
+    }
+    const queued = enqueueWake(this.queue, req, this.activeRequest ?? this.turn?.req);
+    if (queued === "duplicate") {
       req.onDone?.();
       return;
     }
-    // 同一话题、同一条消息链里还没开跑的 @：并成一轮，提示里列出全部触发
-    if (isPlainMessageWake(req)) {
-      const same = this.queue.find((q) => isPlainMessageWake(q) && q.topicId === req.topicId && q.rootId === req.rootId);
-      if (same) {
-        same.triggerIds = [...triggersOf(same), req.triggerEventId!];
-        same.reason = `${same.reason}\n另外：${req.reason}`;
-        same.hops = Math.max(same.hops, req.hops);
-        this.updateRuntime();
-        return;
-      }
-    }
-    // Task completion and collected replies often arrive together. Fold queued host notices
-    // for the same thread into one pass so the host receives all facts in one prompt.
-    if (isHostNotification(req)) {
-      const same = this.queue.find((q) => isHostNotification(q) && q.topicId === req.topicId && q.rootId === req.rootId);
-      if (same) {
-        same.kind = "host_task";
-        same.reason += `\n${req.reason}`;
-        same.triggerIds = [...new Set([...triggersOf(same), ...incomingIds])];
-        same.triggerEventId = same.triggerIds.at(-1) ?? null;
-        same.hops = Math.max(same.hops, req.hops);
-        this.updateRuntime();
-        return;
-      }
+    if (queued === "merged") {
+      this.updateRuntime();
+      return;
     }
     req.seq = ++this.seqCounter;
-    req.queuedAt = Date.now();
-    this.queue.push(req);
+    req.queuedAt ??= Date.now();
     this.updateRuntime();
     this.pumping = this.pump();
   }
 
   private activeRequest?: WakeRequest;
+  private closing = false;
+
+  /** Stop accepting work before other members release their slots during shutdown. */
+  prepareShutdown(): void {
+    this.closing = true;
+    this.paused = true;
+  }
   /** 正在跑的 pump：关软件时等它收尾（写工作日志、回执），再关数据库 */
   private pumping: Promise<void> = Promise.resolve();
 
@@ -388,6 +362,9 @@ export class MemberRunner {
           }
         } finally {
           this.activeRequest = undefined;
+          if (req.dispatchId && !this.closing && this.queue[0]?.dispatchId !== req.dispatchId) {
+            this.host.store.removeDispatch(req.dispatchId);
+          }
           // 「立即生效」把这一轮重排到了队首：等重跑完再通知
           if (!req.onDone || this.queue[0]?.onDone !== req.onDone) req.onDone?.();
         }
@@ -410,6 +387,7 @@ export class MemberRunner {
     const dropped = this.queue.filter(match);
     if (!dropped.length) return 0;
     this.queue = this.queue.filter((r) => !match(r));
+    for (const r of dropped) if (r.dispatchId && !this.closing) this.host.store.removeDispatch(r.dispatchId);
     for (const r of dropped) this.host.markDelivery(triggersOf(r), this.member.id, "cancelled");
     for (const r of dropped) r.onDone?.();
     this.updateRuntime();
@@ -429,17 +407,20 @@ export class MemberRunner {
     }
   }
 
-  /** 正在跑的这一轮是不是这个任务的派活唤醒 */
+  hasQueuedHostNotification(topicId: string, rootId: number): boolean {
+    return !!queuedHostNotification(this.queue, topicId, rootId);
+  }
+
   /** 这个任务的验收是不是已经在跑或排着队 */
   hasReviewWake(taskId: string): boolean {
     const hit = (q: WakeRequest | undefined) => !!q?.review && q.taskId === taskId;
-    return hit(this.turn?.req) || this.queue.some(hit);
+    return hit(this.activeRequest ?? this.turn?.req) || this.queue.some(hit);
   }
 
   /** 排着或正在跑这个任务的（不是验收的）唤醒 */
   hasTaskWake(taskId: string): boolean {
     const hit = (q: WakeRequest | undefined) => !!q && !q.review && q.taskId === taskId;
-    return hit(this.turn?.req) || this.queue.some(hit);
+    return hit(this.activeRequest ?? this.turn?.req) || this.queue.some(hit);
   }
 
   /** 这一轮有个请求开始等你批准：返回这一轮的记号，批完时交回 approvalClosed */
@@ -498,6 +479,7 @@ export class MemberRunner {
 
   setPaused(paused: boolean): void {
     this.paused = paused;
+    this.host.store.setSetting("memberPaused:" + this.member.id, paused);
     this.updateRuntime();
     if (!paused) this.pumping = this.pump();
   }
@@ -645,8 +627,10 @@ export class MemberRunner {
       const triggers = triggersOf(req)
         .map((id) => this.host.store.getEvent(id))
         .filter((e): e is GroupEvent => !!e && e.groupId === m.groupId && e.topicId === req.topicId);
-      // 另一条主持人请求即使进入当前摘要，也不能因此吞掉它自己的排队唤醒。
-      const relevant = events.filter((e) => !(e.kind === "message" && e.memberId && e.memberId === group.hostMemberId &&
+      // 后台轮次不能把排队中的用户请求标成已答复。用户消息之间仍可在同一轮处理。
+      const userTurn = isPlainMessageWake(req) && triggers.some(e => e.kind === "message" && e.memberId === null);
+      const relevant = events.filter((e) => !(e.kind === "message" &&
+        (e.memberId === null ? !userTurn : e.memberId === group.hostMemberId) &&
         (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
       const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)), group.userMessageCap ?? DEFAULT_USER_MESSAGE_CAP);
@@ -679,6 +663,12 @@ export class MemberRunner {
         topicScope: (() => { const t = this.host.topic(req.topicId); return t ? topicScope(t, m.id, (id) => this.host.nameOf(id)) : undefined; })(),
         workspaceNote: ws.note,
       });
+      // Claim only after all asynchronous preparation. A stale assignment cannot reach the model.
+      if (this.closing || this.disposed || this.host.group(m.groupId).frozen) return 0;
+      if (req.dispatchId) {
+        if (!this.host.store.claimDispatch(req.dispatchId, !!req.claimed)) return 0;
+        req.claimed = true;
+      }
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
       this.turn = { req, promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
@@ -1027,6 +1017,8 @@ export class MemberRunner {
     }
 
     this.turnScope = null;
+    // 收尾回调可能为同一任务安排重试，此时本轮已不再占用该任务。
+    this.activeRequest = undefined;
     // 工作区快照和 diff 卡都生成后再交给验收人或下一位负责人。
     if (!this.disposed) for (const run of t.afterWork ?? []) run();
     // 为任务叫醒的一轮超时或出错：任务还挂着「进行中」，交给 Hub 提醒或再叫一次（你手动打断的不算）
@@ -1581,6 +1573,7 @@ export class MemberRunner {
   /** 急停：清空队列并打断正在跑的这一轮（等待中的自动重试也作废） */
   async stop(): Promise<void> {
     this.stopSeq++;
+    if (!this.closing && this.activeRequest?.dispatchId) this.host.store.removeDispatch(this.activeRequest.dispatchId);
     this.dropQueue(() => true);
     this.requeueCurrent = false;
     this.updateRuntime();

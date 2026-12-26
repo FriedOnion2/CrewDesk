@@ -36,7 +36,19 @@ export interface MemberState {
   handoff?: { note: string; at: number; ratio: number };
 }
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
+
+export interface TaskDispatch {
+  id: number;
+  taskId: string;
+  memberId: string;
+  review: number;
+  queuedAt: number;
+  started: number;
+  reason: string | null;
+  rootId: number | null;
+  hops: number;
+}
 
 // 部分索引与查询共用条件。这里只粗筛，过期时间、展示等仍由 Hub 判断。
 const notices = "kind IN ('message','system','task_update')";
@@ -84,6 +96,18 @@ export class Store {
       CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, group_id TEXT NOT NULL, json TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS task_dispatch (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        taskId TEXT UNIQUE NOT NULL, groupId TEXT NOT NULL, memberId TEXT NOT NULL,
+        review INTEGER NOT NULL, queuedAt INTEGER NOT NULL, started INTEGER NOT NULL DEFAULT 0,
+        reason TEXT, rootId INTEGER, hops INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE INDEX IF NOT EXISTS dispatch_group ON task_dispatch(groupId,id);
+      -- Older versions resumed open reviews, but todo alone never implied an unsent assignment.
+      INSERT OR IGNORE INTO task_dispatch(taskId,groupId,memberId,review,queuedAt)
+        SELECT id, group_id, json_extract(json,'$.reviewerId'), 1, created_at FROM tasks
+        WHERE json_extract(json,'$.status')='review' AND json_extract(json,'$.reviewerId') IS NOT NULL
+        ORDER BY created_at;
       CREATE TABLE IF NOT EXISTS roles (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, json TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS member_state (member_id TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -203,10 +227,61 @@ export class Store {
     return this.all<Member>("members", "WHERE group_id = ?", groupId).map(withRoleIds);
   }
 
-  saveTask(t: Task): Task {
-    this.put("tasks", t, t.groupId);
-    return t;
+  /** Commit a task transition and its delivery intent together. A new id fences stale runners. */
+  saveTask(t: Task, dispatchOwner = false): Task {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = this.getTask(t.id);
+      this.put("tasks", t, t.groupId);
+      const review = t.status === "review" && !!t.reviewerId;
+      const member = review ? t.reviewerId : t.ownerId;
+      if (!member || t.cancelled || t.proposed || t.waitingForDeps || t.status === "done") {
+        this.db.prepare("DELETE FROM task_dispatch WHERE taskId=?").run(t.id);
+      } else {
+        this.db.prepare("DELETE FROM task_dispatch WHERE taskId=? AND (memberId<>? OR review<>?)")
+          .run(t.id, member, Number(review));
+        if (review ? previous?.status !== "review" || previous.reviewerId !== member : dispatchOwner) {
+          this.queueDispatch(t, member, review);
+        } else if (!review && previous?.status !== t.status && (t.status === "blocked" || t.status === "doing")) {
+          this.db.prepare("DELETE FROM task_dispatch WHERE taskId=? AND started=0").run(t.id);
+        }
+      }
+      this.db.exec("COMMIT");
+      return t;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
+
+  queueDispatch(t: Task, member: string, review: boolean): void {
+    this.db.prepare("INSERT OR REPLACE INTO task_dispatch(taskId,groupId,memberId,review,queuedAt) VALUES (?,?,?,?,?)")
+      .run(t.id, t.groupId, member, Number(review), Date.now());
+  }
+
+  dispatches(groupId: string): TaskDispatch[] {
+    return this.db.prepare("SELECT * FROM task_dispatch WHERE groupId=? ORDER BY id").all(groupId) as unknown as TaskDispatch[];
+  }
+
+  prepareDispatch(taskId: string, member: string, review: boolean, reason: string, rootId: number | null, hops: number): TaskDispatch | undefined {
+    return this.db.prepare(`UPDATE task_dispatch SET reason=?,rootId=?,hops=?
+      WHERE taskId=? AND memberId=? AND review=? AND started=0 RETURNING *`)
+      .get(reason, rootId, hops, taskId, member, Number(review)) as unknown as TaskDispatch | undefined;
+  }
+
+  claimDispatch(id: number, retry: boolean): boolean {
+    return this.db.prepare("UPDATE task_dispatch SET started=1 WHERE id=? AND started=?")
+      .run(id, Number(retry)).changes === 1;
+  }
+
+  removeDispatch(id: number): void {
+    this.db.prepare("DELETE FROM task_dispatch WHERE id=?").run(id);
+  }
+
+  clearDispatches(groupId: string): void {
+    this.db.prepare("DELETE FROM task_dispatch WHERE groupId=?").run(groupId);
+  }
+
   getTask(id: string): Task | undefined {
     return this.one<Task>("tasks", id);
   }

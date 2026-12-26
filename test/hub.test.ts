@@ -634,7 +634,12 @@ test("任务通知合并：完成与卡住状态快速变化时合并给主持�
     assert.equal(group.wakeHostOnTaskDone, true, "有主持人的新群默认打开");
     await hub.sendMessage(group.id, topicId, "做个 hello");
     await waitFor(() => hostWakes() >= 1, 10000, "主持人收到任务状态通知");
-    await new Promise((r) => setTimeout(r, 300));
+    await waitFor(() => {
+      const updates = events.filter(e => e.kind === "task_update");
+      const last = updates.at(-1);
+      return !!last && events.some(e => e.kind === "message" && (e.payload as MessagePayload).text === "好") &&
+        events.some(e => e.kind === "message" && (e.payload as MessagePayload).replyTo?.includes(last.id));
+    }, 10000, "已处理最后一次状态变化");
     assert.ok(hostWakes() < 3, "排队期间的多条状态通知合并为更少的主持人唤醒");
 
     // 关掉后不叫
@@ -828,6 +833,8 @@ test("重复唤醒：排队时已经在上一轮提示里看过的 @ 不再跑�
     c.say("好");
   });
   a2.scripts.set("Neon", async (c) => {
+    // 先让 Astra 读完首轮提示，否则两条消息可能在首轮就已经送达。
+    await waitFor(() => turns2 === 1, 8000, "Astra 已进入首轮");
     await c.tool("post_message", { text: "@Astra 先看接口" });
     await c.tool("post_message", { text: "@Astra 再看文档" });
   });
@@ -2079,4 +2086,180 @@ test("你的长消息超过上限：唤醒提示里留开头和结尾，中间�
     await waitFor(() => adapter.log.prompts.length === 2);
     assert.ok(adapter.log.prompts[1]!.prompt.includes(text.replace("开头", "再来")));
   } finally { await hub.close(); }
+});
+
+test("主持人暂停时同链四条任务通知只占一轮，最后的阻塞原因仍能送达", async () => {
+  const adapter = new FakeAdapter();
+  let finished = false;
+  adapter.scripts.set("Sonnet", async (c) => {
+    if (c.prompt.includes("用户在")) {
+      await hub.pauseMember(idOf("Sonnet"), true);
+      await c.tool("create_task", { title: "检查交付", owner: "Astra" });
+    }
+    c.say("好");
+  });
+  adapter.scripts.set("Astra", async (c) => {
+    for (const [i, status] of ["done", "blocked", "done", "blocked"].entries())
+      await c.tool("update_task", { taskId: "T-1", status, note: "状态记录" + i });
+    finished = true;
+    c.say("好");
+  });
+  const { hub, group, topicId, idOf } = await setup([draft("Sonnet", { roleIds: ["host"] }), draft("Astra")], { adapter, hostIndex: 0, dispatchMode: "auto" });
+  try {
+    await hub.sendMessage(group.id, topicId, "开始检查");
+    await waitFor(() => finished, 10000, "四次状态变化");
+    await hub.pauseMember(idOf("Sonnet"), false);
+    await waitFor(() => adapter.promptsOf("Sonnet").length >= 2, 10000, "合并通知");
+    const reason = adapter.promptsOf("Sonnet")[1]!.split("[这次叫你]").at(-1)!;
+    for (let i = 0; i < 4; i++) assert.ok(reason.includes("状态记录" + i), "缺少通知 " + i);
+  } finally {
+    await hub.close();
+  }
+});
+
+test("后台任务等待账号名额时收到用户点名，不能代替用户轮次标记已回复", async () => {
+  const adapter = new FakeAdapter();
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  adapter.scripts.set("Busy", async c => { await gate; c.say("完成"); });
+  adapter.scripts.set("Astra", async c => { c.say("收到"); });
+  const { hub, group, topicId, idOf } = await setup([draft("Busy"), draft("Astra")], { adapter, maxConcurrent: 1, useGit: false });
+  try {
+    await hub.sendMessage(group.id, topicId, "@Busy 占用名额");
+    await waitFor(() => adapter.promptsOf("Busy").length === 1);
+    await hub.createTask(group.id, { topicId, title: "后台工作", ownerId: idOf("Astra"), acceptance: "", scopeGlobs: [] });
+    await hub.sendMessage(group.id, topicId, "@Astra 请单独回复");
+    release();
+    await waitFor(() => adapter.promptsOf("Astra").length === 2);
+    const [task, user] = adapter.promptsOf("Astra");
+    assert.doesNotMatch(task!, /请单独回复/);
+    assert.match(user!, /请单独回复/);
+  } finally {
+    release();
+    await hub.close();
+  }
+});
+
+async function reopenQueue(dbPath: string, adapter: FakeAdapter) {
+  const hub = new Hub({ dbPath, adapters: [adapter], modelsFile: join(tmp("awg-queue-models-"), "m.json"), watchModels: false });
+  await hub.start();
+  return hub;
+}
+
+test("持久派工：暂停和顺序跨重启保留，取消、撤队、改派不会送到旧成员", async () => {
+  const dbPath = join(tmp("awg-queue-"), "hub.db");
+  const { hub, adapter, group, topicId, idOf } = await setup([draft("A"), draft("B")], { dbPath, useGit: false });
+  const a = idOf("A"), b = idOf("B");
+  const create = (title: string) => hub.createTask(group.id, { topicId, title, ownerId: a, acceptance: "", scopeGlobs: [] });
+  await hub.pauseMember(a, true);
+  await hub.pauseMember(b, true);
+  const drop = await create("撤销排队");
+  const seq = (await hub.getSnapshot(group.id)).runtimes.find(r => r.memberId === a)!.queue![0]!.seq;
+  await hub.cancelQueued(a, seq);
+  assert.equal(hub.store.getTask(drop.id)?.status, "todo");
+  const first = await create("第一张");
+  await hub.cancelTask((await create("取消任务")).id);
+  const moved = await create("换人");
+  await hub.updateTask(moved.id, { ownerId: b });
+  const last = await create("第二张");
+  const rows = hub.store.dispatches(group.id);
+  assert.deepEqual(rows.map(d => d.taskId), [first.id, moved.id, last.id]);
+  await hub.close();
+  const again = await reopenQueue(dbPath, adapter);
+  try {
+    const snap = await again.getSnapshot(group.id);
+    assert.equal(snap.runtimes.find(r => r.memberId === a)?.paused, true);
+    assert.equal(snap.runtimes.find(r => r.memberId === a)?.queued, 2);
+    assert.equal(snap.runtimes.find(r => r.memberId === b)?.queued, 1);
+    assert.deepEqual(again.store.dispatches(group.id), rows);
+    await again.pauseMember(a, false);
+    await again.pauseMember(b, false);
+    await waitFor(() => !again.store.dispatches(group.id).length);
+    assert.deepEqual(adapter.promptsOf("A").map(p => p.split("[这次叫你]").at(-1)!.includes("第一张")), [true, false]);
+    assert.match(adapter.promptsOf("B")[0]!.split("[这次叫你]").at(-1)!, /换人/);
+  } finally { await again.close(); }
+  const fresh = new FakeAdapter();
+  const twice = await reopenQueue(dbPath, fresh);
+  try {
+    assert.deepEqual(twice.store.dispatches(group.id), []);
+    assert.equal(fresh.log.starts.length, 0);
+  } finally { await twice.close(); }
+});
+
+test("持久派工：模拟写卡后崩溃、领取后崩溃及重复领取", async () => {
+  const dbPath = join(tmp("awg-crash-"), "hub.db");
+  const { hub, adapter, group, topicId, idOf } = await setup([draft("Maker")], { dbPath, useGit: false });
+  const base = await hub.createTask(group.id, { topicId, title: "待分配", ownerId: null, acceptance: "", scopeGlobs: [] });
+  const task = { ...base, ownerId: idOf("Maker") };
+  hub.store.saveTask(task, true);
+  const interrupted = { ...task, id: "interrupted", code: "T-2", title: "已发送" };
+  hub.store.saveTask(interrupted, true);
+  const id = hub.store.dispatches(group.id)[1]!.id;
+  assert.ok(hub.store.claimDispatch(id, false));
+  assert.equal(hub.store.claimDispatch(id, false), false);
+  await hub.close();
+  const again = await reopenQueue(dbPath, adapter);
+  try {
+    await waitFor(() => !again.store.dispatches(group.id).length);
+    assert.equal(adapter.promptsOf("Maker").length, 1);
+    assert.match(adapter.promptsOf("Maker")[0]!.split("[这次叫你]").at(-1)!, /恢复未送达的派工/);
+    assert.ok(again.store.listEvents(group.id, { kinds: ["system"] }).some(e => /T-2.*未自动重跑/.test((e.payload as {text:string}).text)));
+  } finally { await again.close(); }
+});
+
+test("持久派工：急停后重启和解冻不复活已清空的普通派工", async () => {
+  const dbPath = join(tmp("awg-stop-"), "hub.db");
+  const { hub, adapter, group, topicId, idOf } = await setup([draft("Maker")], { dbPath, useGit: false });
+  const ownerId = idOf("Maker");
+  await hub.pauseMember(ownerId, true);
+  await hub.createTask(group.id, { topicId, title: "取消派工", ownerId, acceptance: "", scopeGlobs: [] });
+  await hub.emergencyStop(group.id);
+  await hub.close();
+  const again = await reopenQueue(dbPath, adapter);
+  try {
+    await again.unfreeze(group.id);
+    await again.pauseMember(ownerId, false);
+    assert.deepEqual(again.store.dispatches(group.id), []);
+    assert.equal((await again.getSnapshot(group.id)).runtimes[0]!.queued, 0);
+    assert.equal(adapter.log.starts.length, 0);
+  } finally { await again.close(); }
+});
+
+test("持久派工：派工写入失败时任务卡也回滚，旧领取编号不能抢走改派后的任务", async () => {
+  const dbPath = join(tmp("awg-atomic-"), "hub.db");
+  const { hub, group, topicId, idOf } = await setup([draft("A"), draft("B")], { dbPath, useGit: false });
+  const db = new DatabaseSync(dbPath);
+  try {
+    const base = await hub.createTask(group.id, { topicId, title: "原子写入", ownerId: null, acceptance: "", scopeGlobs: [] });
+    const assigned = { ...base, ownerId: idOf("A") };
+    db.exec("CREATE TRIGGER reject_dispatch BEFORE INSERT ON task_dispatch BEGIN SELECT RAISE(ABORT,'forced failure'); END");
+    assert.throws(() => hub.store.saveTask(assigned, true), /forced failure/);
+    assert.equal(hub.store.getTask(base.id)!.ownerId, null);
+    db.exec("DROP TRIGGER reject_dispatch");
+    hub.store.saveTask(assigned, true);
+    const old = hub.store.dispatches(group.id)[0]!;
+    hub.store.saveTask({ ...assigned, ownerId: idOf("B") }, true);
+    assert.equal(hub.store.claimDispatch(old.id, false), false);
+    hub.store.removeDispatch(old.id);
+    assert.deepEqual(hub.store.dispatches(group.id).map(d => d.memberId), [idOf("B")]);
+  } finally {
+    db.close();
+    await hub.close();
+  }
+});
+
+test("持久派工：旧库只迁移待验收，不把历史待办全部发给模型", async () => {
+  const dbPath = join(tmp("awg-migrate-"), "hub.db");
+  const { hub, group, topicId, idOf } = await setup([draft("A"), draft("B")], { dbPath, useGit: false });
+  const task = await hub.createTask(group.id, { topicId, title: "旧卡", ownerId: null, acceptance: "", scopeGlobs: [] });
+  hub.store.saveTask({ ...task, ownerId: idOf("A") });
+  hub.store.saveTask({ ...task, id: "old-review", ownerId: idOf("A"), reviewerId: idOf("B"), status: "review" });
+  await hub.close();
+  const db = new DatabaseSync(dbPath);
+  db.exec("DROP TABLE task_dispatch; PRAGMA user_version=7");
+  db.close();
+  const upgraded = new Store(dbPath);
+  try {
+    assert.deepEqual(upgraded.dispatches(group.id).map(d => [d.taskId, d.memberId]), [["old-review", idOf("B")]]);
+  } finally { upgraded.close(); }
 });
