@@ -69,6 +69,7 @@ import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
 import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
+import { specMatches } from "./spec-search.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
 import { collectMilestones } from "../shared/milestones.js";
@@ -322,11 +323,13 @@ export class Hub implements HubApi, RunnerHost {
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
-      readSpec: async (who, offset, version) => {
+      readSpec: async (who, offset, version, query, checkOnly) => {
         const group = this.group(this.runnerOf(who).member.groupId);
         const source = readSpec(group.rootDir);
         const hash = specVersion(source);
+        if (checkOnly) return { version: hash, length: source.length };
         if (offset && version !== hash) throw new Error("SPEC 已变化或缺少版本，请从头读取");
+        if (query !== undefined) return { version: hash, ...specMatches(source, query, offset) };
         let end = offset + FULL_EVENT_CHARS;
         if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1]!)) end--;
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };

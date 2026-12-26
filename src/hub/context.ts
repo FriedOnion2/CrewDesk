@@ -226,7 +226,7 @@ export function buildWakePrompt(c: WakeContext): string {
     `[角色卡]\n${c.roleCard}`,
     c.includeFullSpec
       ? `[SPEC.md]\n${specForPrompt(c.spec)}`
-      : `[SPEC.md]\n项目规格文件位于工作区根目录。为节省上下文，本轮没有自动载入全文。只有任务确实依赖项目约定时才用 read_spec 读取相关部分；没读到的内容不得声称已核实。任务卡验收条件和用户本轮指令优先。`,
+      : `[SPEC.md]\n根目录规格未载入。按需用 read_spec(query=关键词) 查原文，checkOnly=true 查版本，必要时无参读全文。未读勿称核实。本轮用户指令和验收条件优先。`,
     ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
     ...(c.handoffNote ? [`[交接摘要] 你的上下文快满了，Hub 给你开了新会话。下面是你在旧会话结束前写的交接摘要，先据此接上工作，细节不清楚时用 read_history / search_history 查。\n${c.handoffNote}`] : []),
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
@@ -246,9 +246,17 @@ export function buildWakePrompt(c: WakeContext): string {
   if (c.topicScope) parts.push(`[话题] ${c.topicScope}`);
   parts.push(`[工作目录] ${c.workspaceNote}`);
   if (c.now) parts.push(`[现在] ${c.now}`);
-  parts.push(`[这次叫你] ${c.reason}`);
+  // Keep the task card authoritative when the dispatch repeats its exact acceptance text.
+  let reason = c.reason;
+  for (const t of c.tasks) {
+    if (t.acceptance) {
+      const label = t.code + "「" + t.title + "」";
+      reason = reason.replace(label + "，验收条件：" + t.acceptance + "。开工时", () => label + "。开工时");
+    }
+  }
+  parts.push(`[这次叫你] ${reason}`);
   parts.push(
-    `[规则] SPEC.md 和 P0 以本轮为准，历史旧版仅供追溯。干活途中用 post_message 汇报关键进展；产物用 share_artifact；${permissionRule(c.member)}；任务状态变了用 update_task。要叫别的成员就在 post_message 里 @ 它（只在确实需要时，叫醒一次要读完整个上下文）；只是告知、确认收到、通报结果而不需要对方回话时，把名字写进 post_message 的 cc（知会，不叫醒），别 @；要用户拍板、回答或动手时在 post_message 里 @用户（会进他的「等你处理」并弹通知），别只在正文里问；要等外部长任务就用 schedule_wake 约时间回来，别在这一轮里等；要找以前说过的事（决议、约定、路径、报错）用 search_history 按关键词搜；你最后没用 post_message 时 Hub 会代发你的最后回答，但代发里的 @ 不会叫醒人。这次叫醒你但确实没什么要补充的（没人等你回话，也没有新进展），最后只回「[不发言]」，Hub 就什么都不发；有人 @ 你问话时要回。`,
+    `[规则] SPEC.md 和 P0 以本轮为准。用 post_message 报关键进展，share_artifact 交产物，update_task 改状态；${permissionRule(c.member)}。仅需对方行动时 @；否则把名字写进 post_message 的 cc（知会，不叫醒）。需用户决定或操作时在 post_message 里 @用户。长等待用 schedule_wake，查旧事用 search_history。按需分段读文件和日志，避免重复输出。未 post_message 则代发最终回答（@ 不唤醒）。无人等答且无新进展只回「[不发言]」，被问必答。`,
   );
   return parts.join("\n\n");
 }
@@ -262,7 +270,7 @@ export function verifyPrompt(prompt: string, expected: TeamNote[], roleCard: str
     `[角色卡]\n${roleCard}`,
     full
       ? `[SPEC.md]\n${spec}`
-      : `[SPEC.md]\n项目规格文件位于工作区根目录。为节省上下文，本轮没有自动载入全文。只有任务确实依赖项目约定时才用 read_spec 读取相关部分；没读到的内容不得声称已核实。任务卡验收条件和用户本轮指令优先。`,
+      : `[SPEC.md]\n根目录规格未载入。按需用 read_spec(query=关键词) 查原文，checkOnly=true 查版本，必要时无参读全文。未读勿称核实。本轮用户指令和验收条件优先。`,
   ].join("\n\n") + "\n\n";
   if (!prompt.startsWith(prefix) || expected.some((n) => !block.includes(n.text))) throw new Error("核心规则、角色卡或 SPEC.md 校验不通过");
   return full && spec ? { start: prefix.length - 2 - spec.length, length: spec.length } : undefined;

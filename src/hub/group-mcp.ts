@@ -45,7 +45,7 @@ export interface GroupBackend {
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
-  readSpec?(who: Identity, offset: number, version?: string): Promise<unknown>;
+  readSpec?(who: Identity, offset: number, version?: string, query?: string, checkOnly?: boolean): Promise<unknown>;
   /** 负责「压缩 SPEC.md」的成员交压缩稿：Hub 检查后写入 */
   compactSpec?(who: Identity, args: { version: string; spec: string; archive: string; reason?: string }): Promise<string>;
   readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number): Promise<unknown>;
@@ -318,11 +318,12 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_spec",
-    description: "读当前群 SPEC.md 原文。首次无需参数，后续传返回的 version 和 offset=nextOffset，直到 nextOffset 为空。",
-    shape: { offset: z.number().int().min(0).optional(), version: z.string().optional() },
-    run: async (b, who, { offset, version }: { offset?: number; version?: string }) => {
+    description: "查 SPEC.md。query 精确查关键词及前后文，checkOnly=true 只查版本。无参数读全文首页。翻页保持 query，传 version 和 offset=nextOffset 至空。",
+    shape: { offset: z.number().int().min(0).optional(), version: z.string().optional(),
+      query: z.string().min(1).max(200).optional(), checkOnly: z.boolean().optional() },
+    run: async (b, who, { offset, version, query, checkOnly }: { offset?: number; version?: string; query?: string; checkOnly?: boolean }) => {
       if (!b.readSpec) throw new Error("当前环境没有 SPEC");
-      return JSON.stringify(await b.readSpec(who, offset ?? 0, version));
+      return JSON.stringify(await b.readSpec(who, offset ?? 0, version, query, checkOnly));
     },
   },
   {

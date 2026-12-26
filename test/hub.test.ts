@@ -2263,3 +2263,45 @@ test("持久派工：旧库只迁移待验收，不把历史待办全部发给�
     assert.deepEqual(upgraded.dispatches(group.id).map(d => [d.taskId, d.memberId]), [["old-review", idOf("B")]]);
   } finally { upgraded.close(); }
 });
+
+test("SPEC 按关键词和版本读取，翻页不丢匹配且拒绝过期游标", async () => {
+  const { hub, group, adapter, topicId } = await setup([draft("Agent")], { useGit: false });
+  const path = join(group.rootDir, "SPEC.md");
+  const source = ("🙂".repeat(91) + "检索词" + "甲".repeat(301)).repeat(5);
+  let result: any;
+  adapter.scripts.set("Agent", async c => {
+    const info = JSON.parse(await c.tool("read_spec", { checkOnly: true }));
+    const first = JSON.parse(await c.tool("read_spec", { query: "检索词" }));
+    const args = { query: "检索词", version: first.version, offset: first.nextOffset };
+    const last = JSON.parse(await c.tool("read_spec", args));
+    writeFileSync(path, source + "变化");
+    result = { info, first, last, stale: await c.tool("read_spec", args) };
+  });
+  try {
+    writeFileSync(path, source);
+    await hub.sendMessage(group.id, topicId, "@Agent 按需读取");
+    await waitFor(() => !!result);
+    const { info, first, last, stale } = result;
+    assert.deepEqual(info, { version: first.version, length: source.length });
+    assert.equal(first.matches.length, 4);
+    assert.equal(last.matches.length, 1);
+    assert.equal(last.nextOffset, null);
+    for (const { start, text } of [...first.matches, ...last.matches]) {
+      assert.equal(text, source.slice(start, start + text.length));
+      assert.match(text, /检索词/);
+      assert.ok(text.length <= 245);
+    }
+    assert.match(stale, /已变化/);
+  } finally { await hub.close(); }
+});
+
+test("派工提示只保留一次完全相同的验收条件", async () => {
+  const { hub, group, topicId, adapter, idOf } = await setup([draft("Agent")], { useGit: false });
+  try {
+    await hub.createTask(group.id, { topicId, title: "核对", ownerId: idOf("Agent"), acceptance: "逐项核对数据字典", scopeGlobs: [] });
+    await waitFor(() => adapter.promptsOf("Agent").length === 1);
+    const prompt = adapter.promptsOf("Agent")[0]!;
+    assert.equal(prompt.split("逐项核对数据字典").length, 2);
+    assert.match(prompt, /用户派给你一个任务.*核对.*doing/);
+  } finally { await hub.close(); }
+});
