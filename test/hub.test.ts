@@ -204,10 +204,12 @@ test("审批：CLI 权限请求和 request_approval 都变成审批卡，批复�
   try {
     await hub.sendMessage(group.id, topicId, "@Sol 清理一下");
     await waitFor(() => events.some((e) => e.kind === "approval"), 8000, "CLI 审批卡");
+    assert.match(hub.updateBlocker() ?? "", /审批/);
     const cli = events.find((e) => e.kind === "approval")!;
     assert.equal((cli.payload as ApprovalPayload).source, "cli");
     await hub.decideApproval(cli.id, "deny");
     await waitFor(() => events.filter((e) => e.kind === "approval").length === 2, 8000, "MCP 审批卡");
+    assert.match(hub.updateBlocker() ?? "", /审批/);
     const mcp = events.filter((e) => e.kind === "approval")[1]!;
     assert.equal((mcp.payload as ApprovalPayload).source, "mcp");
     await hub.decideApproval(mcp.id, "allow");
@@ -2477,4 +2479,29 @@ test("topic memory searches prior user requests without a task and excludes new 
     assert.equal(parsed.semantic,false);
     assert.deepEqual(parsed.facts.map((f:{id:number})=>f.id),[allowed.id]);
   } finally {await hub.close();}
+});
+
+test("升级等待暂停队列、正在执行的轮次和临近唤醒，远期唤醒可以跨重启",async()=>{
+  const {hub,adapter,group,idOf,topicId}=await setup([draft("Astra")],{useGit:false});
+  let resume!:()=>void;
+  const hold=new Promise<void>(resolve=>{resume=resolve});
+  let entered=false;
+  adapter.scripts.set("Astra",async c=>{
+    entered=true;
+    await hold;
+    await c.tool("schedule_wake",{minutes:10,note:"回看"});
+    c.say("ok");
+  });
+  try {
+    assert.equal(hub.updateBlocker(),undefined);
+    await hub.pauseMember(idOf("Astra"),true);
+    await hub.sendMessage(group.id,topicId,"@Astra 开始");
+    assert.ok(hub.updateBlocker());
+    await hub.pauseMember(idOf("Astra"),false);
+    await waitFor(()=>entered);
+    assert.ok(hub.updateBlocker());
+    resume();
+    await waitFor(()=>hub.store.getMemberState(idOf("Astra")).turns===1 && !hub.updateBlocker());
+    assert.match(hub.updateBlocker(Date.now()+9*60000) ?? "",/定时/);
+  } finally {resume(); await hub.close();}
 });

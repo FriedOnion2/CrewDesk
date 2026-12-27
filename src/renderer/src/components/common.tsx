@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { MemberRuntime, UpdateNotice } from "../../../shared/types.js";
+import type { MemberRuntime, UpdateNotice, InstallState } from "../../../shared/types.js";
 import { bridge } from "../bridge";
 import { getState, useApp } from "../store";
 import { cx, providerFamily, STATE_LABEL, STATE_TONE, VENDOR_SHORT, type VendorFamily } from "../util";
@@ -172,11 +172,29 @@ export function UpdateNotices() {
   useEffect(() => {
     bridge.checkUpdates().then(setNotices, () => setNotices([]));
   }, []);
-  if (!notices.length) return null;
+  const [install, setInstall] = useState<InstallState>({phase:"idle"});
+  useEffect(() => {
+    let live = true;
+    const off = bridge.onInstallState(s => { live = false; setInstall(s); });
+    void bridge.getInstallState().then(s => { if (live) setInstall(s); });
+    return () => { live = false; off(); };
+  }, []);
+  if (!notices.length && install.phase === "idle") return null;
   const close = (id: string) => setNotices((ns) => ns.filter((n) => n.id !== id));
   return (
     <div className="update-notices" aria-live="polite">
-      {notices.map((n) => (
+      {install.phase !== "idle" && (
+        <div className="update-notice" role="status">
+          <div className="update-body">
+            <strong>{tr("群匠更新", "CrewDesk update")} v{install.version}</strong>
+            <p>{install.phase === "downloading" ? tr(`正在下载 ${install.percent}% · 空闲后自动重启`, `Downloading ${install.percent}% · Restarts when idle`) : install.message}</p>
+            {install.phase !== "installing" && <button className="btn sm" onClick={() => void bridge.cancelUpdate()}>
+              {install.phase === "error" ? tr("关闭","Dismiss") : tr("取消更新","Cancel update")}
+            </button>}
+          </div>
+        </div>
+      )}
+      {notices.filter(n => install.phase === "idle" || !n.id.startsWith("app-")).map((n) => (
         <div key={n.id} className="update-notice" role="status">
           <span className="update-ico">
             <IInfo size={15} />
@@ -195,8 +213,11 @@ export function UpdateNotices() {
                 {copied === n.id ? <ICheck size={13} /> : <ICopy size={13} />}
               </button>
             )}
+            {n.id.startsWith("app-") && <button className="btn sm primary" onClick={() => void bridge.installUpdate(n.id.slice(4))}>
+              {tr("一键更新 · 空闲后重启","Update & restart when idle")}
+            </button>}
             {n.action && (
-              <button className="btn sm primary" onClick={() => void bridge.openReleasePage(n.action!.url)}>
+              <button className="btn sm" onClick={() => void bridge.openReleasePage(n.action!.url)}>
                 {n.action.label}
               </button>
             )}

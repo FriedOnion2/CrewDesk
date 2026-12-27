@@ -599,6 +599,28 @@ export class Hub implements HubApi, RunnerHost {
     }
   }
 
+  /** Check all groups synchronously, immediately before committing an app update. */
+  updateBlocker(now = Date.now()): string | undefined {
+    if (this.approvalTurns.size || this.cliApprovals.size || this.mcpApprovals.size)
+      return tr("等待审批完成", "Waiting for approvals");
+    for (const r of this.runners.values()) {
+      if (r.busy || r.runtime.queued) return tr("等待所有成员和队列空闲", "Waiting for members and queues");
+    }
+    if (this.collects.size || this.deferredWakes.size || this.consensusChecks.size)
+      return tr("等待协作和补叫完成", "Waiting for collaboration to finish");
+    for (const g of this.store.listGroups()) {
+      if (g.status !== "active") continue;
+      if (this.store.dispatches(g.id).length) return tr("等待任务派发完成", "Waiting for task dispatch");
+      if (this.store.listDiscussions(g.id).some(d => d.status === "running" || d.status === "concluding"))
+        return tr("等待讨论结束", "Waiting for discussions");
+    }
+    for (const wake of Object.values(this.loadScheduledWakes())) {
+      if (this.wakeTimers.has(wake.memberId) && wake.at <= now + 90_000)
+        return tr("等待即将到点的定时任务", "Waiting for an imminent scheduled wake");
+    }
+    return undefined;
+  }
+
   async close(): Promise<void> {
     for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();

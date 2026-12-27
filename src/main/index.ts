@@ -13,6 +13,7 @@ import { Hub } from "../hub/hub.js";
 import { checkForUpdates, checkRelease, isReleasePage } from "../hub/updates.js";
 import { getLang, isLang, setLang, tr, type Lang } from "../shared/i18n.js";
 import { THEME_MODES, type HubApi, type HubMethod, type HubUpdate, type ThemeMode } from "../shared/types.js";
+import { Installer } from "./installer.js";
 import { runLiveTest } from "./livetest.js";
 import { runSelfTest } from "./selftest.js";
 
@@ -148,6 +149,8 @@ function loadLang(): Lang {
 const windowBg = (): string => (nativeTheme.shouldUseDarkColors ? "#161719" : "#ffffff");
 
 let hub: Hub | undefined;
+let installer: Installer | undefined;
+let calls = 0;
 let win: BrowserWindow | undefined;
 /** 网页预览窗口（本机 dev server 之类），只开一个 */
 let previewWin: BrowserWindow | undefined;
@@ -404,6 +407,20 @@ async function main(): Promise<void> {
     },
   });
   await hub.start();
+  installer = new Installer({
+    current: app.getVersion(), data: DATA_DIR, packaged: app.isPackaged,
+    notify: state => { if (win && !win.isDestroyed()) win.webContents.send("aiwg:installState",state); },
+    blocker: () => calls || quitting || !hub ? tr("等待当前操作完成","Waiting for pending actions") : hub.updateBlocker(),
+    quit: () => app.quit(),
+  });
+  ipcMain.handle("aiwg:getInstallState", () => installer!.state);
+  ipcMain.handle("aiwg:installUpdate", (e,version:string) => {
+    if (!win || e.senderFrame !== win.webContents.mainFrame || quitting) throw Error("Main window required");
+    installer!.start(version);
+  });
+  ipcMain.handle("aiwg:cancelUpdate", e => {
+    if (win && e.senderFrame === win.webContents.mainFrame) installer!.cancel();
+  });
 
   ipcMain.handle("aiwg:call", async (_e, method: string, args: unknown[]) => {
     if (method.endsWith("ImportantRules") && (!win || _e.senderFrame !== win.webContents.mainFrame))
@@ -411,9 +428,14 @@ async function main(): Promise<void> {
     if (!hub) throw new Error(tr("Hub 还没启动", "The hub hasn't started yet"));
     if (!ALLOWED.has(method)) throw new Error(tr(`不允许调用 ${method}`, `Calling ${method} is not allowed`));
     const fn = (hub as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[method]!;
-    return fn.apply(hub, Array.isArray(args) ? args : []);
+    if (quitting) throw Error(tr("群匠正在退出", "CrewDesk is closing"));
+    calls++;
+    if (!/^(get|list|read|search|preview)/.test(method)) installer?.activity();
+    try { return await fn.apply(hub, Array.isArray(args) ? args : []); }
+    finally { calls--; }
   });
   hub.onUpdate((u) => {
+    if (u.type === "event" || (u.type === "runtime" && (u.runtime.queued || u.runtime.state === "running" || u.runtime.state === "starting"))) installer?.activity();
     if (u.type === "notify") showNotification(u);
     if (win && !win.isDestroyed()) win.webContents.send("aiwg:update", u);
   });
@@ -439,9 +461,11 @@ app.on("before-quit", (e) => {
   // 先停掉所有成员的子进程、关数据库，再退出
   e.preventDefault();
   quitting = true;
+  installer?.cancel();
   void hub
     .close()
-    .catch(() => undefined)
+    .then(() => installer?.afterClose())
+    .catch((err) => { if (installer?.state.phase === "installing") dialog.showErrorBox(tr("更新已中止","Update stopped"),String(err)); })
     .finally(() => app.quit());
 });
 

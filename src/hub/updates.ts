@@ -6,7 +6,7 @@ import type { UpdateNotice, ReleaseCheck } from "../shared/types.js";
 export const RELEASES_PAGE = "https://github.com/FriedOnion2/CrewDesk/releases";
 /** 仓库改名前的地址：GitHub 会跳到新仓库，老版本弹的卡片里还是它 */
 const LEGACY_RELEASES_PAGE = "https://github.com/FriedOnion2/ai-workgroup/releases";
-const LATEST_API = "https://api.github.com/repos/FriedOnion2/CrewDesk/releases/latest";
+export const LATEST_API = "https://api.github.com/repos/FriedOnion2/CrewDesk/releases/latest";
 
 /** 「去下载」只放行群匠自己的发布页 */
 export function isReleasePage(url: unknown): url is string {
@@ -43,6 +43,15 @@ async function appNotice(deps: UpdateCheckDeps): Promise<UpdateNotice | null> {
   };
 }
 
+export function stableVersion(tag: unknown): string {
+  return typeof tag === "string" && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/i.test(tag) ? tag.replace(/^v/i, "") : "";
+}
+
+export function releaseDifference(latest: string, version: string): number {
+  const current = version.split("+")[0]!;
+  return compareVersions(latest, current.split("-")[0]!) || (current.includes("-") ? 1 : 0);
+}
+
 export async function checkRelease(deps: UpdateCheckDeps): Promise<ReleaseCheck> {
   const error = (reason: "network" | "limit" | "unavailable"): ReleaseCheck => ({
     status: "error",
@@ -58,14 +67,10 @@ export async function checkRelease(deps: UpdateCheckDeps): Promise<ReleaseCheck>
       return error("limit");
     if (!res.ok) return error("unavailable");
     const rel = (await res.json()) as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
-    const latest =
-      typeof rel?.tag_name === "string" && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/i.test(rel.tag_name)
-        ? rel.tag_name.replace(/^v/i, "")
-        : "";
+    const latest = stableVersion(rel?.tag_name);
     if (!latest || rel.draft || rel.prerelease) return error("unavailable");
     const url = isReleasePage(rel.html_url) ? rel.html_url : RELEASES_PAGE;
-    const current = deps.appVersion.split("+")[0]!;
-    const diff = compareVersions(latest, current.split("-")[0]!) || (current.includes("-") ? 1 : 0);
+    const diff = releaseDifference(latest, deps.appVersion);
     return { status: diff > 0 ? "newer" : diff < 0 ? "ahead" : "current", latest, url };
   } catch (e) {
     return error(e instanceof SyntaxError ? "unavailable" : "network");

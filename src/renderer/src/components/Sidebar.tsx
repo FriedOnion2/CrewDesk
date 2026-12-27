@@ -177,13 +177,17 @@ function VersionButton() {
       <Modal title={tr("群匠版本", "CrewDesk version")} onClose={() => setOpen(false)}
         footer={<>
           <button className="btn" disabled={busy} onClick={() => void check()}>{tr("重新检查", "Check again")}</button>
-          {result && <button className="btn primary" onClick={() => void bridge.openReleasePage(result.url).catch(() => setFailed(true))}>
+          {result?.status === "newer" && <button className="btn primary" onClick={() => { setOpen(false); void bridge.installUpdate(result.latest); }}>
+            {tr("一键更新","Update now")}
+          </button>}
+          {result && <button className={result.status === "newer" ? "btn" : "btn primary"} onClick={() => void bridge.openReleasePage(result.url).catch(() => setFailed(true))}>
             {result.status === "newer" ? tr("前往 GitHub 下载", "Download on GitHub") : tr("打开发布页", "View releases")}
           </button>}
         </>}>
         <div className="version-row">{tr("本机版本", "Installed")} <code>v{version}</code></div>
         <div className="version-row">{tr("GitHub 最新正式版", "Latest on GitHub")} <code>{result && result.status !== "error" ? "v" + result.latest : "—"}</code></div>
         <p role="status" className="version-status">{message}</p>
+        {result?.status === "newer" && <p className="muted">{tr("下载并校验后，等待全部任务空闲再自动重启。保留数据与配置，重启前可取消。","Downloads and verifies the update, then restarts when all tasks are idle. Data and settings are kept. Cancel before restart.")}</p>}
         {failed && result && <p role="alert">{tr("未能打开浏览器，请访问 ", "Could not open browser. Visit ")}{result.url}</p>}
       </Modal>, document.body)}
   </>;
