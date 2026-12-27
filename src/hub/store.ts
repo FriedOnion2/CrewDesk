@@ -33,7 +33,7 @@ export interface MemberState {
    * 上下文过了阈值、Hub 已经换掉旧会话：下次唤醒按交接处理（补最近的话题消息、带上交接摘要），
    * 那一轮正常跑完再清掉。note 是成员在旧会话里写的交接摘要，没写成就是空串
    */
-  handoff?: { topicId?: string; note: string; at: number; ratio: number };
+  handoff?: { checkpoint?: { taskId:string; eventId:number; updatedAt:number }; topicId?: string; note: string; at: number; ratio: number };
 }
 
 const SCHEMA_VERSION = 8;
@@ -506,6 +506,11 @@ export class Store {
       ORDER BY id DESC LIMIT 301
     `).all(groupId, topicId, since, self) as unknown as EventRow[];
     return rows.reverse().map(toEvent);
+  }
+
+  *userSources(groupId: string, topicId: string): Generator<GroupEvent> {
+    const stmt = this.db.prepare("SELECT * FROM events WHERE group_id=? AND topic_id=? AND kind='message' AND member_id IS NULL ORDER BY id DESC");
+    for (const row of stmt.iterate(groupId, topicId)) yield toEvent(row as unknown as EventRow);
   }
 
   *taskSources(t: Task): Generator<GroupEvent> {

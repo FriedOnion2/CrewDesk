@@ -10,11 +10,9 @@ export function taskCodes(text: string): Set<string> {
   return new Set((text.match(/\bT-\d+\b/gi) ?? []).map(code => code.toUpperCase()));
 }
 
-/** Build a task view from original events. Recalled material is never copied into another store. */
-export function taskMemory(store: Store, task: Task, shown: ReadonlySet<number> = new Set(), memberId?: string) {
+/** One filter for automatic recall, manual retrieval and local embeddings. */
+export function* taskEvidence(store: Store, task: Task, memberId?: string, shown: ReadonlySet<number> = new Set()) {
   const { id, groupId, topicId, code } = task;
-  const facts: { id: number; kind: string; text: string }[] = [];
-  const remaining = { message: 2, task_update: 3, artifact: 2 };
   for (const event of store.taskSources(task)) {
     if (event.groupId !== groupId || event.topicId !== topicId) continue;
     let text: string;
@@ -34,6 +32,15 @@ export function taskMemory(store: Store, task: Task, shown: ReadonlySet<number> 
       if (a.supersededBy || (a.taskRef !== id && (a.taskRef || !taskCodes(a.title).has(code)))) continue;
       text = "产物：" + a.title + " " + (a.path || a.branch || "");
     } else continue;
+    yield { id: event.id, kind, text };
+  }
+}
+
+export function taskMemory(store: Store, task: Task, shown: ReadonlySet<number> = new Set(), memberId?: string) {
+  const facts: { id: number; kind: string; text: string }[] = [];
+  const remaining = { message: 2, task_update: 3, artifact: 2 };
+  for (const event of taskEvidence(store, task, memberId, shown)) {
+    const { kind, text } = event;
     // Count already visible sources, so older superseded decisions do not take their place.
     if (remaining[kind] > 0) {
       remaining[kind]--;
@@ -41,7 +48,7 @@ export function taskMemory(store: Store, task: Task, shown: ReadonlySet<number> 
     }
     if (!remaining.message && !remaining.artifact && !remaining.task_update) break;
   }
-  return { code, status: task.status, facts: facts.reverse() };
+  return { code:task.code, status: task.status, facts: facts.reverse() };
 }
 
 /** Only restore a specific task for a new session or explicit task switch. */

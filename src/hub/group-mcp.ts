@@ -42,13 +42,13 @@ export interface CreateTaskArgs {
 export interface GroupBackend {
   postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
-  updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string>;
+  updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; checkpoint?: boolean; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
   readSpec?(who: Identity, offset: number, version?: string, query?: string, checkOnly?: boolean): Promise<unknown>;
   /** 负责「压缩 SPEC.md」的成员交压缩稿：Hub 检查后写入 */
   compactSpec?(who: Identity, args: { version: string; spec: string; archive: string; reason?: string }): Promise<string>;
-  readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number, task?: string): Promise<unknown>;
+  readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number, task?: string, query?: string): Promise<unknown>;
   /** 按关键词或 #序号搜群记录（只搜它所在的话题），from 是成员名或「用户」 */
   searchHistory(who: Identity, query: string, opts: { from?: string; limit: number }): Promise<unknown>;
   createTask(who: Identity, args: CreateTaskArgs): Promise<string>;
@@ -301,13 +301,14 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "update_task",
-    description: "更新任务卡状态。长任务在阶段变化时用 note 记录已验证结果、路径和下一步，供新会话续做。taskId 用任务 id 或编号（如 T-3）。指定验收人时，负责人用 review 和 note 提交证据，验收人用 done 或 blocked 和 note 给结论。",
+    description: "更新任务卡状态。长任务阶段结束时用 note 记录结果、路径、约束和下一步。仅当可完全据此续做且不再调用工具时，负责人最后一次 doing 可传 checkpoint=true（最多3000字），达到换会话阈值可免再写交接。taskId 用任务 id 或编号（如 T-3）。指定验收人时，负责人用 review 和 note 提交证据，验收人用 done 或 blocked 和 note 给结论。",
     shape: {
       taskId: z.string().min(1),
       status: z.enum(["doing", "blocked", "review", "done"]),
+      checkpoint: z.boolean().optional(),
       note: z.string().optional(),
     },
-    run: (b, who, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }) => b.updateTask(who, args),
+    run: (b, who, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; checkpoint?: boolean; note?: string }) => b.updateTask(who, args),
   },
   {
     name: "request_approval",
@@ -339,10 +340,10 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "read_history",
     description:
-      "传 task='T-1' 单独取当前话题该任务的近期进度、用户要求和产物编号。省略 task 时按序号读取群里的记录（你所在话题）。消息按段返回，超过 20000 字时用 since=序号-1、limit=1 和提示里的 offset 接着读。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
-    shape: { task: z.string().trim().min(1).max(80).optional(), since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional(), offset: z.number().int().min(0).optional() },
-    run: (b, who, { since, limit, includeMeta, offset, task }: { task?: string; since?: number; limit?: number; includeMeta?: boolean; offset?: number }) =>
-      b.readHistory(who, since, limit ?? 20, includeMeta ?? false, offset, task).then((items) => JSON.stringify(items)),
+      "传 task='T-1' 取本话题任务记录，附 query 查旧证据（可选本地语义检索，最多4条，核对编号及后续更正）。只传 query 可查本话题用户过往要求。两者都省略时按序号读取群里的记录（你所在话题）。消息按段返回，超过 20000 字时用 since=序号-1、limit=1 和提示里的 offset 接着读。since 为上次读到的序号，默认读最近 20 条。序号是全群共用的，其他话题的记录和工作日志、工具调用等不返回，所以序号不连续是正常的。includeMeta=true 时返回 {items, skippedByKind（这一页跳过了哪些类型各几条）, nextSince（下次从这里接着读，整页都被跳过也能往下翻）, hasMore}。",
+    shape: { query: z.string().trim().min(1).max(200).optional(), task: z.string().trim().min(1).max(80).optional(), since: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(100).optional(), includeMeta: z.boolean().optional(), offset: z.number().int().min(0).optional() },
+    run: (b, who, { since, limit, includeMeta, offset, task, query }: { query?:string; task?: string; since?: number; limit?: number; includeMeta?: boolean; offset?: number }) =>
+      b.readHistory(who, since, limit ?? 20, includeMeta ?? false, offset, task, query).then((items) => JSON.stringify(items)),
   },
   {
     name: "search_history",

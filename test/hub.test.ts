@@ -2415,3 +2415,66 @@ test("任务记忆只在切换或重置时补入，连续唤醒可从 MCP 主动
     await hub.close();
   }
 });
+
+for (const providerId of ["claude","codex","agy"]) {
+  test(providerId+" uses a final owner checkpoint once and falls back after later work",async()=>{
+    const adapter = new FakeAdapter(providerId);
+    const { hub, group, topicId, idOf } = await setup([draft("Agent",{providerId})],{adapter,useGit:false});
+    const ownerId=idOf("Agent");
+    hub.store.saveTask({id:"job",code:"T-1",groupId:group.id,topicId,ownerId,title:"fixture",acceptance:"",
+      status:"doing",assignedBy:null,proposed:false,scopeGlobs:[],createdAt:1,updatedAt:1});
+    const note = "已验证 "+ "e".repeat(440)+" CHECK-771 "+"f".repeat(100)+" next step";
+    let result="", restored="", n=0;
+    adapter.scripts.set("Agent",async c=>{
+      if (c.prompt.startsWith("[Hub]")) { c.say("fallback handoff"); return; }
+      if (++n===2) {
+        restored=c.prompt;
+        result=await c.tool("read_history",{task:"T-1",query:"CHECK-771"});
+      }
+      await c.tool("update_task",{taskId:"T-1",status:"doing",note,checkpoint:true});
+      if (n===2) c.cli("Read",{path:"later"});
+      c.context(90_000,100_000);
+      c.say("OK");
+    });
+    try {
+      await hub.sendMessage(group.id,topicId,"@Agent T-1");
+      await waitFor(()=>!!hub.store.getMemberState(ownerId).handoff);
+      assert.ok(hub.store.getMemberState(ownerId).handoff?.checkpoint);
+      assert.equal(adapter.promptsOf("Agent").length,1);
+      await hub.sendMessage(group.id,topicId,"@Agent 继续 T-1");
+      await waitFor(()=>hub.store.getMemberState(ownerId).handoff?.note==="fallback handoff");
+      assert.equal(restored.split("CHECK-771").length,2);
+      assert.ok(restored.includes(note));
+      assert.match(result,/CHECK-771/);
+      assert.equal(adapter.log.starts.length,2);
+      const rows=hub.store.listTurnLogs(group.id);
+      assert.deepEqual(rows.map(r=>r.reason),["message","message","handoff"]);
+      assert.equal(rows.reduce((n,r)=>n+r.input+r.output,0),330);
+    } finally {await hub.close();}
+  });
+}
+
+test("topic memory searches prior user requests without a task and excludes new prompts, other topics and retractions",async()=>{
+  const {hub,adapter,group,topicId,idOf}=await setup([draft("Agent")],{useGit:false});
+  const base={groupId:group.id,topicId,rootId:null,hops:0,memberId:null,kind:"message" as const};
+  try {
+    const allowed=hub.store.appendEvent({...base,payload:{text:"归档口令 OLD",mentions:[]}});
+    for(const i of Array.from({length:45},(_,i)=>i))
+      hub.store.appendEvent({...base,payload:{text:"其他事项 "+i,mentions:[]}});
+    hub.store.appendEvent({...base,topicId:"private",payload:{text:"归档口令 OTHER",mentions:[]}});
+    hub.store.appendEvent({...base,memberId:idOf("Agent"),payload:{text:"归档口令 AI",mentions:[]}});
+    hub.store.appendEvent({...base,payload:{text:"归档口令 RETRACT",mentions:[],recalledAt:1}});
+    let lookup="";
+    adapter.scripts.set("Agent",async c=>{
+      lookup=await c.tool("read_history",{query:"归档口令"});
+      c.say("OK");
+    });
+    assert.equal((await hub.updateGroup(group.id,{localTaskSearch:true})).localTaskSearch,true);
+    await hub.updateGroup(group.id,{localTaskSearch:false});
+    await hub.sendMessage(group.id,topicId,"@Agent 查归档口令");
+    await waitFor(()=>!!lookup);
+    const parsed=JSON.parse(lookup);
+    assert.equal(parsed.semantic,false);
+    assert.deepEqual(parsed.facts.map((f:{id:number})=>f.id),[allowed.id]);
+  } finally {await hub.close();}
+});

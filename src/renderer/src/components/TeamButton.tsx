@@ -396,6 +396,11 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
               "有主持人的全员话题中，普通问题、调研和审阅优先交给匹配的只读成员。可写成员只作推荐。复杂任务交给主持人统筹。明确 @、带附件、追加、私聊和讨论沿用原规则。",
               "In all-member topics with a host, simple questions, research and reviews go first to a matching read-only member; writer members are only suggested. Complex tasks go to the host to coordinate. Explicit @mentions, attachments, follow-ups, DMs and discussions follow the usual rules.",
             )}</em></span></label>
+          <label className="check"><input type="checkbox" checked={!!g.localTaskSearch} onChange={(e) => fire("updateGroup", g.id, { localTaskSearch: e.target.checked })} />
+            <span>{tr("本地语义检索任务记忆", "Search task memory locally by meaning")}<em className="hint">{tr(
+              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 Ollama 的 bge-m3 排序。需提前安装模型，服务不可用时保留关键词结果。",
+              "When a user or task history search lacks a full keyword match, local Ollama ranks the query and matching topic excerpts with bge-m3. Install the model first. Keyword search still works offline.",
+            )}</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />
             <span>{tr("精简自动批准记录", "Compact auto-approval records")}<em className="hint">{tr(
               "增量摘要中两条以上自动通过的审批合并为条数提示。待批、拒绝、人工批准和本轮触发记录保留，原文仍可查询。",

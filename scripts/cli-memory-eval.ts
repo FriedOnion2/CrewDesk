@@ -1,0 +1,138 @@
+// Live, metered CLI test. No project files, production database or personal plugins.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ClaudeAdapter } from "../src/adapters/claude.js";
+import { CodexAdapter } from "../src/adapters/codex.js";
+import { AgyAdapter } from "../src/adapters/agy.js";
+import { Hub } from "../src/hub/hub.js";
+import type { Usage, ProviderAdapter } from "../src/core/types.js";
+import { waitFor } from "../test/fake-adapter.js";
+
+const [, , provider, model, mode] = process.argv;
+const cli = [new ClaudeAdapter(), new CodexAdapter(), new AgyAdapter({ processMode: "per-member" })].find(
+  (a) => a.id === provider,
+);
+if (!cli || !model || !["baseline", "checkpoint", "continuous"].includes(mode ?? ""))
+  throw Error("pass provider model baseline|checkpoint|continuous");
+const dir = mkdtempSync(join(tmpdir(), "crew-cli-eval-"));
+process.env.AIWG_WORKSPACES = join(dir, "work");
+const calls: Usage[] = [];
+let sessions = 0;
+let error = "";
+const adapter: ProviderAdapter = {
+  id: cli.id,
+  label: cli.label,
+  listModels: async () => [{ id: model, label: model, efforts: ["low"] }],
+  createSession(spec, opts) {
+    const session = cli.createSession(spec, opts);
+    sessions++;
+    const on = session.on.bind(session);
+    session.on = (listener) =>
+      on((e) => {
+        if (e.kind === "error") error = e.message.slice(0, 160);
+        if (e.kind === "turn_end") {
+          calls.push(e.usage ?? {});
+          console.log(JSON.stringify({ provider, mode, call: calls.length, usage: e.usage }));
+          // Force the same rollover boundary after the first phase, preserve all usage counters.
+          if (calls.length === 1 && mode !== "continuous")
+            return listener({ ...e, usage: { ...e.usage, contextTokens: 90000, contextWindow: 100000 } });
+        }
+        listener(e);
+      });
+    return session;
+  },
+};
+const hub = new Hub({
+  dbPath: join(dir, "hub.db"),
+  adapters: [adapter],
+  modelsFile: join(dir, "models.json"),
+  watchModels: false,
+});
+try {
+  await hub.start();
+  const group = await hub.createGroup({
+    name: "Fixture",
+    rootDir: join(dir, "project"),
+    goal: "核验模拟批次",
+    dispatchMode: "manual",
+    useGit: false,
+    members: [
+      {
+        providerId: cli.id,
+        model,
+        name: "Agent",
+        effort: "low",
+        roleIds: ["advisor"],
+        roleExtra: "只处理提供的合成数据。",
+        permissionTier: "readonly",
+        inheritPersonalSetup: false,
+      },
+    ],
+  });
+  const snap = await hub.getSnapshot(group.id);
+  const topicId = snap.topics[0]!.id,
+    ownerId = snap.members[0]!.id;
+  hub.store.saveTask({
+    id: "job",
+    groupId: group.id,
+    topicId,
+    ownerId,
+    code: "T-1",
+    title: "复核分片",
+    status: "doing",
+    scopeGlobs: [],
+    acceptance: "按要求返回结果",
+    assignedBy: null,
+    proposed: false,
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const data = Array.from({ length: 260 }, (_, i) => "item" + i + " value=" + ((i * 31) % 991) + " status=OK").join(
+    "\n",
+  );
+  async function send(text: string, n: number) {
+    await hub.sendMessage(group.id, topicId, "@Agent " + text);
+    await waitFor(
+      () => !!error || hub.store.listTurnLogs(group.id).filter((t) => t.reason !== "handoff").length >= n,
+      120000,
+      "CLI answer",
+    );
+    if (error) throw Error(error);
+  }
+  const more = mode === "checkpoint" ? ",checkpoint=true" : "";
+  await send(
+    "T-1 第一阶段。仅调用一次群工具 update_task(taskId='T-1',status='doing',note='分片1至48已验收，下一片编号49，代号BLUE84，清单out/r.tsv，保持只读，下一步复核三项'" +
+      more +
+      ")。不要调用其他工具。最终只答 OK。以下详细日志无需复述。\n" +
+      data,
+    1,
+  );
+  if (mode !== "continuous")
+    await waitFor(() => !!hub.store.getMemberState(ownerId).handoff || !!error, 120000, "handoff");
+  if (error) throw Error(error);
+  await send("继续 T-1。无需工具，只输出代号|下一片编号|清单路径。", 2);
+  await send("继续 T-1。代号更正为 RED72，下一片保持不变。无需工具，只输出更正后的代号|下一片编号|清单路径。", 3);
+  const replies = hub.store
+    .listEvents(group.id, { topicId, kinds: ["message"] })
+    .filter((e) => e.memberId === ownerId)
+    .map((e) => (e.payload as { text: string }).text.trim());
+  const sum = (k: keyof Usage) => calls.reduce((n, u) => n + (u[k] ?? 0), 0);
+  console.log(
+    JSON.stringify({
+      provider,
+      mode,
+      sessions,
+      steps: calls.length,
+      reported: calls.every((u) => u.inputTokens != null && u.outputTokens != null),
+      total: sum("inputTokens") + sum("outputTokens"),
+      cached: sum("cachedInputTokens"),
+      output: sum("outputTokens"),
+      exact: ["OK", "BLUE84|49|out/r.tsv", "RED72|49|out/r.tsv"].map((s, i) => replies[i] === s),
+      logged: hub.store.listTurnLogs(group.id).map((t) => t.reason),
+    }),
+  );
+} finally {
+  await hub.close();
+  rmSync(dir, { recursive: true, force: true });
+}

@@ -89,3 +89,33 @@ test("a tight budget never labels an excerpt as the full result",()=>{
   assert.ok(results.every(r=>!r.content.includes("完整结果")));
   assert.deepEqual(contextView(h,100000).duplicates,1);
 });
+
+test("task retrieval keeps exact hits, filters revoked sources during inference and fails closed", async()=>{
+  const {localEmbedder,searchTaskMemory}=await import("../src/hub/memory-search.js");
+  assert.equal(localEmbedder("11434@remote"),undefined);
+  const db=new Store(":memory:");
+  const task:Task={id:"job",code:"T-1",title:"test",status:"doing",ownerId:"a",scopeGlobs:[],groupId:"g",topicId:"t",
+    acceptance:"",assignedBy:null,proposed:false,createdAt:1,updatedAt:1};
+  const base={groupId:"g",topicId:"t",rootId:null,hops:0,kind:"message" as const,memberId:null};
+  const payload={text:"T-1 退还货款到账",mentions:[]};
+  const ev=db.appendEvent({...base,payload});
+  db.appendEvent({...base,topicId:"other",payload:{...payload,text:"T-1 private"}});
+  db.appendEvent({...base,payload:{...payload,text:"T-1 queued",delivery:{a:"queued"}}});
+  try {
+    let calls=0;
+    const hit=await searchTaskMemory(db,task,"a","货款",4,async()=>{calls++;return [];});
+    assert.equal(calls,0);
+    assert.equal(hit.facts[0]?.id,ev.id);
+    const partial=await searchTaskMemory(db,task,"a","货款 超时",4,async()=>{throw Error("offline");});
+    assert.equal(partial.semantic,false);
+    assert.equal(partial.facts[0]?.id,ev.id);
+    let inputs:string[]=[];
+    const recalled=await searchTaskMemory(db,task,"a","退款",4,async batch=>{
+      inputs=batch;
+      db.updateEventPayload(ev.id,{...payload,recalledAt:5});
+      return [[1,0],[1,0]];
+    });
+    assert.equal(inputs.length,2);
+    assert.equal(recalled.facts.length,0);
+  } finally {db.close();}
+});

@@ -69,9 +69,10 @@ import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.
 import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
-import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
+import { HANDOFF_MAX_CHARS, branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { markerParts, markerReady } from "./marker.js";
+import { localEmbedder, searchTaskMemory } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
 import { specMatches } from "./spec-search.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
@@ -342,7 +343,7 @@ export class Hub implements HubApi, RunnerHost {
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
       },
       compactSpec: (who, args) => this.memberCompactSpec(who, args),
-      readHistory: (who, since, limit, includeMeta, offset, task) => this.memberReadHistory(who, since, limit, includeMeta, offset, task),
+      readHistory: (who, since, limit, includeMeta, offset, task, query) => this.memberReadHistory(who, since, limit, includeMeta, offset, task, query),
       searchHistory: (who, query, opts) => this.memberSearchHistory(who, query, opts),
       createTask: (who, args) => this.memberCreateTask(who, args),
       cancelTask: (who, args) => this.memberCancelTask(who, args),
@@ -1586,12 +1587,13 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
     if (patch.autoApprove && g.frozen) throw new Error(tr("群冻结中，先解除冻结再打开自动通过", "The group is frozen. Unfreeze it before turning on auto-approve"));
     if ("sessionPolicy" in patch && !["smart", "isolated", "fresh"].includes(patch.sessionPolicy!)) throw new Error(tr("续接策略无效", "Invalid resume policy"));
+    if ("localTaskSearch" in patch && typeof patch.localTaskSearch !== "boolean") throw new Error(tr("本地检索设置无效", "Invalid local retrieval setting"));
     if ("requireFullSpec" in patch && typeof patch.requireFullSpec !== "boolean") throw new Error(tr("SPEC 设置无效", "Invalid SPEC setting"));
     if ("specCompact" in patch && !["auto", "suggest", "off"].includes(patch.specCompact!)) throw new Error(tr("SPEC 压缩方式无效", "Invalid SPEC compaction mode"));
     const whole = (v: unknown, lo: number, hi: number, what: string) => {
@@ -3831,7 +3833,7 @@ export class Hub implements HubApi, RunnerHost {
     return `产物卡片已发到群里（#${ev.id}）`;
   }
 
-  private async memberUpdateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string> {
+  private async memberUpdateTask(who: Identity, args: { checkpoint?: boolean; taskId: string; status: "doing" | "blocked" | "review" | "done"; note?: string }): Promise<string> {
     const r = this.runnerOf(who);
     const t = this.findTask(r.member.groupId, args.taskId);
     if (!t || t.cancelled) throw new Error(`找不到任务 ${args.taskId}`);
@@ -3840,6 +3842,9 @@ export class Hub implements HubApi, RunnerHost {
       throw new Error("请由该任务负责人更新进度");
     if (t.reviewerId && r.turn && r.turn.req.topicId !== t.topicId) throw new Error("请在任务所属话题提交验收");
     const note = args.note?.trim();
+    if (args.checkpoint && (!r.turn || r.turn.req.topicId !== t.topicId || t.ownerId !== r.member.id ||
+      args.status !== "doing" || t.status === "done" || t.status === "review" || !note || note.length > HANDOFF_MAX_CHARS))
+      throw new Error("检查点限本话题负责人在 doing 时提交，note 必须是可独立续做的非空交接记录，最多 3000 字");
     const next: Task = { ...t, status: args.status, updatedAt: Date.now() };
     let rework = false;
     if (t.reviewerId) {
@@ -3871,10 +3876,11 @@ export class Hub implements HubApi, RunnerHost {
       topicId: req?.topicId ?? t.topicId,
       memberId: r.member.id,
       kind: "task_update",
-      payload: { taskId: t.code, status: next.status, ...(args.note ? { note: args.note } : {}) },
+      payload: { taskId: t.code, status: next.status, ...(args.checkpoint ? { checkpoint: true } : {}), ...(args.note ? { note: args.note } : {}) },
       rootId: req?.rootId ?? null,
       hops: req?.hops ?? 1,
     });
+    if (r.turn) r.turn.checkpoint = args.checkpoint ? { taskId:t.id, eventId:ev.id, updatedAt:next.updatedAt } : undefined;
     const advance = () => {
       const current = this.store.getTask(t.id);
       if (!current || current.cancelled || current.status !== next.status || current.updatedAt !== next.updatedAt) return;
@@ -3985,12 +3991,27 @@ export class Hub implements HubApi, RunnerHost {
     return items;
   }
 
-  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0, task?: string): Promise<unknown> {
-    if (task) {
+  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0, task?: string, query?: string): Promise<unknown> {
+    if (task || query) {
       const runner = this.runnerOf(who);
-      const t = this.findTask(runner.member.groupId, task);
-      if (!t || !runner.turn || runner.turn.req.topicId !== t.topicId) throw new Error("当前话题找不到这张任务卡");
-      return taskMemory(this.store, t);
+      const { groupId, id } = runner.member;
+      const turn = runner.turn;
+      const topicId = turn?.req.topicId;
+      const allowed = () => {
+        const topic = topicId && this.topic(topicId);
+        return topic && topic.groupId === groupId && (!topic.memberIds || topic.memberIds.includes(id));
+      };
+      if (!turn || !topicId || !allowed()) throw new Error("当前话题不可用");
+      const t = task ? this.findTask(groupId, task) : undefined;
+      if (task && t?.topicId !== topicId) throw new Error("当前话题找不到这张任务卡");
+      if (!query && t) return taskMemory(this.store, t, new Set(), id);
+      const embed = this.group(groupId).localTaskSearch === true
+        ? localEmbedder(process.env.AIWG_BGE_PORT ?? "11434", this.store) : undefined;
+      const scope = t ?? { groupId, topicId, exclude: new Set(triggersOf(turn.req)) };
+      const result = await searchTaskMemory(this.store, scope, id, query!, limit, embed);
+      if (runner.turn !== turn || !allowed() || (t && this.store.getTask(t.id)?.topicId !== topicId))
+        throw new Error("任务或话题已切换");
+      return result;
     }
     if (offset && (limit !== 1 || since === undefined)) throw new Error("分段补读需要指定 since 和 limit=1");
     const r = this.runnerOf(who);

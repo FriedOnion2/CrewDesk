@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "../core/types.js";
 import { createHash } from "node:crypto";
-import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type Topic, type TurnLog } from "../shared/types.js";
+import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type TaskUpdatePayload, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
 import { buildWakePrompt, rulesBlock, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
@@ -95,7 +95,10 @@ const fmtK = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_0
 export const TURN_HARD_CAP = 3;
 export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 
+type Checkpoint = NonNullable<MemberState["handoff"]>["checkpoint"];
+
 interface TurnCtx {
+  checkpoint?: Checkpoint;
   req: WakeRequest;
   promptChars: number;
   visibleTokens: number;
@@ -266,9 +269,10 @@ export class MemberRunner {
   private delivered = new Set<number>();
   /** 最近一轮是否正常跑完：只在正常跑完之后自动换新会话 */
   private lastTurnOk = false;
+  private lastCheckpoint?: Checkpoint;
   private focusedTask?: string;
   /** 正在收交接摘要：这时没有 turn，回答记在这里，不发到群里 */
-  private capture?: { finals: string[]; live: string };
+  private capture?: { finals: string[]; live: string; startedAt: number; promptChars: number };
   /** 急停之后的等待重试要作废 */
   private stopSeq = 0;
   /** 这一轮开始时的负责范围：出 diff 卡时按它检查越界 */
@@ -407,6 +411,7 @@ export class MemberRunner {
     try {
       if ((this.host.group(this.member.groupId).sessionPolicy ?? "smart") !== this.state.sessionPolicy || this.host.sessionMode(this.member) !== this.state.sessionMode) return false;
       const block = coreBlock(coreRules(this.host.group(this.member.groupId).teamNotes, this.turn.req.topicId));
+      this.turn.checkpoint = undefined;
       await this.session.steer([rulesBlock(this.host.store.importantRules(this.member.groupId)), block, text].filter(Boolean).join("\n\n"));
       return true;
     } catch {
@@ -628,6 +633,7 @@ export class MemberRunner {
       const events = this.host.store.wakeEvents(m.groupId, req.topicId, seen, m.id);
       const overflow = events.length > 300 ? events.shift() : undefined;
       const rolled = sessionResult !== "active" ? this.state.handoff : undefined;
+      const checkpoint = this.validCheckpoint(rolled?.checkpoint, req.topicId);
       if ((handoff || rolled) && seen > 0 && !overflow) {
         const recent = this.host.store.listEvents(m.groupId, { topicId: req.topicId, kinds: ["message", "task_update", "artifact"], limit: 10 });
         events.unshift(...recent.filter((e) => e.id <= seen));
@@ -637,7 +643,7 @@ export class MemberRunner {
         .filter((e): e is GroupEvent => !!e && e.groupId === m.groupId && e.topicId === req.topicId);
       // 后台轮次不能把排队中的用户请求标成已答复。用户消息之间仍可在同一轮处理。
       const userTurn = isPlainMessageWake(req) && triggers.some(e => e.kind === "message" && e.memberId === null);
-      const relevant = events.filter((e) => !(e.kind === "message" &&
+      const relevant = events.filter((e) => e.id !== checkpoint?.eventId && !(e.kind === "message" &&
         (e.memberId === null ? !userTurn : e.memberId === group.hostMemberId) &&
         (e.payload as MessagePayload).delivery?.[m.id] === "queued" && !triggersOf(req).includes(e.id)));
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
@@ -662,8 +668,9 @@ export class MemberRunner {
       const target = req.taskId ? allTasks.find(t => t.id === req.taskId)
         : codes.size === 1 ? allTasks.find(t => codes.has(t.code))
         : fresh && (seen > 0 || overflow) && !codes.size && tasks.length === 1 && tasks[0]?.status === "doing" ? tasks[0] : undefined;
+      const shown = checkpoint ? new Set([...digest.ids, checkpoint.eventId]) : digest.ids;
       const taskMemory = target && target.topicId === req.topicId && !target.cancelled && !target.proposed &&
-        (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, digest.ids, m.id) : "";
+        (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, shown, m.id) : "";
       const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
       const prompt = buildWakePrompt({
         importantRules,
@@ -671,7 +678,8 @@ export class MemberRunner {
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         now: nowLine(group.workTimeZone),
-        handoffNote: rolled?.topicId === req.topicId ? rolled.note || undefined : undefined, taskMemory,
+        handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
+        taskMemory,
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
           : prevMode && prevMode !== mode
@@ -932,6 +940,8 @@ export class MemberRunner {
     if (!t) return;
     this.turn = undefined;
     this.lastTurnOk = t.ok;
+    this.lastCheckpoint = t.ok && !t.failed && !t.interrupted && !t.timedOut && !t.openTools.size &&
+      !t.approvalsOpen && t.touched?.every(id => id === t.checkpoint?.taskId) ? t.checkpoint : undefined;
     this.focusedTask = t.ok ? t.focusedTask : undefined;
     if (t.ok && t.rolled && this.state.handoff) this.state.handoff = undefined;
     this.logTurn(t, t.timedOut ? "timeout" : t.failed ? "failed" : t.interrupted ? "interrupted" : "ok");
@@ -1275,6 +1285,7 @@ export class MemberRunner {
       t.lastActivity = Date.now();
       if (ev.kind === "tool_call") t.visibleTokens += estimateTokens(JSON.stringify(ev.input) ?? "");
       if (ev.kind === "tool_result") t.visibleTokens += estimateTokens(ev.summary);
+      if (ev.kind === "tool_call" || ev.kind === "approval_request") t.checkpoint = undefined;
       if (ev.kind === "tool_call") t.openTools.add(ev.callId);
       else if (ev.kind === "tool_result") t.openTools.delete(ev.callId);
     }
@@ -1378,8 +1389,17 @@ export class MemberRunner {
           if (u?.inputTokens == null || u.outputTokens == null) sum.complete = false;
         }
         const stats = this.state.breakdown ??= { reasons: {}, tasks: {} };
-        const key = req?.review ? "review" : req?.kind ?? "other";
-        const chars = t?.promptChars ?? 0;
+        const key = this.capture ? "handoff" : req?.review ? "review" : req?.kind ?? "other";
+        const chars = t?.promptChars ?? this.capture?.promptChars ?? 0;
+        if (this.capture && !t) {
+          try {
+            this.host.store.addTurnLog({providerId:this.member.providerId, groupId:this.member.groupId, memberId:this.member.id,
+              taskId:null,taskVia:null,reason:"handoff",startedAt:this.capture.startedAt,endedAt:Date.now(),
+              outcome:/interrupt|cancel/i.test(ev.stopReason) ? "interrupted" : /fail|error/i.test(ev.stopReason) ? "failed" : "ok",
+              input:u?.inputTokens ?? 0,output:u?.outputTokens ?? 0,cached:u?.cachedInputTokens ?? 0,
+              reported:u?.inputTokens != null && u.outputTokens != null,promptChars:chars,tools:0});
+          } catch { /* Keep an accounting failure from interrupting the handoff. */ }
+        }
         stats.reasons[key] = addUsage(stats.reasons[key], u, chars);
         if (req?.taskId) stats.tasks[req.taskId] = addUsage(stats.tasks[req.taskId], u, chars);
         this.runtime.breakdown = stats;
@@ -1499,6 +1519,14 @@ export class MemberRunner {
     const overCap = !!cap && ctx.used >= cap;
     if (!overPct && !overCap) return;
     const pct = Math.round(ratio * 100);
+    const checkpoint = !beforeTurn && this.validCheckpoint(this.lastCheckpoint, topicId);
+    if (checkpoint && ["claude","codex","agy"].includes(m.providerId) &&
+        !this.host.store.listTasks(m.groupId).some(t => t.id !== checkpoint.taskId && t.ownerId === m.id && t.status === "doing" && !t.cancelled)) {
+      this.system(tr(m.name + " 已提交阶段检查点 #" + checkpoint.eventId + "，换会话时直接使用，省去额外交接请求。",
+        m.name + " will resume from checkpoint #" + checkpoint.eventId + " without an extra summary request."), "info", topicId);
+      await this.rollSession({ topicId, checkpoint: this.lastCheckpoint, note: "", at: Date.now(), ratio });
+      return;
+    }
     this.system(
       overPct
         ? tr(
@@ -1529,7 +1557,24 @@ export class MemberRunner {
     }
     if (this.disposed) return;
     if (this.session !== session) return;
-    this.state.handoff = { topicId, note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
+    await this.rollSession({ topicId, note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio });
+  }
+
+  private validCheckpoint(ref: Checkpoint, topicId: string) {
+    if (!ref) return;
+    const task = this.host.store.getTask(ref.taskId);
+    const event = this.host.store.getEvent(ref.eventId);
+    if (!task || task.groupId !== this.member.groupId || task.topicId !== topicId || task.ownerId !== this.member.id ||
+        task.status !== "doing" || task.cancelled || task.updatedAt !== ref.updatedAt ||
+        event?.kind !== "task_update" || event.topicId !== topicId || event.groupId !== task.groupId || event.memberId !== this.member.id) return;
+    const p = event.payload as TaskUpdatePayload;
+    if (p.checkpoint && p.note && p.taskId === task.code && p.status === "doing")
+      return { ...ref, text: task.code + " #" + event.id + " " + p.note.trim() };
+  }
+
+  private async rollSession(handoff: NonNullable<MemberState["handoff"]>) {
+    this.lastCheckpoint = undefined;
+    this.state.handoff = handoff;
     this.state.cliSessionId = null;
     this.state.context = undefined;
     this.runtime.context = undefined;
@@ -1540,13 +1585,14 @@ export class MemberRunner {
     this.host.emitRuntime(this);
   }
 
-  /** 在当前会话里多问一句，收它的回答；不算一轮、不发到群里 */
+  /** 在当前会话收交接摘要，单独记用量，不发到群里。 */
   private async captureHandoff(session: AgentSession, pct: number): Promise<string> {
-    const c = (this.capture = { finals: [], live: "" });
+    const prompt = [rulesBlock(this.host.store.importantRules(this.member.groupId)), handoffPrompt(pct)].filter(Boolean).join("\n\n");
+    const c = (this.capture = { finals: [], live: "", startedAt: Date.now(), promptChars: prompt.length });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        session.sendTurn([rulesBlock(this.host.store.importantRules(this.member.groupId)), handoffPrompt(pct)].filter(Boolean).join("\n\n")),
+        session.sendTurn(prompt),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error(tr(`${HANDOFF_TIMEOUT_MS / 60_000} 分钟没写完`, `not finished after ${plural(HANDOFF_TIMEOUT_MS / 60_000, "minute")}`))), HANDOFF_TIMEOUT_MS);
         }),

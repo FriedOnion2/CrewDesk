@@ -145,6 +145,7 @@ export interface Group {
   coordinateWrites?: boolean;
   adaptive?: boolean;
   compactDigest?: boolean;
+  localTaskSearch?: boolean;
   requireFullSpec?: boolean;
   foldedSpecVersion?: string;
   /**
@@ -419,6 +420,7 @@ export interface ToolCallPayload {
   summary?: string;
 }
 export interface TaskUpdatePayload {
+  checkpoint?: boolean;
   taskId: string;
   status: TaskStatus;
   note?: string;
@@ -853,7 +855,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;
