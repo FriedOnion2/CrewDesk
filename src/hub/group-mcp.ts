@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
+import { guideSections, memberGuide, type GuideSection } from "./member-guide.js";
 
 /** 群里的一条记录：成员通过群聊 MCP 发出的东西（内存后端用）。 */
 export interface GroupPost {
@@ -274,6 +275,12 @@ export interface GroupToolDef {
 }
 
 export const GROUP_TOOLS: GroupToolDef[] = [
+  {
+    name: "member_guide",
+    description: "群匠用法。无参数查目录，按需查一节。",
+    shape: { section: z.enum(guideSections).optional() },
+    run: async (_b, _who, { section }: { section?: GuideSection }) => memberGuide(section),
+  },
   {
     name: "post_message",
     description: "在群里发一条消息。默认发在这次叫醒你的话题里：主线全员都看得到；私聊和限定成员的话题只有里面的人看得到，要发给全员就填 topic:\"主线\"。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。要用户拍板、回答或亲自动手时，mentions 里写「用户」（或正文写 @用户）：会进用户的「等你处理」并弹通知；只在正文里问一句用户很可能看不到。让用户在几个方案里选时，再填 options（2~4 个，每个一句话写清方案和利弊，推荐的标「（推荐）」）：用户那边是按钮，点一下就回给你。",

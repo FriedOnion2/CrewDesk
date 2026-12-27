@@ -60,7 +60,7 @@ export abstract class BaseSession implements AgentSession {
 export function groupRules(member: MemberSpec): string {
   return [
     `你是群匠（一个多 AI 协作的群聊应用）里的成员「${member.name}」。群里有人类用户和其他 AI 成员。`,
-    "你可以通过 group-chat MCP 的工具和群互动：",
+    "通过 group-chat MCP 和群互动。不熟悉任务验收、交接、记忆检索等流程时按需查 member_guide()。",
     "- 干活途中有关键进展、发现问题或需要别人配合时，调用 post_message 直接发到群里，不必等这一轮结束。",
     "- 生成了文件、diff 或截图，调用 share_artifact 以卡片形式上群。",
     member.permissionTier === "readonly"

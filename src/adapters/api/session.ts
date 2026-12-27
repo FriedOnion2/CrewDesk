@@ -34,12 +34,13 @@ export { estimateTokens };
 export function apiSystemPrompt(m: MemberSpec, chatOnly: boolean, tools: ToolSpec[]): string {
   const env = [`你的工作目录：${m.cwd}`, `操作系统：${process.platform}`, `现在是 ${new Date().toLocaleString("zh-CN", { hour12: false })}`];
   const how = chatOnly
-    ? "【只聊天成员】你通过 API 接入，这个模型不支持工具调用：你不能读写文件，也不能调用 post_message 等群聊工具。直接写出你的回答，Hub 会把你这一轮最后的回答代发到群里；要 @ 谁就在回答里写 @名字。"
+    ? "【只聊天成员】你通过 API 接入，这个模型不支持工具调用：你不能读写文件，也不能调用 post_message 等群聊工具。忽略唤醒消息里需要调用工具的步骤，说明能力限制，不要声称已执行。直接写出你的回答，Hub 会把你这一轮最后的回答代发到群里；要 @ 谁就在回答里写 @名字。"
     : `你通过 API 直接接入这个群，上面说的群聊工具以函数调用的形式提供，另外还有：${tools
         .filter((t) => !GROUP_TOOL_NAMES.has(t.name))
         .map((t) => t.name)
         .join("、")}。文件路径都相对你的工作目录；一次可以调多个工具。`;
-  return `${groupRules(m)}\n\n${how}\n${env.join("\n")}`;
+  const rules = chatOnly ? `你是群匠成员「${m.name}」。\n${m.rolePrompt}` : groupRules(m);
+  return `${rules}\n\n${how}\n${env.join("\n")}`;
 }
 
 export class ApiSession extends BaseSession {
@@ -129,7 +130,7 @@ export class ApiSession extends BaseSession {
     const chatOnly = cfg.toolSupport[m.model] === "no";
     let tools = toolSpecs(m.permissionTier, chatOnly);
     this.hasGroupTools = tools.length > 0;
-    const system = apiSystemPrompt(m, chatOnly, tools);
+    let system = apiSystemPrompt(m, chatOnly, tools);
     const maxSteps = Math.max(1, cfg.maxSteps || API_DEFAULTS.maxSteps);
     const usage: StepUsage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     let lastContext = 0;
@@ -154,6 +155,7 @@ export class ApiSession extends BaseSession {
         const r = await this.request(system, tools, signal, (t) => {
           tools = t;
           this.hasGroupTools = t.length > 0;
+          return (system = apiSystemPrompt(m, !this.hasGroupTools, t));
         });
         if (!r) {
           stopReason = "interrupted";
@@ -214,7 +216,7 @@ export class ApiSession extends BaseSession {
   }
 
   /** 发一步请求：限流、网络错误有限次重试；上下文超长先截断再试；不接受工具就改成只聊天。被打断返回 null。 */
-  private async request(system: string, tools: ToolSpec[], signal: AbortSignal, setTools: (t: ToolSpec[]) => void): Promise<StepResult | null> {
+  private async request(system: string, tools: ToolSpec[], signal: AbortSignal, setTools: (t: ToolSpec[]) => string): Promise<StepResult | null> {
     const cfg = this.deps.config();
     const model = this.member.model;
     let overflowRetried = false;
@@ -261,7 +263,7 @@ export class ApiSession extends BaseSession {
         if (tools.length && isToolRejection(e)) {
           this.emit({ kind: "worklog", text: `${model} 不接受工具参数（${describeApiError(e, this.deps.secrets())}），这一轮起改为只聊天` });
           tools = [];
-          setTools(tools);
+          system = setTools(tools);
           this.deps.onToolsUnsupported?.(model);
           continue;
         }

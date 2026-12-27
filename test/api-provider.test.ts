@@ -135,6 +135,37 @@ test("测试连接：支持工具 / 带 tools 被拒就判为只聊天 / Key 错
 });
 
 for (const kind of ["openai", "anthropic"] as const) {
+  test(kind + " 成员能查阅单节手册，工具被拒后重试改用纯聊天提示", async () => {
+    const llm = new FakeLlm({ key: KEY, models: "none" });
+    await llm.listen();
+    const { hub, group, topicId, events } = await setupHub(llm, kind, "readonly");
+    try {
+      llm.script.push(
+        { tools: [{ name: "member_guide", args: { section: "memory" } }] },
+        { text: "查阅成功" },
+        { status: 400, body: { error: { message: "tools is not supported for this model" } } },
+        { text: "已经降级" },
+      );
+      for (const answer of ["查阅成功", "已经降级"]) {
+        await hub.sendMessage(group.id, topicId, "@Api 帮我找依据");
+        await waitFor(() => events.some(e => e.kind === "message" && (e.payload as MessagePayload).text === answer), 5000, answer);
+      }
+      const result = lastToolResults(llm.chats[1]!.body)[0]!;
+      assert.match(result.content, /BGE-M3/);
+      assert.doesNotMatch(result.content, /checkpoint/);
+      const system = (i: number) => {
+        const { system, messages } = llm.chats[i]!.body;
+        return JSON.stringify(system ?? (messages as unknown[])[0]);
+      };
+      assert.match(system(0), /member_guide/);
+      assert.match(system(3), /只聊天成员/);
+      assert.doesNotMatch(system(3), /member_guide/);
+    } finally {
+      await hub.close();
+      await llm.close();
+    }
+  });
+
   test(kind + " 请求去重保留最后一次 SPEC 全文，改版时保留原始历史", async () => {
     const llm = new FakeLlm({ key: KEY, models: "none" });
     await llm.listen();
