@@ -49,6 +49,17 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       } finally { runtime.close(); }
     }
     log.push({ step: "bridge", ok: await js<boolean>("typeof window.aiwg?.call === 'function'") });
+    if (process.env.AIWG_SELFTEST_RELEASE === "1") {
+      const version = await js<string>("window.aiwg.appVersion()");
+      await js("document.querySelector('.version-btn')?.click()");
+      for (let i = 0; i < 120 && !(await js<boolean>("!!document.querySelector('.modal-footer .primary, .modal-foot .primary, .modal .btn.primary')")); i++) await sleep(100);
+      const versions = await js<string[]>("[...document.querySelectorAll('.version-row code')].map(n => n.textContent)");
+      const status = await js<string>("document.querySelector('.version-status')?.textContent");
+      log.push({ step: "release", versions, status, ok: versions[0] === "v" + version && /^v[0-9]+[.][0-9]+[.][0-9]+$/.test(versions[1] ?? "") });
+      await shot("version");
+      await esc();
+      await sleep(200);
+    }
     const providers = await js<{ id: string; models: unknown[]; maxConcurrent: number }[]>("window.aiwg.call('listProviders')");
     log.push({ step: "providers", providers: providers.map((p) => ({ id: p.id, models: p.models.length, maxConcurrent: p.maxConcurrent })) });
 

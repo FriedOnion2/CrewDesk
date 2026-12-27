@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { Group, ThemeMode } from "../../../shared/types.js";
+import { createPortal } from "react-dom";
+import type { Group, ThemeMode, ReleaseCheck } from "../../../shared/types.js";
 import { selectGroup } from "../actions";
 import { bridge, isMock } from "../bridge";
 import { getLang, LANG_KEY, plural, tr, type Lang } from "../../../shared/i18n.js";
 import { useApp } from "../store";
 import { cx, fmtAgo, groupColor } from "../util";
-import { Kbd, MOD_KEY, Skeleton } from "./common";
+import { Kbd, MOD_KEY, Modal, Skeleton } from "./common";
 import { AppMark, ICard, IChevronRight, IMonitor, IMoon, IPhone, IPlug, IPlus, IRole, ISearch, ISnow, ISun } from "./icons";
 
 export type GlobalPage = "providers" | "roles" | "cards" | "remote" | "team-presets";
@@ -59,6 +60,7 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
         <div className="brand">
           <AppMark size={20} />
           <span>{tr("群匠", "CrewDesk")}</span>
+          <VersionButton />
           {isMock && (
             <span className="mock-tag" title={tr("没有检测到 window.aiwg，正在用内存里的示例数据", "window.aiwg not found; using in-memory sample data")}>
               {tr("示例", "Sample")}
@@ -138,6 +140,53 @@ export function Sidebar({ onNewGroup, onOpenPage, onSwitcher }: { onNewGroup: ()
       </div>
     </aside>
   );
+}
+
+function VersionButton() {
+  const [version, setVersion] = useState("");
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ReleaseCheck>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { void bridge.appVersion().then(setVersion, () => setVersion("?")); }, []);
+  const check = async () => {
+    setOpen(true);
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    setResult(undefined);
+    try {
+      setResult(await bridge.checkRelease());
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const label = tr("检查更新", "Check for updates");
+  const message = busy ? tr("正在查询 GitHub…", "Checking GitHub…")
+    : result?.status === "newer" ? tr("有新版本可供下载", "An update is available")
+    : result?.status === "ahead" ? tr("本机版本高于最新正式版", "Your version is ahead of the latest release")
+    : result?.status === "current" ? tr("已是最新正式版", "You’re up to date")
+    : result?.status === "error" && result.reason === "limit" ? tr("GitHub 请求次数已达上限，请稍后重试。", "GitHub rate limit reached. Try again later.")
+    : result?.status === "error" && result.reason === "network" ? tr("无法连接 GitHub，请检查网络后重试。", "Couldn’t reach GitHub. Check your connection and retry.")
+    : tr("暂时无法获取正式版信息，请稍后重试。", "Release information unavailable. Try again later.");
+  return <>
+    <button className="version-btn" title={label} aria-label={label} onClick={() => void check()}>{version ? "v" + version : label}</button>
+    {open && createPortal(
+      <Modal title={tr("群匠版本", "CrewDesk version")} onClose={() => setOpen(false)}
+        footer={<>
+          <button className="btn" disabled={busy} onClick={() => void check()}>{tr("重新检查", "Check again")}</button>
+          {result && <button className="btn primary" onClick={() => void bridge.openReleasePage(result.url).catch(() => setFailed(true))}>
+            {result.status === "newer" ? tr("前往 GitHub 下载", "Download on GitHub") : tr("打开发布页", "View releases")}
+          </button>}
+        </>}>
+        <div className="version-row">{tr("本机版本", "Installed")} <code>v{version}</code></div>
+        <div className="version-row">{tr("GitHub 最新正式版", "Latest on GitHub")} <code>{result && result.status !== "error" ? "v" + result.latest : "—"}</code></div>
+        <p role="status" className="version-status">{message}</p>
+        {failed && result && <p role="alert">{tr("未能打开浏览器，请访问 ", "Could not open browser. Visit ")}{result.url}</p>}
+      </Modal>, document.body)}
+  </>;
 }
 
 const THEME_OPTS: { mode: ThemeMode; label: string; icon: ReactNode }[] = [

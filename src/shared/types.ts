@@ -1022,6 +1022,10 @@ export type ThemeMode = "system" | "light" | "dark";
 export const THEME_MODES: ThemeMode[] = ["system", "light", "dark"];
 
 /** 启动时的更新提示：群匠新版本、本机 Claude Code 太旧 */
+export type ReleaseCheck =
+  | { status: "newer" | "current" | "ahead"; latest: string; url: string }
+  | { status: "error"; reason: "network" | "limit" | "unavailable"; url: string };
+
 export interface UpdateNotice {
   id: string;
   text: string;
@@ -1039,6 +1043,8 @@ export interface AiwgBridge {
   /** 界面语言（主进程记在 ui.json 里，Hub 的群通知跟着它） */
   getLang(): Promise<import("./i18n.js").Lang>;
   setLang(lang: import("./i18n.js").Lang): Promise<void>;
+  appVersion(): Promise<string>;
+  checkRelease(): Promise<ReleaseCheck>;
   checkUpdates(): Promise<UpdateNotice[]>;
   openReleasePage(url: string): Promise<void>;
   /** 点了系统通知：跳到对应的群和消息 */

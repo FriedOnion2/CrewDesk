@@ -1,7 +1,7 @@
 import type { ClaudeInstall } from "../adapters/claude-bin.js";
 import { compareVersions, STDIN_MCP_MIN } from "../adapters/claude-bin.js";
 import { tr } from "../shared/i18n.js";
-import type { UpdateNotice } from "../shared/types.js";
+import type { UpdateNotice, ReleaseCheck } from "../shared/types.js";
 
 export const RELEASES_PAGE = "https://github.com/FriedOnion2/CrewDesk/releases";
 /** 仓库改名前的地址：GitHub 会跳到新仓库，老版本弹的卡片里还是它 */
@@ -10,7 +10,9 @@ const LATEST_API = "https://api.github.com/repos/FriedOnion2/CrewDesk/releases/l
 
 /** 「去下载」只放行群匠自己的发布页 */
 export function isReleasePage(url: unknown): url is string {
-  return typeof url === "string" && [RELEASES_PAGE, LEGACY_RELEASES_PAGE].some((p) => url === p || url.startsWith(p + "/"));
+  return (
+    typeof url === "string" && [RELEASES_PAGE, LEGACY_RELEASES_PAGE].some((p) => url === p || url.startsWith(p + "/"))
+  );
 }
 
 export interface UpdateCheckDeps {
@@ -28,20 +30,46 @@ export async function checkForUpdates(deps: UpdateCheckDeps): Promise<UpdateNoti
 }
 
 async function appNotice(deps: UpdateCheckDeps): Promise<UpdateNotice | null> {
-  const res = await (deps.fetch ?? fetch)(LATEST_API, {
-    headers: { Accept: "application/vnd.github+json", "User-Agent": "CrewDesk" },
-    signal: AbortSignal.timeout(deps.timeoutMs ?? 10_000),
-  });
-  if (!res.ok) return null;
-  const rel = (await res.json()) as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
-  const latest = rel.tag_name?.replace(/^v/i, "");
-  if (!latest || rel.draft || rel.prerelease || compareVersions(latest, deps.appVersion) <= 0) return null;
-  const url = isReleasePage(rel.html_url) ? rel.html_url : RELEASES_PAGE;
+  const result = await checkRelease(deps);
+  if (result.status !== "newer") return null;
+  const { latest, url } = result;
   return {
     id: `app-${latest}`,
-    text: tr(`群匠有新版本 v${latest}（你现在用的是 v${deps.appVersion}）`, `CrewDesk v${latest} is available (you're on v${deps.appVersion})`),
+    text: tr(
+      `群匠有新版本 v${latest}（你现在用的是 v${deps.appVersion}）`,
+      `CrewDesk v${latest} is available (you're on v${deps.appVersion})`,
+    ),
     action: { label: tr("去下载", "Download"), url },
   };
+}
+
+export async function checkRelease(deps: UpdateCheckDeps): Promise<ReleaseCheck> {
+  const error = (reason: "network" | "limit" | "unavailable"): ReleaseCheck => ({
+    status: "error",
+    reason,
+    url: RELEASES_PAGE,
+  });
+  try {
+    const res = await (deps.fetch ?? fetch)(LATEST_API, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "CrewDesk" },
+      signal: AbortSignal.timeout(deps.timeoutMs ?? 10_000),
+    });
+    if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0"))
+      return error("limit");
+    if (!res.ok) return error("unavailable");
+    const rel = (await res.json()) as { tag_name?: string; html_url?: string; draft?: boolean; prerelease?: boolean };
+    const latest =
+      typeof rel?.tag_name === "string" && /^v?\d{1,9}\.\d{1,9}\.\d{1,9}$/i.test(rel.tag_name)
+        ? rel.tag_name.replace(/^v/i, "")
+        : "";
+    if (!latest || rel.draft || rel.prerelease) return error("unavailable");
+    const url = isReleasePage(rel.html_url) ? rel.html_url : RELEASES_PAGE;
+    const current = deps.appVersion.split("+")[0]!;
+    const diff = compareVersions(latest, current.split("-")[0]!) || (current.includes("-") ? 1 : 0);
+    return { status: diff > 0 ? "newer" : diff < 0 ? "ahead" : "current", latest, url };
+  } catch (e) {
+    return error(e instanceof SyntaxError ? "unavailable" : "network");
+  }
 }
 
 /**

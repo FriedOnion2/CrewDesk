@@ -19,6 +19,8 @@ const bridge: AiwgBridge = {
   setTheme: (mode) => ipcRenderer.invoke("aiwg:setTheme", mode) as Promise<void>,
   getLang: () => ipcRenderer.invoke("aiwg:getLang") as Promise<Lang>,
   setLang: (lang) => ipcRenderer.invoke("aiwg:setLang", lang) as Promise<void>,
+  appVersion: () => ipcRenderer.invoke("aiwg:appVersion"),
+  checkRelease: () => ipcRenderer.invoke("aiwg:checkRelease"),
   checkUpdates: () => ipcRenderer.invoke("aiwg:checkUpdates") as Promise<UpdateNotice[]>,
   openReleasePage: (url) => ipcRenderer.invoke("aiwg:openReleasePage", url) as Promise<void>,
   onOpen(listener) {

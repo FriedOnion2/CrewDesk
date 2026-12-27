@@ -1713,6 +1713,8 @@ export function createMockBridge(): AiwgBridge {
     setTheme: async (mode) => localStorage.setItem("aiwg-theme", mode),
     getLang: async () => (localStorage.getItem("aiwg-lang") === "en" ? "en" : "zh"),
     setLang: async (lang) => localStorage.setItem("aiwg-lang", lang),
+    appVersion: async () => "0.0.0",
+    checkRelease: async () => ({ status: "current", latest: "0.0.0", url: "https://github.com/FriedOnion2/CrewDesk/releases" }),
     checkUpdates: async () =>
       new URLSearchParams(location.search).has("updates")
         ? [

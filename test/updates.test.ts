@@ -4,7 +4,22 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compareVersions, findClaude, STDIN_MCP_MIN } from "../src/adapters/claude-bin.js";
-import { checkForUpdates, isReleasePage, RELEASES_PAGE } from "../src/hub/updates.js";
+import { checkRelease, checkForUpdates, isReleasePage, RELEASES_PAGE } from "../src/hub/updates.js";
+
+test("手动检查区分正式版、测试版、本机领先与查询失败", async () => {
+  const check = (appVersion: string, tag_name: string) => checkRelease({ appVersion, fetch: fakeFetch({ tag_name }) });
+  assert.equal((await check("0.1.9", "v0.1.10")).status, "newer");
+  assert.equal((await check("0.1.10", "v0.1.10")).status, "current");
+  assert.equal((await check("0.1.10-local.bge", "v0.1.10")).status, "newer");
+  assert.equal((await check("0.1.10+build", "v0.1.10")).status, "current");
+  assert.equal((await check("0.1.10", "v0.1.9")).status, "ahead");
+  const appVersion = "0.1.9";
+  for (const body of [{}, { tag_name:"bad" }, { tag_name:"v0.2.0", draft:true }, { tag_name:"v0.2.0", prerelease:true }]) {
+    assert.equal((await checkRelease({ appVersion, fetch:fakeFetch(body) })).status, "error");
+  }
+  assert.deepEqual(await checkRelease({ appVersion, fetch:fakeFetch({},429) }), { status:"error", reason:"limit", url:RELEASES_PAGE });
+  assert.deepEqual(await checkRelease({ appVersion, fetch:async () => { throw Error("offline"); } }), { status:"error", reason:"network", url:RELEASES_PAGE });
+});
 
 test("版本比较只看数字段", () => {
   assert.ok(compareVersions("0.1.10", "0.1.9") > 0);

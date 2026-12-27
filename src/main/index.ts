@@ -10,7 +10,7 @@ import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
 import { bundledBge } from "../hub/bge-worker.js";
 import { Hub } from "../hub/hub.js";
-import { checkForUpdates, isReleasePage } from "../hub/updates.js";
+import { checkForUpdates, checkRelease, isReleasePage } from "../hub/updates.js";
 import { getLang, isLang, setLang, tr, type Lang } from "../shared/i18n.js";
 import { THEME_MODES, type HubApi, type HubMethod, type HubUpdate, type ThemeMode } from "../shared/types.js";
 import { runLiveTest } from "./livetest.js";
@@ -339,6 +339,12 @@ async function main(): Promise<void> {
 
   // 每次启动查一次更新；界面加载完来取（查不到就是空的）
   const updates = process.env.AIWG_SELFTEST_OUT ? Promise.resolve([]) : checkForUpdates({ appVersion: app.getVersion(), claude: () => findClaude() });
+  ipcMain.handle("aiwg:appVersion", () => app.getVersion());
+  let pending: ReturnType<typeof checkRelease> | undefined;
+  ipcMain.handle("aiwg:checkRelease", () => {
+    pending ??= checkRelease({ appVersion: app.getVersion() }).finally(() => { pending = undefined; });
+    return pending;
+  });
   ipcMain.handle("aiwg:checkUpdates", () => updates);
   ipcMain.handle("aiwg:openReleasePage", async (_e, url: unknown) => {
     if (!isReleasePage(url)) throw new Error(tr("只能打开群匠的发布页", "Only the CrewDesk releases page can be opened"));
