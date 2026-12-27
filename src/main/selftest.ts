@@ -4,6 +4,8 @@
 // 不会唤醒任何真的 CLI：群里没有主持人，自检发的消息也不 @ 任何人。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bundledBge } from "../hub/bge-worker.js";
+import { localEmbedder } from "../hub/memory-search.js";
 import { nativeTheme, type BrowserWindow } from "electron";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -33,6 +35,19 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
   try {
     await sleep(2500);
     await shot("1-start");
+    if (process.env.AIWG_SELFTEST_BGE === "1") {
+      const runtime = bundledBge(process.resourcesPath);
+      if (!runtime) throw Error("Missing packaged BGE runtime");
+      try {
+        const embed = localEmbedder(undefined, undefined, undefined, runtime.infer)!;
+        const vectors = await embed(["照片尺寸", "减小图片大小", "退款到账"]);
+        const cos = (b: number[]) => {
+          const a=vectors[0]!;
+          return a.reduce((sum,x,i)=>sum+x*b[i]!,0) / (Math.hypot(...a)*Math.hypot(...b));
+        };
+        log.push({ step:"bge", ok:vectors.every(v=>v.length===1024) && cos(vectors[1]!)>cos(vectors[2]!) });
+      } finally { runtime.close(); }
+    }
     log.push({ step: "bridge", ok: await js<boolean>("typeof window.aiwg?.call === 'function'") });
     const providers = await js<{ id: string; models: unknown[]; maxConcurrent: number }[]>("window.aiwg.call('listProviders')");
     log.push({ step: "providers", providers: providers.map((p) => ({ id: p.id, models: p.models.length, maxConcurrent: p.maxConcurrent })) });

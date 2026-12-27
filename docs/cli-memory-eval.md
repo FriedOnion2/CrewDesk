@@ -46,12 +46,30 @@ foreach ($mode in @("baseline","checkpoint")) {
 
 - `read_history(query="谁来复核")` 查本话题以前的用户要求，排除本轮触发消息。
 - `read_history(task="T-1",query="交付位置")` 限定到用户明确提及该任务的要求、进度、关联产物。
-- 完整词匹配优先，最多返回四条带编号的片段。没完整匹配时可对最近 32 条候选片段用本机模型排序。更早的记录仍可按关键词搜索。撤回、已替代、其他话题和对当前成员仍在排队的消息不参与该检索。
-- 群设置中打开「本地语义检索任务记忆」。默认关闭。需自行运行已安装 bge-m3 的 Ollama，默认端口 11434，可用 AIWG_BGE_PORT 指定端口。仅访问 127.0.0.1，不跟随重定向。无自动下载。查询和候选片段发给本机服务，命中片段会作为工具结果返回给发起查询的 CLI。向量只在应用内存缓存，最多 256 项。服务不可用或超过 8 秒仍保留关键词结果。
+- 完整词匹配优先，最多返回四条带编号的片段。未完整匹配时优先保留部分关键词命中，最多取 32 条候选供本机模型排序。未命中关键词的同类进度若仅数字或空格变化，保留最近两版参与排序。明确的数字查询会检查数字边界，较早的原记录仍可用编号读取。撤回、已替代、其他话题和对当前成员仍在排队的消息不参与该检索。
+- 群设置中打开「本地语义检索任务记忆」。默认关闭。普通版本需运行已安装 bge-m3 的 Ollama，默认端口 11434，可用 AIWG_BGE_PORT 指定端口。仅访问 127.0.0.1，不跟随重定向。无自动下载。查询和候选片段发给本机服务，命中片段会作为工具结果返回给发起查询的 CLI。向量只在应用内存缓存，最多 256 项。服务不可用或超过 8 秒仍保留关键词结果。
 
-实测 6 个同义改写问题、6 条目标记录和 16 条干扰记录。整句关键词命中 0/6，BGE-M3 首位 5/6、前四 6/6。六次查询共计 419 个本地嵌入输入 token，单独计量。冷启动有过超时。模型预热后的复测，首次建缓存 248 毫秒，后续 20–25 毫秒。样本小，未衡量无答案问题的误报率。
+旧版 Ollama 路径实测 6 个同义改写问题、6 条目标记录和 16 条干扰记录。整句关键词命中 0/6，BGE-M3 首位 5/6、前四 6/6。六次查询共计 419 个本地嵌入输入 token，单独计量。冷启动有过超时。模型预热后的复测，首次建缓存 248 毫秒，后续 20–25 毫秒。样本小，未衡量无答案问题的误报率。
 
 ```powershell
 $env:AIWG_BGE_PORT = "11434"
 node --import tsx scripts/bge-memory-eval.ts
 ```
+
+### 可选的 Windows 本地引擎
+
+装有独立运行时的包在启用语义检索的群里按需读取本机已有的 BGE-M3 GGUF 文件。模型路径来自 OLLAMA_MODELS 或用户目录下的 .ollama/models。模型需已存在于 library/bge-m3:latest 清单，不会自动下载。本地子进程只接收父进程发来的片段，没有监听端口，CPU 推理，空闲两分钟后退出。加载失败或单批超过 20 秒回退关键词。向量只缓存在内存中，应用退出时清除。
+
+复现测试可在 Windows x64 本地构建未打包目录后准备以下运行时。测试使用 Node 26.15.1。安装只用于本机，不将 node.exe、第三方依赖、模型或群记录提交到仓库。
+
+```powershell
+$resources = (Resolve-Path release/win-unpacked/resources).Path
+$runtime = Join-Path $resources bge-runtime
+New-Item -ItemType Directory $runtime -Force
+Copy-Item scripts/bge-worker.mjs $runtime
+Copy-Item (Get-Command node.exe).Source (Join-Path $runtime node.exe)
+npm.cmd install --prefix $runtime --omit=optional --ignore-scripts --no-audit --save-exact node-llama-cpp@3.22.5 @node-llama-cpp/win-x64@3.22.5
+node --import tsx scripts/bge-memory-eval.ts $resources 320
+```
+
+长历史测试把干扰项增加到 320 条同模板的编号进度，目标是 6 条较早的记录。相同本地模型和问题下，旧候选策略前四命中 0/6，新策略 6/6，其中首位 5/6。嵌入输入从 583 降到 197 个 token。该结果针对重复进度密集的合成历史。对于内容各异的长记录，候选上限仍可能导致遗漏。上述 token 不计为 Claude、Codex 或 agy 的用量节省。

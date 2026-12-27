@@ -118,6 +118,7 @@ import {
 } from "./workspace.js";
 
 export interface HubOptions {
+  bge?: ReturnType<typeof import("./bge-worker.js").bundledBge>;
   dbPath: string;
   adapters: ProviderAdapter[];
   /** 手动模型表的位置，默认 ~/.ai-workgroup/models.json */
@@ -601,6 +602,7 @@ export class Hub implements HubApi, RunnerHost {
   async close(): Promise<void> {
     for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();
+    this.opts.bge?.close();
     if (this.specTimer) clearInterval(this.specTimer);
     for (const t of this.wakeTimers.values()) clearTimeout(t);
     this.wakeTimers.clear();
@@ -4006,7 +4008,7 @@ export class Hub implements HubApi, RunnerHost {
       if (task && t?.topicId !== topicId) throw new Error("当前话题找不到这张任务卡");
       if (!query && t) return taskMemory(this.store, t, new Set(), id);
       const embed = this.group(groupId).localTaskSearch === true
-        ? localEmbedder(process.env.AIWG_BGE_PORT ?? "11434", this.store) : undefined;
+        ? localEmbedder(process.env.AIWG_BGE_PORT ?? "11434", this.store, undefined, this.opts.bge?.infer) : undefined;
       const scope = t ?? { groupId, topicId, exclude: new Set(triggersOf(turn.req)) };
       const result = await searchTaskMemory(this.store, scope, id, query!, limit, embed);
       if (runner.turn !== turn || !allowed() || (t && this.store.getTask(t.id)?.topicId !== topicId))

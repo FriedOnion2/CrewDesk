@@ -3,6 +3,7 @@ import type { MessagePayload, Task } from "../shared/types.js";
 import type { Store } from "./store.js";
 import { taskEvidence } from "./task-memory.js";
 
+export type Batch = { embeddings: number[][]; prompt_eval_count?: number };
 type Embed = (texts: string[]) => Promise<number[][]>;
 
 /** Opt in with a port only. Never follow redirects or fetch a missing model. */
@@ -12,12 +13,25 @@ export function localEmbedder(
   port = process.env.AIWG_BGE_PORT,
   store?: Store,
   report?: (tokens: number) => void,
+  infer?: (input: string[]) => Promise<Batch>,
 ): Embed | undefined {
-  if (!port || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return;
+  if (!infer && (!port || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)) return;
+  const engine = infer ? "embedded" : port;
+  async function ollama(input: string[]): Promise<Batch> {
+    const res = await fetch("http://127.0.0.1:" + Number(port) + "/api/embed", {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "bge-m3", input }),
+    });
+    if (!res.ok) throw Error("Local embedding unavailable");
+    return res.json();
+  }
   return async (input) => {
     const cache = store ? (caches.get(store) ?? new Map<string, number[]>()) : new Map<string, number[]>();
     if (store) caches.set(store, cache);
-    const keys = input.map((text) => port + ":" + createHash("sha256").update(text).digest("hex"));
+    const keys = input.map((text) => engine + ":" + createHash("sha256").update(text).digest("hex"));
     const missing = new Map<string, string>();
     const batch = new Map<string, number[]>();
     keys.forEach((key, i) => {
@@ -26,18 +40,7 @@ export function localEmbedder(
       else missing.set(key, input[i]!);
     });
     if (!missing.size) return keys.map((k) => batch.get(k)!);
-    const res = await fetch("http://127.0.0.1:" + Number(port) + "/api/embed", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(8000),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: "bge-m3", input: [...missing.values()] }),
-    });
-    if (!res.ok) throw Error("Local embedding unavailable");
-    const { embeddings, prompt_eval_count } = (await res.json()) as {
-      embeddings: number[][];
-      prompt_eval_count?: number;
-    };
+    const { embeddings, prompt_eval_count } = await (infer ?? ollama)([...missing.values()]);
     report?.(prompt_eval_count ?? 0);
     const dimension = embeddings?.[0]?.length;
     if (
@@ -85,6 +88,19 @@ function* evidence(store: Store, scope: Task | TopicScope, memberId: string) {
   }
 }
 
+// A lookup for 17 must not resolve to stage 317 or 170. Check later occurrences too.
+function literalOffset(text: string, term: string): number {
+  if (!term.length) return -1;
+  const checkLeft = /^\d/.test(term),
+    checkRight = /\d$/.test(term);
+  for (let at = text.indexOf(term); at >= 0; at = text.indexOf(term, at + 1)) {
+    if (checkLeft && /\d/.test(text[at - 1] ?? "")) continue;
+    if (checkRight && /\d/.test(text[at + term.length] ?? "")) continue;
+    return at;
+  }
+  return -1;
+}
+
 export async function searchTaskMemory(
   store: Store,
   task: Task | TopicScope,
@@ -94,20 +110,39 @@ export async function searchTaskMemory(
   embed?: Embed,
 ) {
   const terms = query.trim().toLowerCase().split(/\s+/).slice(0, 8);
-  const rows = [];
-  // Keep exact matches even if many recent progress reports precede them.
+  type Row = { id: number; kind: string; text: string; exact: boolean; score: number };
+  const exactRows: Row[] = [];
+  const candidates: Row[] = [];
+  const patterns = new Map<string, number>();
+  // Preserve the newest two versions of repetitive status notes. An explicit number or
+  // other literal match always wins, even when it occurs far back in the history.
   for (const { id, kind, text } of evidence(store, task, memberId)) {
     const lower = text.toLowerCase();
-    const hits = terms.map((t) => lower.indexOf(t)).filter((i) => i >= 0);
+    const hits = terms.map((t) => literalOffset(lower, t)).filter((i) => i >= 0);
     const exact = hits.length === terms.length;
-    if (rows.length >= 32 && !exact) continue;
+    if (!exact && !hits.length && (!embed || candidates.length >= 32)) continue;
     const start = Math.max(0, (hits[0] ?? 0) - 110);
     const excerpt = (start ? "…" : "") + text.slice(start, start + 340) + (start + 340 < text.length ? "…" : "");
-    rows.push({ id, kind, text: excerpt, exact, score: hits.length / terms.length });
-    if (rows.length >= 40) break;
+    const row = { id, kind, text: excerpt, exact, score: hits.length / terms.length };
+    if (exact) {
+      exactRows.push(row);
+      if (exactRows.length >= Math.min(4, limit)) break;
+      continue;
+    }
+    if (!hits.length) {
+      const key = kind + ":" + excerpt.replace(/\d+/g, "#").replace(/\s+/g, " ");
+      const seen = patterns.get(key) ?? 0;
+      if (seen >= 2) continue;
+      patterns.set(key, seen + 1);
+    }
+    if (candidates.length === 32 && row.score <= candidates[31]!.score) continue;
+    candidates.push(row);
+    if (row.score) candidates.sort((a, b) => b.score - a.score || b.id - a.id);
+    if (candidates.length > 32) candidates.pop();
   }
+  const rows = [...exactRows, ...candidates];
   let semantic = false;
-  const runModel = embed && rows.length && !rows.some((r) => r.exact);
+  const runModel = embed && rows.length && !exactRows.length;
   if (runModel && embed) {
     try {
       const vectors = await embed([query, ...rows.map((r) => r.text)]);

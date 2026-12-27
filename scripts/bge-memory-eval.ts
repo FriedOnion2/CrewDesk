@@ -1,4 +1,5 @@
 // Synthetic only. Start a local Ollama instance with bge-m3, set AIWG_BGE_PORT.
+import { bundledBge } from "../src/hub/bge-worker.js";
 import { Store } from "../src/hub/store.js";
 import { localEmbedder, searchTaskMemory } from "../src/hub/memory-search.js";
 import type { Task } from "../src/shared/types.js";
@@ -20,7 +21,9 @@ const task: Task = {
   updatedAt: 1,
 };
 let localTokens = 0;
-const embed = localEmbedder(undefined, db, (n) => (localTokens += n));
+const runtime = process.argv[2] ? bundledBge(process.argv[2]) : undefined;
+if (process.argv[2] && !runtime) throw Error("Missing bundled runtime");
+const embed = localEmbedder(undefined, db, (n) => (localTokens += n), runtime?.infer);
 if (!embed) throw Error("Set AIWG_BGE_PORT to the local Ollama port");
 const cases = [
   ["登录凭据泄露后，注销全部会话并轮换密钥。", "账号被盗怎么办"],
@@ -42,7 +45,8 @@ const ids = cases.map(
       payload: { taskId: "T-1", status: "doing", note },
     }).id,
 );
-for (let i = 0; i < 16; i++)
+const noise = Number(process.argv[3] ?? 16);
+for (let i = 0; i < noise; i++)
   db.appendEvent({
     groupId: "g",
     topicId: "t",
@@ -66,4 +70,5 @@ for (const [i, [, query]] of cases.entries()) {
   console.log({ i, rank, ms: Date.now() - start });
 }
 console.log({ exact, top1, top4, count: cases.length, localTokens });
+runtime?.close();
 db.close();

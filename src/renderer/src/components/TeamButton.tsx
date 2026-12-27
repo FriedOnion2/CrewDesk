@@ -398,8 +398,8 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             )}</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.localTaskSearch} onChange={(e) => fire("updateGroup", g.id, { localTaskSearch: e.target.checked })} />
             <span>{tr("本地语义检索任务记忆", "Search task memory locally by meaning")}<em className="hint">{tr(
-              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 Ollama 的 bge-m3 排序。需提前安装模型，服务不可用时保留关键词结果。",
-              "When a user or task history search lacks a full keyword match, local Ollama ranks the query and matching topic excerpts with bge-m3. Install the model first. Keyword search still works offline.",
+              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 BGE-M3 排序。优先用随包提供的本地引擎，普通版本使用 Ollama。不可用时保留关键词结果。",
+              "When a user or task history search lacks a full keyword match, local BGE-M3 ranks the query and topic excerpts using the bundled engine when installed or Ollama otherwise. Keyword search still works offline.",
             )}</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />
             <span>{tr("精简自动批准记录", "Compact auto-approval records")}<em className="hint">{tr(

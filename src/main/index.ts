@@ -8,6 +8,7 @@ import { AgyAdapter } from "../adapters/agy.js";
 import { ClaudeAdapter } from "../adapters/claude.js";
 import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
+import { bundledBge } from "../hub/bge-worker.js";
 import { Hub } from "../hub/hub.js";
 import { checkForUpdates, isReleasePage } from "../hub/updates.js";
 import { getLang, isLang, setLang, tr, type Lang } from "../shared/i18n.js";
@@ -350,6 +351,7 @@ async function main(): Promise<void> {
     if (!process.env.AIWG_SELFTEST_OUT) ensureToastShortcut();
   }
   hub = new Hub({
+    bge: app.isPackaged ? bundledBge(process.resourcesPath) : undefined,
     dbPath: join(DATA_DIR, "hub.db"),
     confirmRules: async (name, before, after) => {
       if (!win || win.isDestroyed()) return false;

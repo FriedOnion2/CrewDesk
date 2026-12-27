@@ -119,3 +119,48 @@ test("task retrieval keeps exact hits, filters revoked sources during inference 
     assert.equal(recalled.facts.length,0);
   } finally {db.close();}
 });
+
+test("repetitive progress does not evict older semantic candidates or hide exact numbers", async () => {
+  const {searchTaskMemory, localEmbedder}=await import("../src/hub/memory-search.js");
+  const db=new Store(":memory:");
+  const scope={groupId:"g",topicId:"t",exclude:new Set<number>()};
+  const add=(text:string)=>db.appendEvent({groupId:"g",topicId:"t",memberId:null,kind:"message",payload:{text,mentions:[]},rootId:null,hops:0});
+  try {
+    const original=add("照片需要压缩到一兆以内");
+    for(let i=0;i<320;i++) add("阶段 "+i+" 已验证");
+    let calls=0, size=0;
+    const embed=localEmbedder(undefined,db,undefined,async input=>{
+      calls++; size=input.length;
+      return {embeddings:input.map(s=>s.includes("照片")||s.includes("图片")?[1,0]:[0,1])};
+    });
+    for(let i=0;i<2;i++){
+      const hit=await searchTaskMemory(db,scope,"a","图片体积",4,embed);
+      assert.equal(hit.semantic,true);
+      assert.equal(hit.facts[0]?.id,original.id);
+    }
+    assert.equal(calls,1);
+    assert.equal(size,4);
+    const old=await searchTaskMemory(db,scope,"a","阶段 17 已验证",4,embed);
+    assert.equal(old.facts[0]?.text,"阶段 17 已验证");
+    assert.equal(calls,1);
+    const partial=await searchTaskMemory(db,scope,"a","照片 图片",4);
+    assert.equal(partial.facts[0]?.id,original.id);
+  } finally {db.close();}
+});
+
+test("invalid local vector output never replaces keyword fallback or enters cache",async()=>{
+  const {searchTaskMemory,localEmbedder}=await import("../src/hub/memory-search.js");
+  const db=new Store(":memory:");
+  try{
+    const scope={groupId:"g",topicId:"t",exclude:new Set<number>()};
+    db.appendEvent({groupId:"g",topicId:"t",memberId:null,kind:"message",payload:{text:"路径 out/report",mentions:[]},rootId:null,hops:0});
+    let calls=0;
+    const embed=localEmbedder(undefined,db,undefined,async input=>({embeddings:++calls===1?[[NaN]]:input.map(()=>[0,1])}));
+    const run=()=>searchTaskMemory(db,scope,"a","路径 位置",4,embed);
+    const offline=await run();
+    assert.equal(offline.semantic,false);
+    assert.equal(offline.facts.length,1);
+    assert.equal((await run()).semantic,true);
+    assert.equal(calls,2);
+  }finally{db.close();}
+});
