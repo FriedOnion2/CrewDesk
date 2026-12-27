@@ -63,7 +63,7 @@ When you code with several AIs at once, you usually end up copy-pasting between 
 | **Guardrails** | Emergency stop (interrupts everyone, clears queues, denies pending approvals, turns off auto-approve, freezes the group); per-turn timeout (measured by inactivity: a member is interrupted only after this long with no output and no tool calls, and long-running commands don't count; one that keeps working can run up to 3× the limit; time spent waiting for your approval doesn't count, up to two extra hours); a cap on concurrently running members per provider (1–3). You can pause a member and cancel its queued wakes one by one. When a CLI reports the vendor as busy, overloaded, rate-limited or disconnected, the turn is retried automatically up to twice, but only if it hadn't started acting yet or had only read things up to the error (no messages posted, no files changed, only read-only commands run); a turn that already ran a command that changes things is never silently rerun |
 | **Auto-approve all approvals** | A dangerous switch in group settings, off by default: commands, network access, external tools and request_approval from coding members are approved by the app directly, each one logged (secrets in commands are masked). Requests from read-only members still wait for you |
 | **Attachments** | Drag files or images into the group and members can read them. The input box can capture this window in one click and send it to members, so a read-only UI QA member can see the interface (API members only get the path, not the image) |
-| **Update check** | Click the version next to CrewDesk in the top left to compare your version with the latest stable GitHub release. Checks for a new version once per launch and shows a notice in the top-right corner; "Download" opens the releases page. If your local Claude Code is too old, it also reminds you to run `claude update` |
+| **One-click updates** | Click the version at the top left to check GitHub, or use the launch notification. Choose **Update now** and keep working. CrewDesk restarts once all groups are idle and keeps your data and settings. Older Claude Code installations get a separate `claude update` reminder. |
 | **Light / dark** | Follow the system or switch manually |
 | **中文 / English** | The interface supports Chinese and English; switch with **中 / EN** in the sidebar footer, next to Appearance |
 
@@ -95,10 +95,23 @@ Download from [Releases](https://github.com/FriedOnion2/CrewDesk/releases/latest
 
 - `CrewDesk-Setup-x.y.z.exe`: installer
 - `CrewDesk-x.y.z-portable.exe`: portable, just double-click to run
+- `CrewDesk-x.y.z-win-x64.zip`: extract the entire archive to its own folder and run `群匠.exe`
 
 The installer isn't code-signed, so on first launch Windows SmartScreen may warn about an "Unknown publisher". Click "More info → Run anyway".
 
-git mode requires [git](https://git-scm.com/) on your machine; without git, only no-repo mode is available.
+Git mode requires [Git](https://git-scm.com/) on your machine.
+
+### One-click updates
+
+**First upgrade** — If you use v0.1.49 or earlier, wait for work to finish, quit and manually install v0.1.50 or later once.
+
+1. Click the version next to CrewDesk or use the startup notice. Choose **Update now** when a stable release is available.
+2. CrewDesk downloads the matching package from GitHub and checks its size and SHA-256 digest. Keep working or cancel before restart.
+3. CrewDesk waits for running and queued work, approvals, discussions and imminent scheduled wakes across all groups. After 10 continuous idle seconds it quits, updates and restarts. New work resets the countdown. If the wait persists, check paused queues and pending approvals.
+
+CrewDesk keeps your settings and data directory (default `~/.ai-workgroup`). After shutdown it backs up the database and UI preferences under `update-backups/` there. The portable EXE keeps its name. ZIP updates preserve extra files such as local runtimes. Future scheduled wakes resume after restart.
+
+Retry after a network or verification failure. If the matching asset is unavailable or the folder is read-only, download the corresponding package from [Releases](https://github.com/FriedOnion2/CrewDesk/releases/latest).
 
 ## Quick start
 
@@ -195,7 +208,7 @@ The tool loop supports streaming output, multi-step tool calls, interrupts, stee
 
 ## Running from source
 
-Requires Node.js 22 or later.
+Requires Node.js 22 or later. Windows builds use the .NET Framework 4.x C# compiler for the separate updater.
 
 ```powershell
 git clone https://github.com/FriedOnion2/CrewDesk.git
@@ -204,7 +217,7 @@ npm install
 npm run dev        # dev mode, reloads on code changes
 npm test           # unit tests: fake CLIs and a fake API server, no quota spent
 npm run typecheck
-npm run dist       # build the Windows installer and portable versions into release/
+npm run dist       # build the Windows installer, portable EXE and ZIP in release/
 ```
 
 ## Project structure
