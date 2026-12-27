@@ -1,4 +1,4 @@
-import { compactSpecs } from "./neutral.js";
+import { contextView, retainedHistory } from "./context-view.js";
 // API 成员的会话：应用自己跑工具循环（流式输出 → 工具调用 → 执行 → 回填结果），不经过任何 CLI。
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -13,8 +13,6 @@ import { GROUP_TOOL_NAMES, runTool, toolSpecs, type ApiToolHost, type ToolCtx } 
 
 export const MAX_RETRIES = 3;
 const MAX_RETRY_DELAY_MS = 30_000;
-const KEEP_FULL_TOOL_RESULTS = 6;
-const SHRUNK_RESULT_CHARS = 600;
 const MAX_SAVED_MESSAGES = 400;
 
 export interface ApiSessionDeps {
@@ -32,12 +30,6 @@ export interface ApiSessionDeps {
 
 import { estimateTokens } from "../../shared/estimateTokens.js";
 export { estimateTokens };
-
-function messageTokens(m: NeutralMessage): number {
-  if (m.role === "user") return estimateTokens(m.text) + 4;
-  if (m.role === "assistant") return estimateTokens(m.text) + m.toolCalls.reduce((n, c) => n + estimateTokens(JSON.stringify(c.input)) + 8, 4);
-  return m.results.reduce((n, r) => n + estimateTokens(r.content) + 8, 0);
-}
 
 export function apiSystemPrompt(m: MemberSpec, chatOnly: boolean, tools: ToolSpec[]): string {
   const env = [`你的工作目录：${m.cwd}`, `操作系统：${process.platform}`, `现在是 ${new Date().toLocaleString("zh-CN", { hour12: false })}`];
@@ -83,7 +75,7 @@ export class ApiSession extends BaseSession {
       if (!f || !existsSync(f)) throw new Error("找不到这个会话的记录，开新会话");
       const saved = JSON.parse(readFileSync(f, "utf8")) as { history?: NeutralMessage[] };
       const h = Array.isArray(saved.history) ? saved.history : [];
-      // 存的时候可能从一轮中间截断：从第一个完整的轮次开始
+      // 旧版存档可能从一轮中间截断，从第一个完整的轮次开始
       const first = h.findIndex((x) => x.role === "user" && x.turnStart);
       this.history = first >= 0 ? h.slice(first) : [];
     }
@@ -145,6 +137,7 @@ export class ApiSession extends BaseSession {
     const signal = this.turnCtrl!.signal;
     const ctx: ToolCtx = { member: m, host: this.deps.host, signal, approve: (action, detail) => this.approve(action, detail) };
     let stopReason = "end_turn";
+    this.history = retainedHistory(this.history, MAX_SAVED_MESSAGES);
     this.history.push({ role: "user", text, turnStart: true, specSpan });
     try {
       for (let step = 0; ; step++) {
@@ -297,7 +290,7 @@ export class ApiSession extends BaseSession {
 
   /**
    * 上下文管理：估算超过模型窗口的 80%（减去输出预留）时，先把较早的工具结果截短，
-   * 还不够就按轮丢掉最早的对话（每次唤醒的提示本身带着群聊摘要，丢掉旧轮次不会丢掉群里的事）。
+   * 还不够就按轮省略最早的对话。只修改本次请求视图。
    */
   private fitContext(system: string, tools: ToolSpec[], cfg: ApiProviderConfig): NeutralMessage[] {
     const window = cfg.models.find((x) => x.id === this.member.model)?.contextWindow ?? API_DEFAULTS.contextWindow;
@@ -306,67 +299,14 @@ export class ApiSession extends BaseSession {
     if (this.forceCompact) budget = Math.floor(budget / 2);
     this.forceCompact = false;
     budget = Math.max(budget, 2000);
-    const view = compactSpecs(this.history);
-    const total = () => view.reduce((n, msg) => n + messageTokens(msg), 0);
-    if (total() <= budget) return view;
-
-    let shrunk = 0;
-    const toolIdx = this.history.flatMap((msg, i) => (msg.role === "tool" ? [i] : []));
-    for (const i of toolIdx.slice(0, Math.max(0, toolIdx.length - KEEP_FULL_TOOL_RESULTS))) {
-      const msg = this.history[i] as Extract<NeutralMessage, { role: "tool" }>;
-      for (const r of msg.results) {
-        if (r.content.length > SHRUNK_RESULT_CHARS) {
-          r.content = `${r.content.slice(0, SHRUNK_RESULT_CHARS)}\n…（为节省上下文，后面截掉了）`;
-          shrunk++;
-        }
-      }
-    }
-    let dropped = 0;
-    while (total() > budget) {
-      const starts = this.history.flatMap((msg, i) => (msg.role === "user" && msg.turnStart && i > 0 ? [i] : []));
-      // 至少留下当前这一轮
-      const cut = starts.find((i) => i > 0);
-      if (cut === undefined || cut >= this.lastTurnStart()) break;
-      this.history.splice(0, cut);
-      if (view !== this.history) view.splice(0, cut);
-      dropped++;
-    }
-    if (dropped) {
-      const first = this.history[0];
-      if (first?.role === "user") {
-        const notice = "（更早的对话已省略以节省上下文）\n\n";
-        this.history[0] = { ...first, text: notice + first.text,
-          specSpan: first.specSpan && { ...first.specSpan, start: first.specSpan.start + notice.length } };
-      }
-    }
-    // 当前这一轮本身就太长：把这一轮里较早的工具结果也截短
-    if (total() > budget) {
-      const cur = this.lastTurnStart();
-      const own = this.history.flatMap((msg, i) => (msg.role === "tool" && i > cur ? [i] : []));
-      for (const i of own.slice(0, Math.max(0, own.length - 2))) {
-        for (const r of (this.history[i] as Extract<NeutralMessage, { role: "tool" }>).results) {
-          if (r.content.length > 2000) {
-            r.content = `${r.content.slice(0, 2000)}\n…（为节省上下文，后面截掉了）`;
-            shrunk++;
-          }
-        }
-      }
-    }
+    const { messages, dropped, shrunk } = contextView(this.history, budget);
     if (dropped || shrunk) {
       this.emit({
         kind: "worklog",
         text: `上下文快满了：${[dropped ? `省略了更早的 ${dropped} 轮对话` : "", shrunk ? `截短了 ${shrunk} 个工具结果` : ""].filter(Boolean).join("，")}`,
       });
     }
-    return compactSpecs(this.history);
-  }
-
-  private lastTurnStart(): number {
-    for (let i = this.history.length - 1; i >= 0; i--) {
-      const msg = this.history[i]!;
-      if (msg.role === "user" && msg.turnStart) return i;
-    }
-    return 0;
+    return messages;
   }
 
   /** 中途出错或打断后，补齐没有结果的工具调用，保证下次请求的历史是合法的 */
@@ -393,7 +333,7 @@ export class ApiSession extends BaseSession {
     if (!f) return;
     try {
       mkdirSync(this.deps.sessionsDir!, { recursive: true });
-      writeFileSync(f, JSON.stringify({ model: this.member.model, savedAt: Date.now(), history: this.history.slice(-MAX_SAVED_MESSAGES) }));
+      writeFileSync(f, JSON.stringify({ model: this.member.model, savedAt: Date.now(), history: retainedHistory(this.history, MAX_SAVED_MESSAGES) }));
     } catch {
       // 存不下就算了：只影响重启后续接
     }

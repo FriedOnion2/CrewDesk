@@ -72,6 +72,7 @@ import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions,
 import { branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { markerParts, markerReady } from "./marker.js";
+import { taskMemory } from "./task-memory.js";
 import { specMatches } from "./spec-search.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -341,7 +342,7 @@ export class Hub implements HubApi, RunnerHost {
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
       },
       compactSpec: (who, args) => this.memberCompactSpec(who, args),
-      readHistory: (who, since, limit, includeMeta, offset) => this.memberReadHistory(who, since, limit, includeMeta, offset),
+      readHistory: (who, since, limit, includeMeta, offset, task) => this.memberReadHistory(who, since, limit, includeMeta, offset, task),
       searchHistory: (who, query, opts) => this.memberSearchHistory(who, query, opts),
       createTask: (who, args) => this.memberCreateTask(who, args),
       cancelTask: (who, args) => this.memberCancelTask(who, args),
@@ -3823,7 +3824,7 @@ export class Hub implements HubApi, RunnerHost {
       topicId: req?.topicId ?? this.mainTopic(r.member.groupId).id,
       memberId: r.member.id,
       kind: "artifact",
-      payload: { type: args.type, title: args.title, path: resolve(base, args.path), ...(args.note ? { note: args.note } : {}) },
+      payload: { type: args.type, title: args.title, path: resolve(base, args.path), ...(req?.taskId ? { taskRef: req.taskId } : {}), ...(args.note ? { note: args.note } : {}) },
       rootId: req?.rootId ?? null,
       hops: req?.hops ?? 1,
     });
@@ -3984,7 +3985,13 @@ export class Hub implements HubApi, RunnerHost {
     return items;
   }
 
-  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0): Promise<unknown> {
+  private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0, task?: string): Promise<unknown> {
+    if (task) {
+      const runner = this.runnerOf(who);
+      const t = this.findTask(runner.member.groupId, task);
+      if (!t || !runner.turn || runner.turn.req.topicId !== t.topicId) throw new Error("当前话题找不到这张任务卡");
+      return taskMemory(this.store, t);
+    }
     if (offset && (limit !== 1 || since === undefined)) throw new Error("分段补读需要指定 since 和 limit=1");
     const r = this.runnerOf(who);
     const topicId = r.turn?.req.topicId ?? this.mainTopic(r.member.groupId).id;

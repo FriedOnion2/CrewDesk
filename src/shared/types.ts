@@ -432,6 +432,8 @@ export function changesTitle(p: Pick<ArtifactPayload, "files">): string {
 }
 
 export interface ArtifactPayload {
+  /** Task that dispatched the turn publishing this artifact. */
+  taskRef?: string;
   /** changes：不建仓库的群里，成员这一轮直接改了目录里的哪些文件 */
   type: "file" | "diff" | "image" | "changes";
   title: string;

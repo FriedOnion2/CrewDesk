@@ -1,3 +1,4 @@
+import { restoreTaskMemory, taskCodes } from "./task-memory.js";
 import { estimateTokens } from "../shared/estimateTokens.js";
 import { specPreview } from "../shared/spec.js";
 import { addUsage, coreRules, coreBlock, selectMemory } from "../shared/team.js";
@@ -143,6 +144,7 @@ interface TurnCtx {
   touched?: string[];
   /** 这是自动换新会话后的第一轮：正常跑完才清掉交接记录 */
   rolled?: boolean;
+  focusedTask?: string;
 }
 
 /** 运行器需要 Hub 提供的东西 */
@@ -264,6 +266,7 @@ export class MemberRunner {
   private delivered = new Set<number>();
   /** 最近一轮是否正常跑完：只在正常跑完之后自动换新会话 */
   private lastTurnOk = false;
+  private focusedTask?: string;
   /** 正在收交接摘要：这时没有 turn，回答记在这里，不发到群里 */
   private capture?: { finals: string[]; live: string };
   /** 急停之后的等待重试要作废 */
@@ -640,9 +643,8 @@ export class MemberRunner {
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
       const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)), group.userMessageCap ?? DEFAULT_USER_MESSAGE_CAP);
       const latest = this.host.store.latestEventId(m.groupId);
-      const tasks = this.host.store
-        .listTasks(m.groupId)
-        .filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
+      const allTasks = this.host.store.listTasks(m.groupId);
+      const tasks = allTasks.filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
       const roleCard = this.host.roleCard(m);
       const source = readSpec(group.rootDir);
       const version = specVersion(source);
@@ -651,9 +653,17 @@ export class MemberRunner {
         ? (group.foldedSpecVersion === version ? specPreview(source).text : source)
         : "";
       const core = coreRules(group.teamNotes, req.topicId);
-      const memory = selectMemory(group.teamNotes, req.topicId, [req.reason, ...triggers.map((e) =>
-          e.kind === "message" && !(e.payload as MessagePayload).recalledAt ? (e.payload as MessagePayload).text : "")].join("\n"));
+      const triggerText = triggers.flatMap(e => e.kind === "message" && !(e.payload as MessagePayload).recalledAt
+        ? [(e.payload as MessagePayload).text] : []).join("\n");
+      const memory = selectMemory(group.teamNotes, req.topicId, req.reason + "\n" + triggerText);
       const importantRules = this.host.store.importantRules(m.groupId);
+      const codes = taskCodes(triggerText);
+      const fresh = sessionResult === "new" || handoff || !!rolled;
+      const target = req.taskId ? allTasks.find(t => t.id === req.taskId)
+        : codes.size === 1 ? allTasks.find(t => codes.has(t.code))
+        : fresh && (seen > 0 || overflow) && !codes.size && tasks.length === 1 && tasks[0]?.status === "doing" ? tasks[0] : undefined;
+      const taskMemory = target && target.topicId === req.topicId && !target.cancelled && !target.proposed &&
+        (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, digest.ids, m.id) : "";
       const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
       const prompt = buildWakePrompt({
         importantRules,
@@ -661,9 +671,9 @@ export class MemberRunner {
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
         tasks,
         now: nowLine(group.workTimeZone),
-        handoffNote: rolled?.note || undefined,
+        handoffNote: rolled?.topicId === req.topicId ? rolled.note || undefined : undefined, taskMemory,
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
-          : rolled ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
+          : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
           : prevMode && prevMode !== mode
           ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + reason
           : reason,
@@ -679,7 +689,7 @@ export class MemberRunner {
       }
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
+      this.turn = { req, promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, focusedTask: target?.id, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -922,6 +932,7 @@ export class MemberRunner {
     if (!t) return;
     this.turn = undefined;
     this.lastTurnOk = t.ok;
+    this.focusedTask = t.ok ? t.focusedTask : undefined;
     if (t.ok && t.rolled && this.state.handoff) this.state.handoff = undefined;
     this.logTurn(t, t.timedOut ? "timeout" : t.failed ? "failed" : t.interrupted ? "interrupted" : "ok");
     if (this.streamTimer) clearTimeout(this.streamTimer);
@@ -1518,7 +1529,7 @@ export class MemberRunner {
     }
     if (this.disposed) return;
     if (this.session !== session) return;
-    this.state.handoff = { note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
+    this.state.handoff = { topicId, note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio };
     this.state.cliSessionId = null;
     this.state.context = undefined;
     this.runtime.context = undefined;

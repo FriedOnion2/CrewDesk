@@ -33,7 +33,7 @@ export interface MemberState {
    * 上下文过了阈值、Hub 已经换掉旧会话：下次唤醒按交接处理（补最近的话题消息、带上交接摘要），
    * 那一轮正常跑完再清掉。note 是成员在旧会话里写的交接摘要，没写成就是空串
    */
-  handoff?: { note: string; at: number; ratio: number };
+  handoff?: { topicId?: string; note: string; at: number; ratio: number };
 }
 
 const SCHEMA_VERSION = 8;
@@ -506,6 +506,16 @@ export class Store {
       ORDER BY id DESC LIMIT 301
     `).all(groupId, topicId, since, self) as unknown as EventRow[];
     return rows.reverse().map(toEvent);
+  }
+
+  *taskSources(t: Task): Generator<GroupEvent> {
+    const stmt = this.db.prepare(`SELECT * FROM events WHERE group_id=? AND topic_id=? AND (
+      (kind='task_update' AND json_extract(payload,'$.taskId') IN (?,?)) OR
+      (kind='message' AND member_id IS NULL AND instr(upper(json_extract(payload,'$.text')),?)>0) OR
+      (kind='artifact' AND (json_extract(payload,'$.taskRef')=? OR instr(upper(json_extract(payload,'$.title')),?)>0))
+    ) ORDER BY id DESC`);
+    for (const row of stmt.iterate(t.groupId, t.topicId, t.code, t.id, t.code, t.id, t.code))
+      yield toEvent(row as unknown as EventRow);
   }
 
   /** 长时间离线也能取到最近的用户要求，不让几百条进度汇报把它挤掉。 */

@@ -2386,3 +2386,32 @@ test("完成标记：等文件期间不唤醒，文件出现仅叫一次，拒�
     assert.deepEqual(hub.store.getSetting("scheduledWakes"), {});
   } finally { await hub.close(); }
 });
+
+test("任务记忆只在切换或重置时补入，连续唤醒可从 MCP 主动取回", async () => {
+  const { hub, group, topicId, idOf, adapter } = await setup([draft("Astra")], { useGit: false });
+  const ownerId = idOf("Astra");
+  const prompts: string[] = [];
+  let lookup = "";
+  adapter.scripts.set("Astra", async c => {
+    prompts.push(c.prompt);
+    if (prompts.length === 2) lookup = await c.tool("read_history", { task: "T-1" });
+    c.say("ok");
+  });
+  try {
+    hub.store.saveTask({ id: "job", groupId: group.id, topicId, ownerId, code: "T-1", title: "核验", status: "doing",
+      acceptance: "复核", scopeGlobs: [], assignedBy: null, proposed: false, createdAt: 1, updatedAt: 1 });
+    hub.store.appendEvent({ groupId: group.id, topicId, memberId: ownerId, rootId: null, hops: 0, kind: "artifact",
+      payload: { type: "file", title: "交接", taskRef: "job", path: "result-771.tsv" } });
+    for (let i=1;i<=3;i++) {
+      if (i === 3) await hub.resetMemberSession(ownerId);
+      await hub.sendMessage(group.id, topicId, "@Astra 继续 T-1");
+      await waitFor(() => hub.store.getMemberState(ownerId).turns >= i);
+    }
+    assert.match(prompts[0]!, /result-771/);
+    assert.doesNotMatch(prompts[1]!, /任务记忆|result-771/);
+    assert.match(lookup, /result-771/);
+    assert.match(prompts[2]!, /result-771/);
+  } finally {
+    await hub.close();
+  }
+});

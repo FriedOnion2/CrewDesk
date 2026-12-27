@@ -77,7 +77,13 @@ export function digestLine(e: GroupEvent, nameOf: (memberId: string | null) => s
     }
     case "task_update": {
       const p = e.payload as TaskUpdatePayload;
-      return `#${e.id} ${who} 把任务 ${p.taskId} 标为 ${p.status}${p.note ? `：${clip(p.note, 300)}` : ""}`;
+      const prefix = `#${e.id} ${who} 把任务 ${p.taskId} 标为 ${p.status}`;
+      if (!p.note) return prefix;
+      if (maxChars !== FULL_EVENT_CHARS) return prefix + "：" + clip(p.note, 300);
+      let end = offset + maxChars;
+      if (end < p.note.length && /[\uD800-\uDBFF]/.test(p.note[end - 1]!)) end--;
+      return prefix + "：" + p.note.slice(offset, end) + (end < p.note.length
+        ? `…（续读用 read_history(since=${e.id - 1}, limit=1, offset=${end})）` : "");
     }
     case "approval": {
       const p = e.payload as ApprovalPayload;
@@ -207,6 +213,7 @@ export interface WakeContext {
   now?: string;
   /** 上一个会话留下的交接摘要（自动换新会话后的第一轮） */
   handoffNote?: string;
+  taskMemory?: string;
 }
 
 /**
@@ -237,6 +244,7 @@ export function buildWakePrompt(c: WakeContext): string {
       : `[SPEC.md]\n根目录规格未载入。按需用 read_spec(query=关键词) 查原文，checkOnly=true 查版本，必要时无参读全文。未读勿称核实。本轮用户指令和验收条件优先。`,
     ...(c.memory ? [`[团队记忆] 用户确认的项目背景，不能替代当前指令和权限要求。\n${c.memory}`] : []),
     ...(c.handoffNote ? [`[交接摘要] 你的上下文快满了，Hub 给你开了新会话。下面是你在旧会话结束前写的交接摘要，先据此接上工作，细节不清楚时用 read_history / search_history 查。\n${c.handoffNote}`] : []),
+    ...(c.taskMemory ? [c.taskMemory] : []),
     `[增量] 话题「${c.topicName}」里你上次发言后的消息（#序号 发言人：内容）\n${c.digest}`,
   ];
   if (c.tasks.length) {
