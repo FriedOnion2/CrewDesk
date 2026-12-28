@@ -73,6 +73,7 @@ import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions,
 import { HANDOFF_MAX_CHARS, branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { markerParts, markerReady } from "./marker.js";
+import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
@@ -356,6 +357,17 @@ export class Hub implements HubApi, RunnerHost {
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
       },
       compactSpec: (who, args) => this.memberCompactSpec(who, args),
+      assets:(who,paths)=>{
+        const r=this.runnerOf(who), turn=r.turn, topicId=turn?.req.topicId;
+        if(!turn||!topicId)throw Error("当前话题不可用");
+        const {groupId,id}=r.member;
+        const valid=()=>{
+          const t=this.topic(topicId),m=this.store.getMember(id);
+          return r.turn===turn&&!!m&&!m.removed&&t?.groupId===groupId&&(!t.memberIds||t.memberIds.includes(id));
+        };
+        if(!valid())throw Error("话题已切换");
+        return lookupAssets(this.store,groupId,topicId,paths,valid);
+      },
       historyBatch:(who,queries)=>{
         const r=this.runnerOf(who), turn=r.turn;
         if(!turn)throw Error("当前话题不可用");
@@ -639,7 +651,9 @@ export class Hub implements HubApi, RunnerHost {
     return undefined;
   }
 
+  private closed=false;
   async close(): Promise<void> {
+    this.closed=true;
     for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();
     this.opts.bge?.close();
@@ -2952,6 +2966,10 @@ export class Hub implements HubApi, RunnerHost {
     const done = new Set(tasks.filter((t) => !t.proposed && !t.cancelled && t.status === "done").map((t) => t.id));
     for (const t of tasks) {
       if (!t.waitingForDeps || t.cancelled || t.proposed || !t.dependsOn?.every((id) => done.has(id))) continue;
+      const deliver=()=>{
+      if(this.closed)return;
+      const current=this.store.getTask(t.id);
+      if(!current?.waitingForDeps||current.cancelled||current.updatedAt!==t.updatedAt||this.group(groupId).frozen||this.group(groupId).status!=='active')return;
       const next = { ...t, waitingForDeps: false, updatedAt: Date.now() };
       this.store.saveTask(next, true);
       this.emit({ type: "task", task: next });
@@ -2959,6 +2977,12 @@ export class Hub implements HubApi, RunnerHost {
       this.applyTaskScope(next);
       const results = tasks.filter((d) => d.topicId === t.topicId && t.dependsOn!.includes(d.id)).map((d) => d.code + (d.evidence ? " " + clip(d.evidence, 400) : ""));
       this.wakeTaskOwner(next, `前置条件已满足（${results.join("、")}）`, ev.id, 1);
+      };
+      if(tasks.some(p=>t.dependsOn?.includes(p.id)&&(p.fileChecks?.length||p.parentVersions)))
+        void checkParents(this.store,g.rootDir,t).then(deliver).catch(e=>{
+          if(!this.closed)this.system(groupId,t.topicId,t.code+" 前置文件校验失败："+String(e),"warn");
+        });
+      else deliver();
     }
   }
 
@@ -3055,6 +3079,11 @@ export class Hub implements HubApi, RunnerHost {
       createdAt: now,
       updatedAt: now,
     };
+    declarations(task.acceptance);
+    if(!task.waitingForDeps&&task.dependsOn?.length){
+      await checkParents(this.store,this.group(groupId).rootDir,task);
+      task.code=this.nextTaskCode(groupId);
+    }
     this.store.saveTask(task, true);
     this.emit({ type: "task", task });
     const ev = this.system(groupId, input.topicId, tr(`你建了任务 ${task.code}「${title}」${task.ownerId ? `，派给 ${this.nameOf(task.ownerId)}` : ""}`, `You created task ${task.code} "${title}"${task.ownerId ? ` and assigned it to ${this.enName(task.ownerId)}` : ""}`));
@@ -3074,6 +3103,25 @@ export class Hub implements HubApi, RunnerHost {
     const owner = this.store.getMember(task.ownerId);
     if (!owner || owner.permissionTier === "readonly") return;
     this.warnScopeOverlap(task.groupId, owner, task.scopeGlobs, task.topicId);
+  }
+
+  private async validateDelivery(t:Task,next:Task) {
+    if(next.status!=="done"&&next.status!=="review"){
+      delete next.fileChecks;
+      delete next.parentVersions;
+      return;
+    }
+    if((t.status==="review"||t.status==="done")&&t.fileChecks?.length&&t.acceptance!==next.acceptance)
+      throw Error("请先退回或重新打开，再更改验收文件");
+    const root=this.group(t.groupId).rootDir;
+    if(next.dependsOn?.length){
+      const pins=await checkParents(this.store,root,next);
+      if(Object.keys(pins).length)next.parentVersions=pins;
+    }
+    const rows=await checkFiles(root,next.acceptance,t.fileChecks);
+    if(rows.length)next.fileChecks=rows;
+    if(root!==this.group(t.groupId).rootDir||JSON.stringify(this.store.getTask(t.id))!==JSON.stringify(t))
+      throw Error("验收期间任务或项目已变化，请刷新后重试");
   }
 
   async updateTask(taskId: string, patch: Parameters<HubApi["updateTask"]>[1]): Promise<Task> {
@@ -3097,6 +3145,9 @@ export class Hub implements HubApi, RunnerHost {
       delete next.reviewerId;
     }
     if (patch.ownerId !== undefined) this.taskPlan(t.groupId, t.topicId, next.ownerId, [], next.ownerId ? next.reviewerId : undefined);
+    if(patch.acceptance!==undefined)declarations(next.acceptance);
+    if((patch.status||patch.acceptance!==undefined)&&(t.fileChecks?.length||declarations(next.acceptance).length||next.dependsOn?.length))
+      await this.validateDelivery(t,next);
     this.store.saveTask(next, next.ownerId !== t.ownerId);
     this.emit({ type: "task", task: next });
     if (patch.status && patch.status !== t.status) {
@@ -3911,6 +3962,11 @@ export class Hub implements HubApi, RunnerHost {
         }
       }
     } else if (args.status === "done" && note) next.evidence = note;
+    if(t.fileChecks?.length||declarations(next.acceptance).length||next.dependsOn?.length){
+      const turn=r.turn;
+      await this.validateDelivery(t,next);
+      if(r.turn!==turn)throw Error("验收期间会话已变化");
+    }
     this.store.saveTask(next, rework);
     this.emit({ type: "task", task: next });
     if (r.turn) (r.turn.touched ??= []).push(t.id);
@@ -4166,6 +4222,11 @@ export class Hub implements HubApi, RunnerHost {
       createdAt: now,
       updatedAt: now,
     };
+    declarations(task.acceptance);
+    if(!task.waitingForDeps&&task.dependsOn?.length){
+      await checkParents(this.store,g.rootDir,task);
+      task.code=this.nextTaskCode(g.id);
+    }
     this.store.saveTask(task, true);
     this.emit({ type: "task", task });
     if (task.proposed) {

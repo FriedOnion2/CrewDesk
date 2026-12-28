@@ -2634,3 +2634,54 @@ test("read_context 一次取得本话题用户原文、规格与手册", async (
     await hub.close();
   }
 });
+
+test("文件验收在用户提交、独立复核和依赖派发时核对版本", async () => {
+  const {hub,group,topicId}=await setup([draft("A")],{useGit:false});
+  const root=group.rootDir;
+  try{
+    const input={title:"报告",topicId,ownerId:null,scopeGlobs:[],acceptance:"@input source.txt\n@output report.pdf"};
+    const t=await hub.createTask(group.id,input);
+    const done=()=>hub.updateTask(t.id,{status:"done"});
+    await assert.rejects(done(),/source.txt/);
+    writeFileSync(join(root,"source.txt"),"test");
+    writeFileSync(join(root,"report.pdf"),"<html>wrong</html>");
+    await assert.rejects(done(),/PDF/);
+    writeFileSync(join(root,"report.pdf"),"%PDF-1.4\n%%EOF");
+    await hub.updateTask(t.id,{status:"review"});
+    writeFileSync(join(root,"source.txt"),"edit");
+    await assert.rejects(done(),/版本/);
+    await hub.updateTask(t.id,{status:"blocked"});
+    const accepted=await done();
+    assert.equal(accepted.fileChecks?.length,2);
+    const {lookupAssets}=await import("../src/hub/assets.js");
+    const lookup=async()=> (await lookupAssets(hub.store,group.id,topicId,["report.pdf"],()=>true))[0]!.items[0]!;
+    assert.equal((await lookup()).status,"verified");
+    assert.equal((await lookup()).versions?.length,1);
+    const child=await hub.createTask(group.id,{...input,acceptance:"@output report.pdf",dependsOn:[t.id]});
+    await hub.updateTask(child.id,{status:"done"});
+    writeFileSync(join(root,"source.txt"),"new");
+    assert.equal((await lookup()).status,"stale");
+    await assert.rejects(hub.createTask(group.id,{...input,acceptance:"",dependsOn:[t.id]}),/版本/);
+    await hub.updateTask(t.id,{status:"todo"});
+    await done();
+    await assert.rejects(hub.createTask(group.id,{...input,acceptance:"",dependsOn:[child.id]}),/换版/);
+    assert.equal((await lookupAssets(hub.store,group.id,"unrelated",["report.pdf"],()=>true))[0]!.items[0]!.source,undefined);
+  }finally{await hub.close()}
+});
+
+test("模拟成员提交缺失文件时，验收人与下游均不启动",async()=>{
+  const adapter=new FakeAdapter();
+  let response="";
+  adapter.scripts.set("Maker",async c=>{response=await c.tool("update_task",{taskId:"T-1",status:"done",note:"已提交"});c.say("OK")});
+  const {hub,group,topicId,idOf}=await setup([draft("Maker"),draft("Check"),draft("Next")],{useGit:false,adapter});
+  try{
+    const input={topicId,title:"交接",acceptance:"必须存在 missing.pdf",scopeGlobs:[]};
+    const t=await hub.createTask(group.id,{...input,ownerId:idOf("Maker"),reviewerId:idOf("Check")});
+    const d=await hub.createTask(group.id,{...input,ownerId:idOf("Next"),dependsOn:[t.id]});
+    await waitFor(()=>!!response);
+    assert.match(response,/missing.pdf/);
+    assert.equal(hub.store.getTask(t.id)?.status,"todo");
+    assert.equal(hub.store.getTask(d.id)?.waitingForDeps,true);
+    assert.equal(adapter.promptsOf("Check").length+adapter.promptsOf("Next").length,0);
+  }finally{await hub.close()}
+});

@@ -67,7 +67,7 @@ export function groupRules(member: MemberSpec): string {
       : "- 在你自己的工作目录里改文件、跑本地命令（构建、测试、git 查看）都不用申请；只有联网、写工作目录以外的文件、删除大量文件这类高风险操作，才调用 request_approval 等用户批准。",
     "- 需用户决定或操作用 post_message，mentions 填「用户」，只写正文不会通知。选项用 options 给 2~4 个简明方案和利弊，推荐在前并标明。",
     "- 仅需对方行动时 @。主持人点名后的回复会自动转交，无需回 @。没用 post_message 时最终回答自动发群。",
-    "- 外部任务长等用 schedule_wake 预约复查后结束本轮，勿 sleep 或轮询。多项旧要求或规格用 read_context 一次查齐，搜消息用 search_history，补上下文用 read_history。",
+    "- 外部任务长等用 schedule_wake 预约复查后结束本轮，勿 sleep 或轮询。多项旧要求、规格或成果文件(assets)用 read_context 一次查齐，搜消息用 search_history，补上下文用 read_history。",
     "",
     member.rolePrompt,
   ].join("\n");

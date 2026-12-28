@@ -128,6 +128,7 @@ function TaskRow({ t, snap, activeTopicId }: { t: Task; snap: GroupSnapshot; act
             {t.evidence && <details><summary>{tr("提交证据", "Submitted evidence")}</summary>{t.evidence}</details>}
             {t.feedback && <details open={t.status === "blocked"}><summary>{tr("验收反馈", "Review feedback")}</summary>{t.feedback}</details>}
           </div>}
+          {t.fileChecks?.map((f,i)=><div className="task-acc mono" key={i} title={f.sha256}>{f.input?tr("输入","Input"):tr("成果","Output")} · {f.path} · SHA256 {f.sha256.slice(0,12)}</div>)}
           {t.acceptance && <div className="task-acc">{tr("验收：", "Acceptance: ")}{t.acceptance}</div>}
         </div>
         {!t.proposed && t.status !== "done" && (
@@ -187,7 +188,7 @@ function NewTaskForm({ snap, topicId, onDone }: { snap: GroupSnapshot; topicId: 
           </option>
         ))}
       </select>
-      <textarea rows={2} placeholder={tr("验收条件", "Acceptance criteria")} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
+      <textarea rows={2} placeholder={tr("验收条件，文件逐行写 @output 相对路径 或 @input 相对路径", "Acceptance criteria, one @output path or @input path per line")} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} />
       <input className="mono" placeholder={tr("负责范围 glob，逗号分隔", "Scope globs, comma-separated")} value={scope} onChange={(e) => setScope(e.target.value)} />
       <select aria-label={tr("独立验收人", "Independent reviewer")} value={reviewer} disabled={!ownerId} onChange={(e) => setReviewer(e.target.value)}>
         <option value="">{ownerId ? tr("独立验收：不指定", "Independent review: none") : tr("先选负责人，再选验收人", "Pick an owner first, then a reviewer")}</option>

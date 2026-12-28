@@ -82,6 +82,16 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.migrate();
+    // Rebuildable local file index. Older releases can safely ignore this table.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_files(
+      group_id TEXT NOT NULL, path TEXT NOT NULL, basename TEXT NOT NULL,
+      bytes INTEGER NOT NULL, mtime REAL NOT NULL, PRIMARY KEY(group_id,path));
+      CREATE INDEX IF NOT EXISTS project_basename ON project_files(group_id,basename);
+      CREATE TABLE IF NOT EXISTS project_versions(
+        id INTEGER PRIMARY KEY, group_id TEXT NOT NULL, topic_id TEXT NOT NULL,
+        task_id TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL,
+        recorded INTEGER NOT NULL, inputs TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS file_versions ON project_versions(group_id,topic_id,path,id);`);
     // Derived data only. Existing databases need no history rewrite.
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS memory_vectors(
@@ -246,6 +256,11 @@ export class Store {
     try {
       const previous = this.getTask(t.id);
       this.put("tasks", t, t.groupId);
+      if(t.fileChecks?.length && t.status==="done" && previous?.status!=="done" && !t.cancelled){
+        const record=this.db.prepare("INSERT INTO project_versions(group_id,topic_id,task_id,path,digest,recorded,inputs) VALUES (?,?,?,?,?,?,?)");
+        const inputs=JSON.stringify({files:t.fileChecks.filter(f=>f.input),dependencies:t.dependsOn??[]});
+        for(const f of t.fileChecks)if(!f.input)record.run(t.groupId,t.topicId,t.id,f.path,f.sha256,t.updatedAt,inputs);
+      }
       const review = t.status === "review" && !!t.reviewerId;
       const member = review ? t.reviewerId : t.ownerId;
       if (!member || t.cancelled || t.proposed || t.waitingForDeps || t.status === "done") {

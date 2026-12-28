@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  assets?(who:Identity,paths:string[]):Promise<unknown>;
   historyBatch?(who:Identity,queries:string[]):Promise<unknown>;
   onFeature?(who:Identity,name:string,ok:boolean):void;
   postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
@@ -340,19 +341,22 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_context",
-    description:"一次批量读取多项独立依据。queries 查当前话题旧用户要求（最新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册。每项填关键词数组，按需组合。只读。",
+    description:"一次批量读取多项独立依据。queries 查当前话题旧用户要求（最新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册。assets 查项目相对路径或文件名、同名候选、来源与版本状态。只读。",
     shape: {
+      assets:z.array(z.string().trim().min(1).max(480)).min(1).max(6).optional(),
       queries:z.array(z.string().trim().min(1).max(120)).min(1).max(4).optional(),
       spec:z.array(z.string().trim().min(1).max(120)).min(1).max(2).optional(),
       section:z.enum(guideSections).optional(),
     },
-    run:async(b,who,{queries,spec,section}:{queries?:string[];spec?:string[];section?:GuideSection})=>{
-      if(!queries&&!spec&&!section)throw Error("请提供 queries、spec 或 section");
+    run:async(b,who,{queries,spec,section,assets}:{assets?:string[];queries?:string[];spec?:string[];section?:GuideSection})=>{
+      if(!queries&&!spec&&!section&&!assets)throw Error("请提供 queries、spec、assets 或 section");
+      if(assets&&!b.assets)throw Error("当前环境不支持成果查询");
       if(queries&&!b.historyBatch)throw Error("当前环境不支持批量历史");
       if(spec&&!b.readSpec)throw Error("当前环境没有 SPEC");
+      const files=assets?await b.assets!(who,assets):undefined;
       const history=queries?await b.historyBatch!(who,queries):undefined;
       const matches=spec?await Promise.all([...new Set(spec)].map(async query=>({query,result:await b.readSpec!(who,0,undefined,query)}))):undefined;
-      return JSON.stringify({history,spec:matches,guide:section?memberGuide(section):undefined});
+      return JSON.stringify({assets:files,history,spec:matches,guide:section?memberGuide(section):undefined});
     },
   },
   {
@@ -397,7 +401,7 @@ export const GROUP_TOOLS: GroupToolDef[] = [
     shape: {
       title: z.string().min(1),
       owner: z.string().min(1),
-      acceptance: z.string().optional(),
+      acceptance: z.string().optional().describe("有明确交付文件时逐行写 @output 相对路径，依赖文件写 @input 相对路径；在群项目根目录验收"),
       scopeGlobs: z.array(z.string()).optional(),
       dependsOn: z.array(z.string().min(1)).optional().describe("前置任务编号，如 T-1。全部完成才派出，不要再单独 @ 负责人"),
       reviewer: z.string().min(1).optional().describe("独立验收成员名，不能是负责人。实现者提交证据后由此人检查"),

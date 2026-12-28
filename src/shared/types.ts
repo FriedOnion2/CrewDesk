@@ -573,6 +573,8 @@ export interface GroupEvent {
 export type TaskStatus = "todo" | "doing" | "blocked" | "review" | "done";
 
 export interface Task {
+  parentVersions?: Record<string,string>;
+  fileChecks?: { path: string; input: boolean; size: number; mtime: number; sha256: string }[];
   systemKind?: "spec-review" | "spec-compact";
   id: string;
   groupId: string;
