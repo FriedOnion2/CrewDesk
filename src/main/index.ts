@@ -8,7 +8,7 @@ import { AgyAdapter } from "../adapters/agy.js";
 import { ClaudeAdapter } from "../adapters/claude.js";
 import { CodexAdapter } from "../adapters/codex.js";
 import { findClaude } from "../adapters/claude-bin.js";
-import { bundledBge } from "../hub/bge-worker.js";
+import { ModelPack } from "./model-pack.js";
 import { Hub } from "../hub/hub.js";
 import { checkForUpdates, checkRelease, isReleasePage } from "../hub/updates.js";
 import { getLang, isLang, setLang, tr, type Lang } from "../shared/i18n.js";
@@ -359,8 +359,10 @@ async function main(): Promise<void> {
     app.setAppUserModelId(APP_ID);
     if (!process.env.AIWG_SELFTEST_OUT) ensureToastShortcut();
   }
+  const pack=new ModelPack(DATA_DIR,app.isPackaged?process.resourcesPath:undefined);
+  app.once("will-quit",()=>pack.close());
   hub = new Hub({
-    bge: app.isPackaged ? bundledBge(process.resourcesPath) : undefined,
+    get bge(){return pack.runtime;},
     dbPath: join(DATA_DIR, "hub.db"),
     confirmRules: async (name, before, after) => {
       if (!win || win.isDestroyed()) return false;
@@ -410,8 +412,14 @@ async function main(): Promise<void> {
   installer = new Installer({
     current: app.getVersion(), data: DATA_DIR, packaged: app.isPackaged,
     notify: state => { if (win && !win.isDestroyed()) win.webContents.send("aiwg:installState",state); },
-    blocker: () => calls || quitting || !hub ? tr("等待当前操作完成","Waiting for pending actions") : hub.updateBlocker(),
+    blocker: () => pack.busy || calls || quitting || !hub ? tr("等待当前操作完成","Waiting for pending actions") : hub.updateBlocker(),
     quit: () => app.quit(),
+  });
+  ipcMain.handle("aiwg:modelPack",(e,id:string,action:string)=>{
+    if(!win || e.senderFrame!==win.webContents.mainFrame || quitting || !hub || !hub.store.getGroup(id))throw Error("Main window and existing group required");
+    if(action==="cancel")pack.cancel();
+    if(action==="test"||action==="install")void pack.run(action==="install");
+    return {...pack.state(),...hub.memoryStats(id)};
   });
   ipcMain.handle("aiwg:getInstallState", () => installer!.state);
   ipcMain.handle("aiwg:installUpdate", (e,version:string) => {

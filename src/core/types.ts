@@ -77,13 +77,15 @@ export type StampedEvent = AgentEvent & { memberId: string; ts: number };
 export type Listener = (ev: StampedEvent) => void;
 
 export interface AgentSession {
+  /** Exact role already bound to the provider's current system instructions. */
+  readonly systemRole?: string;
   readonly member: MemberSpec;
   readonly sessionId: string | undefined;
   readonly state: AgentState;
   /** 启动子进程、建立会话（resume 时接上旧会话） */
   start(): Promise<void>;
   /** 发一轮消息；这一轮结束（turn_end）时 resolve */
-  sendTurn(text: string, specSpan?: { start: number; length: number }): Promise<void>;
+  sendTurn(text: string, specSpan?: { start: number; length: number }, taskSpan?: {start:number;length:number}): Promise<void>;
   /** 把消息送进正在跑的这一轮；不支持的接入方式抛错 */
   steer?(text: string): Promise<void>;
   /** 中断正在跑的这一轮，会话保留 */

@@ -1,3 +1,4 @@
+import {MemoryEngine} from "./MemoryEngine";
 import { ContextLimit } from "./ContextLimit";
 import { specPreview } from "../../../shared/spec.js";
 import { topicLabel } from "../util.js";
@@ -398,9 +399,10 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             )}</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.localTaskSearch} onChange={(e) => fire("updateGroup", g.id, { localTaskSearch: e.target.checked })} />
             <span>{tr("本地语义检索任务记忆", "Search task memory locally by meaning")}<em className="hint">{tr(
-              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 BGE-M3 排序。优先用随包提供的本地引擎，普通版本使用 Ollama。不可用时保留关键词结果。",
-              "When a user or task history search lacks a full keyword match, local BGE-M3 ranks the query and topic excerpts using the bundled engine when installed or Ollama otherwise. Keyword search still works offline.",
+              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 BGE-M3 排序。优先使用独立模型包，也可用随包引擎或 Ollama。首次查询按需建立本地索引，关闭会清除本群向量。不可用时保留关键词结果。",
+              "When a user or task history search lacks a full keyword match, local BGE-M3 ranks the query and topic excerpts using the model pack, bundled engine or Ollama. Turning this off clears this group’s vectors. Keyword search still works offline.",
             )}</em></span></label>
+          <MemoryEngine key={g.id} id={g.id} enabled={!!g.localTaskSearch}/>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />
             <span>{tr("精简自动批准记录", "Compact auto-approval records")}<em className="hint">{tr(
               "增量摘要中两条以上自动通过的审批合并为条数提示。待批、拒绝、人工批准和本轮触发记录保留，原文仍可查询。",

@@ -234,7 +234,11 @@ export function specForPrompt(spec: string): string {
   return spec || "（还没有 SPEC）";
 }
 
-export function buildWakePrompt(c: WakeContext): string {
+export function wakeRole(role:string, bound:string|undefined, continuing:boolean) {
+  return continuing && role.length>=160 && role===bound ? "与本会话系统指令中的角色卡逐字一致，继续遵守全部职责和限制。" : role;
+}
+
+export function buildWakePrompt(c: WakeContext, spans?:{tasks?:{start:number;length:number}}): string {
   const parts = [
     ...[rulesBlock(c.importantRules)].filter(Boolean),
     ...(c.core?.length ? [coreBlock(c.core)] : []),
@@ -258,6 +262,10 @@ export function buildWakePrompt(c: WakeContext): string {
         )
         .join("\n")}`,
     );
+  }
+  if(spans && c.tasks.length){
+    const length=parts.at(-1)!.length;
+    spans.tasks={start:parts.join("\n\n").length-length,length};
   }
   if (c.topicScope) parts.push(`[话题] ${c.topicScope}`);
   parts.push(`[工作目录] ${c.workspaceNote}`);

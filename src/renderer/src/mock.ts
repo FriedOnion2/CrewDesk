@@ -1713,6 +1713,7 @@ export function createMockBridge(): AiwgBridge {
     setTheme: async (mode) => localStorage.setItem("aiwg-theme", mode),
     getLang: async () => (localStorage.getItem("aiwg-lang") === "en" ? "en" : "zh"),
     setLang: async (lang) => localStorage.setItem("aiwg-lang", lang),
+    modelPack:async()=>({busy:false,percent:0,message:"",engine:"ollama",reuse:false,online:false,chunks:0,searches:0,semantic:0,weak:0,reused:0,fallback:0}),
     installUpdate: async () => undefined,
     cancelUpdate: async () => undefined,
     getInstallState: async () => ({ phase: "idle" }),

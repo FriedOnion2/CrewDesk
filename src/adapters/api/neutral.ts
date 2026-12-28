@@ -15,7 +15,7 @@ export interface ToolResult {
 
 export type NeutralMessage =
   /** turnStart：一轮的开头（Hub 的唤醒提示），截断上下文时按轮丢 */
-  | { role: "user"; text: string; turnStart?: boolean; specSpan?: { start: number; length: number } }
+  | { role: "user"; text: string; turnStart?: boolean; specSpan?: { start: number; length: number }; taskSpan?:{start:number;length:number} }
   | { role: "assistant"; text: string; toolCalls: ToolCall[] }
   | { role: "tool"; results: ToolResult[] };
 
@@ -89,6 +89,28 @@ export function parseArgs(raw: string): Record<string, unknown> {
 
 /** 只引用本轮仍完整存在的完全相同的 SPEC。范围由 Hub 提供，绝不解析用户输入里的标题。 */
 export function compactSpecs(history: NeutralMessage[]): NeutralMessage[] {
+  const projected=compactTaskCards(history);
+  return compactSpecViews(projected);
+}
+
+// Only compare trusted builder offsets. The current card and saved history stay intact.
+function compactTaskCards(history:NeutralMessage[]):NeutralMessage[]{
+  const index=history.findLastIndex(m=>m.role==="user" && !!m.turnStart);
+  const latest=history[index];
+  if(latest?.role!=="user" || !latest.taskSpan)return history;
+  const {start,length}=latest.taskSpan;
+  if(length<160 || start<0 || start+length>latest.text.length)return history;
+  const block=latest.text.slice(start,start+length);
+  if(!block.startsWith("[任务] 你负责的任务\n"))return history;
+  return history.map((m,i)=>{
+    if(i>=index || m.role!=="user" || !m.turnStart || m.taskSpan?.length!==length)return m;
+    const offset=m.taskSpan.start;
+    if(offset<0 || (m.specSpan && offset<m.specSpan.start+m.specSpan.length) || m.text.slice(offset,offset+length)!==block)return m;
+    return {...m,taskSpan:undefined,text:m.text.slice(0,offset)+"[任务] 与本次唤醒的完整任务卡逐字相同。"+m.text.slice(offset+length)};
+  });
+}
+
+function compactSpecViews(history: NeutralMessage[]): NeutralMessage[] {
   const index = history.findLastIndex((m) => m.role === "user" && !!m.turnStart);
   const current = history[index];
   if (current?.role !== "user" || !current.specSpan) return history;

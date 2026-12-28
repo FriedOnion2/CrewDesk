@@ -123,6 +123,19 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       await sleep(150);
       log.push({ step: `policy-${value}`, ok: await js<boolean>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)}).then(s => s.group.sessionPolicy === '${value}')`) });
     }
+    if(process.env.AIWG_SELFTEST_PACK==="1"){
+      const before=await js<boolean>("!!document.querySelector('.memory-engine')");
+      await js("(document.querySelector('.memory-engine .primary') ?? document.querySelector('.memory-engine button'))?.click()");
+      let state;
+      for(let i=0;i<600;i++){
+        await sleep(500);
+        state=await js<{busy:boolean;engine:string;online:boolean;message:string}>(`window.aiwg.modelPack(${JSON.stringify(group.id)},'status')`);
+        if(!state.busy)break;
+      }
+      log.push({step:"pack",ok:!!before && state?.online && state.engine==="pack",state});
+      await sleep(900);
+      await shot("3-model");
+    }
     await click("团队记忆");
     await sleep(200);
     await js(`(() => {

@@ -82,6 +82,18 @@ export class Store {
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.migrate();
+    // Derived data only. Existing databases need no history rewrite.
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS memory_vectors(
+        group_id TEXT NOT NULL, event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+        engine TEXT NOT NULL, chunk TEXT NOT NULL, vector BLOB NOT NULL,
+        PRIMARY KEY(event_id,engine,chunk)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS memory_vectors_group ON memory_vectors(group_id);
+      CREATE TRIGGER IF NOT EXISTS memory_invalidate AFTER UPDATE OF payload ON events
+        WHEN NEW.kind IN ('message','task_update','artifact') AND OLD.payload != NEW.payload
+        BEGIN DELETE FROM memory_vectors WHERE event_id=NEW.id; END;
+    `);
   }
 
   close(): void {
@@ -195,6 +207,7 @@ export class Store {
 
   saveGroup(g: Group): Group {
     this.put("groups", g);
+    if (!g.localTaskSearch || g.status !== "active") this.db.prepare("DELETE FROM memory_vectors WHERE group_id=?").run(g.id);
     return g;
   }
   getGroup(id: string): Group | undefined {

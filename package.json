@@ -1,6 +1,6 @@
 {
   "name": "ai-workgroup",
-  "version": "0.1.50",
+  "version": "0.1.51",
   "private": true,
   "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
   "type": "module",
@@ -58,7 +58,12 @@
       "!**/node_modules/**/{test,tests,__tests__,docs,example,examples}/**"
     ],
     "win": {
-      "extraResources": [{ "from": "out/updater/CrewDeskUpdater.exe", "to": "CrewDeskUpdater.exe" }],
+      "extraResources": [
+        {
+          "from": "out/updater/CrewDeskUpdater.exe",
+          "to": "CrewDeskUpdater.exe"
+        }
+      ],
       "artifactName": "CrewDesk-${version}-win-x64.${ext}",
       "icon": "build/icon.ico",
       "target": [
@@ -70,7 +75,9 @@
         },
         {
           "target": "zip",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",

@@ -9,7 +9,7 @@ import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "..
 import { createHash } from "node:crypto";
 import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type TaskUpdatePayload, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
-import { buildWakePrompt, rulesBlock, digestWithIds, topicScope, verifyPrompt } from "./context.js";
+import { buildWakePrompt, wakeRole, rulesBlock, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import { nowLine } from "../shared/time.js";
 import { plural, tr } from "../shared/i18n.js";
@@ -651,7 +651,8 @@ export class MemberRunner {
       const latest = this.host.store.latestEventId(m.groupId);
       const allTasks = this.host.store.listTasks(m.groupId);
       const tasks = allTasks.filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
-      const roleCard = this.host.roleCard(m);
+      const roleCard = wakeRole(this.host.roleCard(m),session.systemRole,sessionResult==="active" && !handoff && !rolled);
+      const spans:{tasks?:{start:number;length:number}}={};
       const source = readSpec(group.rootDir);
       const version = specVersion(source);
       const includeFullSpec = !!group.requireFullSpec || group.foldedSpecVersion !== undefined || tasks.some((task) => task.systemKind === "spec-compact" || task.systemKind === "spec-review");
@@ -688,7 +689,7 @@ export class MemberRunner {
         topicName: this.host.topic(req.topicId)?.name ?? "主线",
         topicScope: (() => { const t = this.host.topic(req.topicId); return t ? topicScope(t, m.id, (id) => this.host.nameOf(id)) : undefined; })(),
         workspaceNote: ws.note,
-      });
+      },spans);
       // Claim only after all asynchronous preparation. A stale assignment cannot reach the model.
       if (this.closing || this.disposed || this.host.group(m.groupId).frozen) return 0;
       if (req.dispatchId) {
@@ -759,7 +760,7 @@ export class MemberRunner {
       this.turnTimer = setTimeout(check, poll);
       try {
         this.turn.sent = true;
-        await session.sendTurn(prompt, span);
+        await session.sendTurn(prompt, span, spans.tasks);
         receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
       } catch (error) {
         receipt.status = "failed";

@@ -134,6 +134,7 @@ interface PendingApproval {
 }
 
 class AgySession extends BaseSession {
+  systemRole?: string;
   private proc: AgyAcpProcess | undefined;
   private caps: acp.AgentCapabilities | undefined;
   private configOptions: acp.SessionConfigOption[] = [];
@@ -173,6 +174,7 @@ class AgySession extends BaseSession {
       // 标准的 systemPrompt 字段它会收下但不生效（实测模型不知道其中内容）。都不支持时拼在第一轮提示前面。
       const sp = this.systemPromptParams(rules);
       if (!sp) this.preamble = rules;
+      this.systemRole=sp && !this.adapter.generic ? this.member.rolePrompt : undefined;
 
       const resumeId = this.opts.resumeSessionId;
       let configOptions: acp.SessionConfigOption[] | null | undefined;

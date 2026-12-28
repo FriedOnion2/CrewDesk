@@ -1206,6 +1206,10 @@ input[type="radio"] {
   font-size: var(--fs-md);
   letter-spacing: -0.01em;
 }
+.memory-engine { border: 1px solid var(--line); border-radius: var(--r); padding: 12px; margin: 0 0 14px 24px; }
+.memory-engine > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.memory-engine .hint { display: block; margin: 6px 0 0; overflow-wrap: anywhere; }
+.memory-engine progress { width: 100%; accent-color: var(--accent); }
 .version-btn {
   font: 11px/18px var(--mono);
   color: var(--ink-3);

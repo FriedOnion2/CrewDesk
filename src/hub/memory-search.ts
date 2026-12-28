@@ -9,14 +9,31 @@ type Embed = (texts: string[]) => Promise<number[][]>;
 /** Opt in with a port only. Never follow redirects or fetch a missing model. */
 const caches = new WeakMap<Store, Map<string, number[]>>();
 
+export async function ollamaIdentity(port: string) {
+  if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) return;
+  try {
+    const res = await fetch("http://127.0.0.1:" + Number(port) + "/api/tags", {
+      redirect: "error",
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return;
+    const { models } = (await res.json()) as { models: { name: string; digest: string }[] };
+    const digest = models.find((x) => x.name === "bge-m3:latest" || x.name === "bge-m3")?.digest;
+    if (digest && /^[a-f0-9]{64}$/.test(digest)) return "ollama-v1-" + digest;
+  } catch {
+    /* Older local endpoints still support direct queries. */
+  }
+}
+
 export function localEmbedder(
   port = process.env.AIWG_BGE_PORT,
   store?: Store,
   report?: (tokens: number) => void,
   infer?: (input: string[]) => Promise<Batch>,
+  identity?: string | (() => string | undefined),
 ): Embed | undefined {
   if (!infer && (!port || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535)) return;
-  const engine = infer ? "embedded" : port;
+
   async function ollama(input: string[]): Promise<Batch> {
     const res = await fetch("http://127.0.0.1:" + Number(port) + "/api/embed", {
       method: "POST",
@@ -29,6 +46,7 @@ export function localEmbedder(
     return res.json();
   }
   return async (input) => {
+    const engine = (typeof identity === "function" ? identity() : identity) ?? (infer ? "embedded" : port);
     const cache = store ? (caches.get(store) ?? new Map<string, number[]>()) : new Map<string, number[]>();
     if (store) caches.set(store, cache);
     const keys = input.map((text) => engine + ":" + createHash("sha256").update(text).digest("hex"));
@@ -101,6 +119,26 @@ function literalOffset(text: string, term: string): number {
   return -1;
 }
 
+interface RetrievalOptions {
+  /** Only persist vectors for a known, versioned encoder. */
+  engine?: string | (() => Promise<string | undefined>);
+  active?: () => boolean;
+  report?: (stats: { indexed: number; reused: number; semantic: boolean; weak: boolean; failed: boolean }) => void;
+}
+
+type Source = { id: number; kind: string; text: string };
+type Match = Source & { exact: boolean; score: number };
+function* chunks(text: string) {
+  for (let start = 0; start < text.length; ) {
+    let end = Math.min(text.length, start + 340);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    yield (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "");
+    if (end === text.length) return;
+    start = end - 48;
+    if (/[\uDC00-\uDFFF]/.test(text[start]!)) start--;
+  }
+}
+
 export async function searchTaskMemory(
   store: Store,
   task: Task | TopicScope,
@@ -108,66 +146,154 @@ export async function searchTaskMemory(
   query: string,
   limit: number,
   embed?: Embed,
+  options: RetrievalOptions = {},
 ) {
   const terms = query.trim().toLowerCase().split(/\s+/).slice(0, 8);
-  type Row = { id: number; kind: string; text: string; exact: boolean; score: number };
-  const exactRows: Row[] = [];
-  const candidates: Row[] = [];
+  const sources = new Map<number, Source>();
+  const matches = new Map<number, Match>();
   const patterns = new Map<string, number>();
-  // Preserve the newest two versions of repetitive status notes. An explicit number or
-  // other literal match always wins, even when it occurs far back in the history.
-  for (const { id, kind, text } of evidence(store, task, memberId)) {
+  let exactCount = 0;
+  for (const source of evidence(store, task, memberId)) {
+    const { id, kind, text } = source;
     const lower = text.toLowerCase();
     const hits = terms.map((t) => literalOffset(lower, t)).filter((i) => i >= 0);
-    const exact = hits.length === terms.length;
-    if (!exact && !hits.length && (!embed || candidates.length >= 32)) continue;
-    const start = Math.max(0, (hits[0] ?? 0) - 110);
-    const excerpt = (start ? "…" : "") + text.slice(start, start + 340) + (start + 340 < text.length ? "…" : "");
-    const row = { id, kind, text: excerpt, exact, score: hits.length / terms.length };
-    if (exact) {
-      exactRows.push(row);
-      if (exactRows.length >= Math.min(4, limit)) break;
-      continue;
+    if (hits.length) {
+      const exact = hits.length === terms.length;
+      const start = Math.max(0, hits[0]! - 110);
+      const excerpt = (start ? "…" : "") + text.slice(start, start + 340) + (start + 340 < text.length ? "…" : "");
+      matches.set(id, { id, kind, text: excerpt, exact, score: hits.length / terms.length });
+      if (exact && ++exactCount >= Math.min(limit, 4)) break;
     }
-    if (!hits.length) {
-      const key = kind + ":" + excerpt.replace(/\d+/g, "#").replace(/\s+/g, " ");
+    if (!embed || exactCount) continue;
+    if (!hits.length && text.length <= 340) {
+      const key = kind + ":" + text.replace(/^(doing · )?阶段\s*\d+\s*/, "$1阶段 # ").replace(/\s+/g, " ");
       const seen = patterns.get(key) ?? 0;
       if (seen >= 2) continue;
       patterns.set(key, seen + 1);
     }
-    if (candidates.length === 32 && row.score <= candidates[31]!.score) continue;
-    candidates.push(row);
-    if (row.score) candidates.sort((a, b) => b.score - a.score || b.id - a.id);
-    if (candidates.length > 32) candidates.pop();
+    sources.set(id, source);
   }
-  const rows = [...exactRows, ...candidates];
-  let semantic = false;
-  const runModel = embed && rows.length && !exactRows.length;
-  if (runModel && embed) {
+  let semantic = false,
+    indexed = 0,
+    reused = 0;
+  const scores = new Map<number, { text: string; score: number }>();
+  if (embed && sources.size && !exactCount) {
+    const active = () => !options.active || options.active();
     try {
-      const vectors = await embed([query, ...rows.map((r) => r.text)]);
-      const scores = rows.map((_, i) => cosine(vectors[0]!, vectors[i + 1]!));
-      rows.forEach((r, i) => {
-        r.score += scores[i]! >= 0.45 ? scores[i]! : 0;
-      });
-      semantic = true;
+      const engine = typeof options.engine === "function" ? await options.engine() : options.engine;
+      if (!active()) throw Error("Search cancelled");
+      const read =
+        engine &&
+        store.db.prepare("SELECT vector FROM memory_vectors WHERE group_id=? AND event_id=? AND engine=? AND chunk=?");
+      const save =
+        engine &&
+        store.db.prepare(
+          "INSERT OR REPLACE INTO memory_vectors(group_id,event_id,engine,chunk,vector) VALUES (?,?,?,?,?)",
+        );
+      const pending: { id: number; key: string; text: string }[] = [];
+      let q: number[] | undefined;
+      function score(id: number, text: string, v: number[]) {
+        if (!q || v.length !== q.length || !v.length || !v.every(Number.isFinite)) throw Error("Incompatible vector");
+        const sim = cosine(q, v);
+        if (sim > (scores.get(id)?.score ?? 0)) scores.set(id, { score: sim, text });
+      }
+      const cached: { id: number; text: string; vector: number[] }[] = [];
+      const flush = async () => {
+        if (!active()) throw Error("Search cancelled");
+        const texts = pending.map((p) => p.text);
+        const vectors = await embed!(q ? texts : [query, ...texts]);
+        if (!active()) throw Error("Search cancelled");
+        if (!q) q = vectors.shift();
+        if (!q?.length || !q.every(Number.isFinite) || vectors.length !== pending.length)
+          throw Error("Invalid embedding");
+        for (const row of cached.splice(0)) score(row.id, row.text, row.vector);
+        for (const [i, row] of pending.entries()) {
+          score(row.id, row.text, vectors[i]!);
+        }
+        if (save && engine && pending.length) {
+          // Re-read only affected events after each await. A recall invalidates the entire event.
+          store.db.exec("SAVEPOINT memory_batch");
+          try {
+            for (const [i, row] of pending.entries()) {
+              const e = store.getEvent(row.id);
+              if (!e || e.groupId !== task.groupId || e.topicId !== task.topicId) continue;
+              const p = e.payload as {
+                recalledAt?: number;
+                supersededBy?: unknown;
+                delivery?: Record<string, string>;
+                text?: string;
+                note?: string;
+                status?: string;
+              };
+              const source = sources.get(row.id)!;
+              if (e.kind === "message" && source.text !== ("code" in task ? "用户历史消息：" : "") + p.text) continue;
+              if (e.kind === "task_update" && source.text !== p.status + " · " + p.note) continue;
+              if (p.recalledAt || p.supersededBy || p.delivery?.[memberId] === "queued") continue;
+              save.run(task.groupId, row.id, engine, row.key, Buffer.from(Float32Array.from(vectors[i]!).buffer));
+              indexed++;
+            }
+            store.db.exec("RELEASE memory_batch");
+          } catch (err) {
+            store.db.exec("ROLLBACK TO memory_batch; RELEASE memory_batch");
+            throw err;
+          }
+        }
+        pending.length = 0;
+      };
+      for (const { id, text } of sources.values()) {
+        for (const part of chunks(text)) {
+          const key = createHash("sha256").update(part).digest("hex");
+          const data = read && read.get(task.groupId, id, engine!, key)?.vector;
+          if (data instanceof Uint8Array && data.length > 0 && data.length % 4 === 0) {
+            const vector = Array.from(new Float32Array(Uint8Array.from(data).buffer));
+            if (q) score(id, part, vector);
+            else cached.push({ id, text: part, vector });
+            reused++;
+          } else pending.push({ id, key, text: part });
+          if (pending.length >= 31 || (!q && cached.length >= 64)) await flush();
+        }
+      }
+      if (pending.length || !q) await flush();
+      semantic = active();
     } catch {
-      /* Local inference is optional. Keep lexical matches on timeout or error. */
+      /* retain lexical evidence on any model failure */
+    }
+    const live = new Map([...evidence(store, task, memberId)].map((e) => [e.id, e.text]));
+    for (const [id, source] of sources) {
+      if (live.get(id) !== source.text) {
+        matches.delete(id);
+        scores.delete(id);
+        continue;
+      }
+      const best = scores.get(id);
+      if (!semantic || !best || best.score < 0.45) continue;
+      const literal = matches.get(id);
+      matches.set(id, {
+        id,
+        kind: source.kind,
+        exact: false,
+        text: literal?.text ?? best.text,
+        score: (literal?.score ?? 0) + best.score,
+      });
     }
   }
-  // Re-check live sources after asynchronous inference so a recall cannot leak from the batch.
-  const valid = new Set<number>();
-  if (runModel) {
-    const ids = new Set(rows.map((r) => r.id));
-    for (const e of evidence(store, task, memberId)) {
-      if (ids.has(e.id)) valid.add(e.id);
-      if (valid.size === ids.size) break;
-    }
-  }
-  const facts = rows
-    .filter((r) => r.score > 0 && (!runModel || valid.has(r.id)))
-    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || b.id - a.id)
-    .slice(0, Math.min(limit, 4))
-    .map(({ id, kind, text }) => ({ id, kind, text }));
-  return { code: "code" in task ? task.code : undefined, semantic, facts };
+  const ranked = [...matches.values()].sort(
+    (a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score || b.id - a.id,
+  );
+  const top = ranked[0]?.score ?? 0;
+  const weak = semantic && !!top && top < 0.6 && top - (ranked[1]?.score ?? 0) < 0.05;
+  options.report?.({
+    indexed,
+    reused,
+    semantic,
+    weak,
+    failed: !!embed && sources.size > 0 && !exactCount && !semantic,
+  });
+  const facts = ranked.slice(0, Math.min(limit, 4)).map(({ id, kind, text }) => ({ id, kind, text }));
+  return {
+    code: "code" in task ? task.code : undefined,
+    semantic,
+    facts,
+    ...(weak ? { warning: "候选相似度接近，可能均不相关。请按编号核对，不足时明确说没有可靠依据。" } : {}),
+  };
 }

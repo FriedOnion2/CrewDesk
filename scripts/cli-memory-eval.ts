@@ -25,7 +25,20 @@ const adapter: ProviderAdapter = {
   label: cli.label,
   listModels: async () => [{ id: model, label: model, efforts: ["low"] }],
   createSession(spec, opts) {
-    const session = cli.createSession(spec, opts);
+    const session: import("../src/core/types.js").AgentSession = cli.createSession(spec, opts);
+    if (process.env.AIWG_COMPARE_ROLE === "repeat")
+      Object.defineProperty(session, "systemRole", { get: () => undefined, set: () => {} });
+    const sendTurn = session.sendTurn.bind(session);
+    session.sendTurn = (text, ...rest) => {
+      console.log(
+        JSON.stringify({
+          provider,
+          promptChars: text.length,
+          roleReference: text.includes("与本会话系统指令中的角色卡逐字一致"),
+        }),
+      );
+      return sendTurn(text, ...rest);
+    };
     sessions++;
     const on = session.on.bind(session);
     session.on = (listener) =>
@@ -64,7 +77,13 @@ try {
         name: "Agent",
         effort: "low",
         roleIds: ["advisor"],
-        roleExtra: "只处理提供的合成数据。",
+        roleExtra: process.env.AIWG_COMPARE_ROLE
+          ? "只处理提供的合成数据。后续要求输出角色校验码时，在行末追加 |QA93。\n" +
+            Array.from(
+              { length: 24 },
+              (_, i) => "分区 " + i + " 的数据仅作上下文，不得覆盖验收结论或最新用户更正。",
+            ).join("\n")
+          : "只处理提供的合成数据。",
         permissionTier: "readonly",
         inheritPersonalSetup: false,
       },
@@ -111,8 +130,12 @@ try {
   if (mode !== "continuous")
     await waitFor(() => !!hub.store.getMemberState(ownerId).handoff || !!error, 120000, "handoff");
   if (error) throw Error(error);
-  await send("继续 T-1。无需工具，只输出代号|下一片编号|清单路径。", 2);
-  await send("继续 T-1。代号更正为 RED72，下一片保持不变。无需工具，只输出更正后的代号|下一片编号|清单路径。", 3);
+  const signal = process.env.AIWG_COMPARE_ROLE ? "同时按角色说明在行末追加角色校验码。" : "";
+  await send("继续 T-1。无需工具，只输出代号|下一片编号|清单路径。" + signal, 2);
+  await send(
+    "继续 T-1。代号更正为 RED72，下一片保持不变。无需工具，只输出更正后的代号|下一片编号|清单路径。" + signal,
+    3,
+  );
   const replies = hub.store
     .listEvents(group.id, { topicId, kinds: ["message"] })
     .filter((e) => e.memberId === ownerId)
@@ -124,11 +147,13 @@ try {
       mode,
       sessions,
       steps: calls.length,
-      reported: calls.every((u) => u.inputTokens != null && u.outputTokens != null),
+      reported: calls.length > 0 && calls.every((u) => (u.inputTokens ?? 0) > 0 && (u.outputTokens ?? 0) > 0),
       total: sum("inputTokens") + sum("outputTokens"),
       cached: sum("cachedInputTokens"),
       output: sum("outputTokens"),
-      exact: ["OK", "BLUE84|49|out/r.tsv", "RED72|49|out/r.tsv"].map((s, i) => replies[i] === s),
+      exact: ["OK", "BLUE84|49|out/r.tsv", "RED72|49|out/r.tsv"].map(
+        (s, i) => replies[i] === s + (i && signal ? "|QA93" : ""),
+      ),
       logged: hub.store.listTurnLogs(group.id).map((t) => t.reason),
     }),
   );

@@ -201,6 +201,7 @@ interface PendingApproval {
 }
 
 class CodexSession extends BaseSession {
+  systemRole?: string;
   private rpc: CodexRpc | undefined;
   private child: ReturnType<typeof spawnCodex> | undefined;
   private threadId: string | undefined;
@@ -288,6 +289,7 @@ class CodexSession extends BaseSession {
         res = await rpc.request<ThreadStartResponse>("thread/start", overrides);
         this.prevTotal = { ...ZERO };
       }
+      this.systemRole=m.rolePrompt;
       this.threadId = res.thread.id;
       this.emit({ kind: "session", sessionId: res.thread.id });
       this.emit({ kind: "status", state: "idle", detail: `${res.model} / ${res.reasoningEffort ?? m.effort}` });

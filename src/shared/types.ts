@@ -1022,6 +1022,11 @@ export type ThemeMode = "system" | "light" | "dark";
 export const THEME_MODES: ThemeMode[] = ["system", "light", "dark"];
 
 /** 启动时的更新提示：群匠新版本、本机 Claude Code 太旧 */
+export interface MemoryState {
+  busy:boolean;percent:number;message:string;engine:string;reuse:boolean;online:boolean;
+  chunks:number; searches:number; semantic:number; weak:number; reused:number; fallback:number;
+}
+
 export type InstallState =
   | { phase: "idle" }
   | { phase: "downloading"; version: string; percent: number }
@@ -1048,6 +1053,7 @@ export interface AiwgBridge {
   /** 界面语言（主进程记在 ui.json 里，Hub 的群通知跟着它） */
   getLang(): Promise<import("./i18n.js").Lang>;
   setLang(lang: import("./i18n.js").Lang): Promise<void>;
+  modelPack(groupId:string, action:"status"|"install"|"test"|"cancel"): Promise<MemoryState>;
   installUpdate(version: string): Promise<void>;
   cancelUpdate(): Promise<void>;
   getInstallState(): Promise<InstallState>;

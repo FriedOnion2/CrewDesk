@@ -4,12 +4,15 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const base = process.env.OLLAMA_MODELS || join(homedir(), ".ollama", "models");
-const manifest = JSON.parse(readFileSync(join(base, "manifests/registry.ollama.ai/library/bge-m3/latest"), "utf8"));
-const digest = manifest.layers.find((layer) => layer.mediaType === "application/vnd.ollama.image.model")?.digest;
-if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw Error("Missing BGE-M3 model");
+function ollamaFile() {
+  const base = process.env.OLLAMA_MODELS || join(homedir(), ".ollama", "models");
+  const manifest = JSON.parse(readFileSync(join(base, "manifests/registry.ollama.ai/library/bge-m3/latest"), "utf8"));
+  const digest = manifest.layers.find((layer) => layer.mediaType === "application/vnd.ollama.image.model")?.digest;
+  if (!/^sha256:[a-f0-9]{64}$/.test(digest)) throw Error("Missing BGE-M3 model");
+  return join(base, "blobs", digest.replace(":", "-"));
+}
 const llama = await getLlama({ gpu: false, build: "never", skipDownload: true, progressLogs: false });
-const model = await llama.loadModel({ modelPath: join(base, "blobs", digest.replace(":", "-")) });
+const model = await llama.loadModel({ modelPath: process.env.AIWG_BGE_FILE || ollamaFile() });
 const ctx = await model.createEmbeddingContext({ contextSize: 1536, threads: 6 });
 process.on("disconnect", () => process.exit(0));
 process.on("message", async (texts) => {

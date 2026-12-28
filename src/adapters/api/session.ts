@@ -44,6 +44,7 @@ export function apiSystemPrompt(m: MemberSpec, chatOnly: boolean, tools: ToolSpe
 }
 
 export class ApiSession extends BaseSession {
+  get systemRole(){return this.member.rolePrompt}
   /** 这一轮有没有群聊工具：只聊天或运行中降级时没有，最后的回答代发时 @ 照常算 */
   hasGroupTools = true;
   private history: NeutralMessage[] = [];
@@ -84,13 +85,13 @@ export class ApiSession extends BaseSession {
     this.emit({ kind: "status", state: "idle" });
   }
 
-  async sendTurn(text: string, specSpan?: { start: number; length: number }): Promise<void> {
+  async sendTurn(text: string, specSpan?: { start: number; length: number }, taskSpan?: {start:number;length:number}): Promise<void> {
     const done = this.beginTurn();
     this.aborted = false;
     this.steers = [];
     this.turnCtrl = new AbortController();
     this.emit({ kind: "status", state: "running" });
-    void this.runTurn(text, specSpan);
+    void this.runTurn(text, specSpan, taskSpan);
     return done;
   }
 
@@ -124,7 +125,7 @@ export class ApiSession extends BaseSession {
 
   // ---------------- 一轮 ----------------
 
-  private async runTurn(text: string, specSpan?: { start: number; length: number }): Promise<void> {
+  private async runTurn(text: string, specSpan?: { start: number; length: number }, taskSpan?: {start:number;length:number}): Promise<void> {
     const cfg = this.deps.config();
     const m = this.member;
     const chatOnly = cfg.toolSupport[m.model] === "no";
@@ -139,7 +140,7 @@ export class ApiSession extends BaseSession {
     const ctx: ToolCtx = { member: m, host: this.deps.host, signal, approve: (action, detail) => this.approve(action, detail) };
     let stopReason = "end_turn";
     this.history = retainedHistory(this.history, MAX_SAVED_MESSAGES);
-    this.history.push({ role: "user", text, turnStart: true, specSpan });
+    this.history.push({ role: "user", text, turnStart: true, specSpan, taskSpan });
     try {
       for (let step = 0; ; step++) {
         if (this.aborted) {

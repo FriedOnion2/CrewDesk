@@ -1,10 +1,11 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Batch } from "./memory-search.js";
 
 /** A packaged, local-only runtime. Never run scripts from the project or the model directory. */
-export function bundledBge(resources: string) {
+export function bundledBge(resources: string, modelFile?: string) {
   const root = join(resources, "bge-runtime");
   const execPath = join(root, "node.exe");
   const entry = join(root, "bge-worker.mjs");
@@ -32,11 +33,12 @@ export function bundledBge(resources: string) {
         SystemRoot: process.env.SystemRoot,
         USERPROFILE: process.env.USERPROFILE,
         TEMP: process.env.TEMP,
+        AIWG_BGE_FILE: modelFile,
         OLLAMA_MODELS: process.env.OLLAMA_MODELS,
       },
     }));
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(fail, 20000);
+      const timer = setTimeout(fail, 45000);
       function clear() {
         clearTimeout(timer);
         proc.off("message", done);
@@ -64,6 +66,21 @@ export function bundledBge(resources: string) {
     });
   }
   return {
+    get key(): string | undefined {
+      if (modelFile) return undefined;
+      try {
+        const root = process.env.OLLAMA_MODELS || join(homedir(), ".ollama", "models");
+        const manifest = JSON.parse(
+          readFileSync(join(root, "manifests/registry.ollama.ai/library/bge-m3/latest"), "utf8"),
+        );
+        const digest = manifest.layers.find(
+          (x: { mediaType: string }) => x.mediaType === "application/vnd.ollama.image.model",
+        )?.digest;
+        return /^sha256:[a-f0-9]{64}$/.test(digest) ? "legacy-v1-" + digest : undefined;
+      } catch {
+        return undefined;
+      }
+    },
     infer(input: string[]) {
       const result = queue.then(() => run(input));
       queue = result.then(
