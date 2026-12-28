@@ -99,6 +99,7 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 type Checkpoint = NonNullable<MemberState["handoff"]>["checkpoint"];
 
 interface TurnCtx {
+  contextTokens?: number;
   checkpoint?: Checkpoint;
   req: WakeRequest;
   promptChars: number;
@@ -597,6 +598,31 @@ export class MemberRunner {
       if (this.disposed || this.host.group(m.groupId).frozen) return 0;
       const before = this.stopSeq;
       let sessionResult = await this.ensureSession(ws.cwd, mode);
+      if (sessionResult === "active" && !retried && this.canRenewAtCheckpoint(req)) {
+        const prior = {cliSessionId:this.state.cliSessionId,context:this.state.context,config:this.state.config};
+        const checkpoint=this.lastCheckpoint!;
+        await this.rollSession({topicId:req.topicId,checkpoint,early:true,note:"",at:Date.now(),ratio:prior.context!.window?prior.context!.used/prior.context!.window:0});
+        const guard = () => {
+          if (before !== this.stopSeq || this.disposed || this.host.sessionMode(m)!==mode ||
+              this.host.group(m.groupId).frozen || !this.canRenewAtCheckpoint(req,checkpoint,prior.context))
+            throw Error(tr("检查点或任务已变化，停止提前换会话，请重新唤醒","Checkpoint or task changed during renewal. Wake again."));
+        };
+        try {
+          guard();
+          sessionResult=await this.ensureSession(ws.cwd,mode);
+          guard();
+        } catch (error) {
+          await this.disposeSession();
+          if (!this.disposed && before===this.stopSeq && this.host.sessionMode(m)===mode) {
+            Object.assign(this.state,prior,{handoff:undefined});
+            this.runtime.context=prior.context;
+            this.saveState();
+          }
+          throw error;
+        }
+        this.system(tr(m.name+" 已从阶段检查点 #"+checkpoint.eventId+" 开新会话续做。",
+          m.name+" started a fresh session at checkpoint #"+checkpoint.eventId+"."),"info",req.topicId);
+      }
       // 成员在两轮之间调低上限时，先在同一接入交接，避免带超长历史再做一轮任务。
       if (m.contextLimit && this.state.context && this.state.context.used >= m.contextLimit && this.session &&
           (sessionResult === "active" || sessionResult === "resumed") && prevMode === mode) {
@@ -690,6 +716,7 @@ export class MemberRunner {
         handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
         taskMemory,
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
+          : rolled?.early && rolled.topicId===req.topicId ? "已按阶段检查点续做。核对原始要求与最新更正，缺细节用 read_history 补查。\n"+reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
           : prevMode && prevMode !== mode
           ? "接入配置刚切换，旧会话可能缺少中间进展。先核对最新任务、SPEC 和已有成果，避免重复执行。\n" + reason
@@ -938,6 +965,7 @@ export class MemberRunner {
         input: t.usage?.input ?? 0,
         output: t.usage?.output ?? 0,
         cached: t.usage?.cached ?? 0,
+        contextTokens:t.contextTokens,
         reported: !!t.usage?.complete,
         promptChars: t.promptChars,
         tools: t.toolEvents.size,
@@ -1396,6 +1424,7 @@ export class MemberRunner {
         if (t) {
           const sum = (t.usage ??= { input: 0, output: 0, cached: 0, complete: true });
           sum.input += u?.inputTokens ?? 0;
+          t.contextTokens = u?.contextTokens;
           sum.output += u?.outputTokens ?? 0;
           sum.cached += u?.cachedInputTokens ?? 0;
           if (u?.inputTokens == null || u.outputTokens == null) sum.complete = false;
@@ -1409,7 +1438,7 @@ export class MemberRunner {
               taskId:null,taskVia:null,reason:"handoff",startedAt:this.capture.startedAt,endedAt:Date.now(),
               outcome:/interrupt|cancel/i.test(ev.stopReason) ? "interrupted" : /fail|error/i.test(ev.stopReason) ? "failed" : "ok",
               input:u?.inputTokens ?? 0,output:u?.outputTokens ?? 0,cached:u?.cachedInputTokens ?? 0,
-              reported:u?.inputTokens != null && u.outputTokens != null,promptChars:chars,tools:0});
+              contextTokens:u?.contextTokens,reported:u?.inputTokens != null && u.outputTokens != null,promptChars:chars,tools:0});
           } catch { /* Keep an accounting failure from interrupting the handoff. */ }
         }
         stats.reasons[key] = addUsage(stats.reasons[key], u, chars);
@@ -1572,6 +1601,29 @@ export class MemberRunner {
     await this.rollSession({ topicId, note: note.slice(0, HANDOFF_MAX_CHARS), at: Date.now(), ratio });
   }
 
+  /** This is an optional early boundary, independent of the existing window safety limits. */
+  private canRenewAtCheckpoint(req:WakeRequest, checkpoint=this.lastCheckpoint, ctx=this.state.context):boolean {
+    const m=this.member;
+    if (!this.host.group(m.groupId).checkpointRenewal || !checkpoint ||
+        (this.state.handoff && this.state.handoff.checkpoint!==checkpoint) ||
+        !ctx || ctx.estimated || ctx.used<64_000 || !["claude","codex","agy"].includes(m.providerId) ||
+        !isPlainMessageWake(req) || triggersOf(req).length!==1 || req.review || req.taskId || this.queue.length) return false;
+    const event=this.host.store.getEvent(req.triggerEventId!);
+    if (!event || event.kind!=="message" || event.memberId!==null || event.topicId!==req.topicId ||
+        event.groupId!==m.groupId || event.id<=checkpoint.eventId) return false;
+    const p=event.payload as MessagePayload;
+    if (p.recalledAt || taskCodes(p.text).size!==1) return false;
+    const text=p.text.trim();
+    const command=text.startsWith("@"+m.name+" ") ? text.slice(m.name.length+2).trimStart() : text;
+    const match=/^(?:继续|续做|continue|resume)\s*(T-\d+)[。.!！]?$/i.exec(command);
+    if (!match) return false;
+    const ref=this.validCheckpoint(checkpoint,req.topicId);
+    const task=ref && this.host.store.getTask(ref.taskId);
+    if(!task || task.code!==match[1]!.toUpperCase() || task.proposed || task.waitingForDeps) return false;
+    return !this.host.store.listTasks(m.groupId).some(t=>t.id!==task.id && !t.cancelled && !t.proposed &&
+      ((t.ownerId===m.id && (t.status==="doing" || t.status==="blocked")) || (t.reviewerId===m.id && t.status==="review")));
+  }
+
   private validCheckpoint(ref: Checkpoint, topicId: string) {
     if (!ref) return;
     const task = this.host.store.getTask(ref.taskId);
@@ -1622,6 +1674,7 @@ export class MemberRunner {
   /** 开新会话：丢掉旧会话 id 和上下文记录；正在跑的这一轮先打断 */
   async resetSession(): Promise<void> {
     this.lastPrompt = undefined;
+    this.lastCheckpoint = undefined;
     if (this.turn) await this.interrupt().catch(() => undefined);
     this.state.cliSessionId = null;
     this.state.parkedSessions = undefined;

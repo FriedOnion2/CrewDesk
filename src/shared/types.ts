@@ -65,6 +65,7 @@ export interface UsageBreakdown {
 
 /** 每轮一条的用量记录（v0.1.29 起） */
 export interface TurnLog {
+  contextTokens?: number;
   providerId?: string;
   approvalMs?: number;
   queueMs?: number;
@@ -105,6 +106,7 @@ export interface TaskUsageRow extends UsageBucket {
 
 /** 用量分析（每轮记录汇总） */
 export interface UsageReport {
+  cliCosts?: {provider:string;turns:number;promptChars:number;input:number;cached:number;output:number;contexts:number;contextTokens:number|null}[];
   recent?: (UsageBucket & { tools: number; errors: number })[];
   /** 最早一条记录的时间；还没有记录时为 null */
   since: number | null;
@@ -146,6 +148,8 @@ export interface Group {
   adaptive?: boolean;
   compactDigest?: boolean;
   localTaskSearch?: boolean;
+  /** Opt in to a fresh CLI session only at an explicit task checkpoint. */
+  checkpointRenewal?: boolean;
   requireFullSpec?: boolean;
   foldedSpecVersion?: string;
   /**
@@ -862,7 +866,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

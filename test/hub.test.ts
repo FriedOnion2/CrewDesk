@@ -2561,3 +2561,53 @@ test("唤醒任务卡和推断的用量归属只取当前话题，切回后完�
   }
  }finally{await hub.close()}
 });
+
+for (const [scenario,renew] of [["same",true],["changed",false],["disabled",false],["small",false],["parallel",false],["vague",false],["suffix",false],["negated",false],["later",false]] as const){
+ test("checkpoint renewal: "+scenario,async()=>{
+  const adapter=new FakeAdapter("codex");
+  const {hub,group,topicId,idOf}=await setup([draft("A",{providerId:"codex"})],{adapter,useGit:false});
+  try{
+   const ownerId=idOf("A");
+   const task={id:"job",code:"T-1",groupId:group.id,topicId,ownerId,title:"fixture",acceptance:"",
+    status:"doing" as const,assignedBy:null,proposed:false,scopeGlobs:[],createdAt:1,updatedAt:1};
+   hub.store.saveTask(task);
+   if(scenario==="parallel")hub.store.saveTask({...task,id:"other",code:"T-2"});
+   if(scenario!=="disabled")await hub.updateGroup(group.id,{checkpointRenewal:true});
+   let n=0;
+   adapter.scripts.set("A",async c=>{
+     if(++n===1){
+       await c.tool("update_task",{taskId:"T-1",status:"doing",checkpoint:true,note:"已验证分片1到48，下一片49，代号BLUE84，清单out/r.tsv，只读，下一步复核三项"});
+       if(scenario==="later")c.cli("Read",{path:"x"});
+       c.context(scenario==="small"?30000:90000,500000);
+     }
+     c.say("OK");
+   });
+   await hub.sendMessage(group.id,topicId,"@A T-1");
+   await waitFor(()=>hub.store.listTurnLogs(group.id).length===1);
+   if(scenario==="changed")hub.store.saveTask({...task,updatedAt:2});
+   assert.equal(adapter.log.starts.length,1);
+   await hub.sendMessage(group.id,topicId,scenario==="suffix"?"@A 继续 T-1，但保持原会话":scenario==="vague"?"@A 继续":scenario==="negated"?"@A 不要继续 T-1":"@A 继续 T-1");
+   await waitFor(()=>hub.store.listTurnLogs(group.id).length>=2);
+   assert.equal(adapter.log.starts.length,renew?2:1);
+   if(renew)assert.match(adapter.promptsOf("A")[1]!,/BLUE84/);
+   assert.equal(n,2);
+  }finally{await hub.close()}
+ });
+}
+
+test("CLI 用量分组仅取最近 50 个成功的完整样本，缺失上下文不补零",()=>{
+ const db=new Store(":memory:");
+ try{
+ const row={providerId:"codex",memberId:"m",groupId:"g",reason:"message",taskId:null,taskVia:null,outcome:"ok" as const,reported:true,input:200,output:20,cached:100,promptChars:80,tools:0,startedAt:1,endedAt:2};
+ db.addTurnLog({...row,input:10000});
+ for(let i=0;i<49;i++)db.addTurnLog(row);
+ db.addTurnLog({...row,contextTokens:190});
+ db.addTurnLog({...row,input:10000,reported:false});
+ db.addTurnLog({...row,input:10000,outcome:"failed"});
+ db.addTurnLog({...row,groupId:"other",input:10000});
+ const report=db.usageSummary("g").cliCosts;
+ assert.equal(report.length,1);
+ assert.deepEqual({...report[0]},{provider:"codex",turns:50,input:200,output:20,cached:100,promptChars:80,contexts:1,contextTokens:190});
+ assert.equal(db.usageSummary("other").cliCosts[0]!.contextTokens,null);
+ }finally{db.close()}
+});

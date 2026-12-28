@@ -1624,12 +1624,13 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
     if (patch.autoApprove && g.frozen) throw new Error(tr("群冻结中，先解除冻结再打开自动通过", "The group is frozen. Unfreeze it before turning on auto-approve"));
     if ("sessionPolicy" in patch && !["smart", "isolated", "fresh"].includes(patch.sessionPolicy!)) throw new Error(tr("续接策略无效", "Invalid resume policy"));
+    if ("checkpointRenewal" in patch && typeof patch.checkpointRenewal !== "boolean") throw Error(tr("检查点续做设置无效","Invalid checkpoint renewal setting"));
     if ("localTaskSearch" in patch && typeof patch.localTaskSearch !== "boolean") throw new Error(tr("本地检索设置无效", "Invalid local retrieval setting"));
     if ("requireFullSpec" in patch && typeof patch.requireFullSpec !== "boolean") throw new Error(tr("SPEC 设置无效", "Invalid SPEC setting"));
     if ("specCompact" in patch && !["auto", "suggest", "off"].includes(patch.specCompact!)) throw new Error(tr("SPEC 压缩方式无效", "Invalid SPEC compaction mode"));

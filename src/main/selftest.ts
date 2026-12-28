@@ -123,6 +123,11 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       await sleep(150);
       log.push({ step: `policy-${value}`, ok: await js<boolean>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)}).then(s => s.group.sessionPolicy === '${value}')`) });
     }
+    for(const enabled of [true,false]){
+      await js("document.querySelector('[data-checkpoint-renewal]')?.click()");
+      await sleep(250);
+      log.push({step:"renewal-"+enabled,ok:await js<boolean>(`window.aiwg.call('getSnapshot', ${JSON.stringify(group.id)}).then(s=>s.group.checkpointRenewal===${enabled})`)});
+    }
     if(process.env.AIWG_SELFTEST_PACK==="1"){
       const before=await js<boolean>("!!document.querySelector('.memory-engine')");
       await js("(document.querySelector('.memory-engine .primary') ?? document.querySelector('.memory-engine button'))?.click()");

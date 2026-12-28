@@ -56,6 +56,16 @@ function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   const since = new Date(report.since).toLocaleString(locale());
   const onTaskTurns = report.total.turns - report.untasked.turns;
   return <>
+    {!!report.cliCosts?.length && <>
+      <h3>{tr("CLI 上下文开销 · 每轮平均", "CLI context · per-turn averages")}</h3>
+      <table className="team-table"><thead><tr>
+        {[tr("接入","CLI"),tr("轮次","Turns"),tr("提示字数","Chars"),tr("输入","Input"),tr("缓存读取","Cached"),tr("输出","Output"),tr("轮末上下文","End context")].map(h=><th key={h}>{h}</th>)}
+      </tr></thead><tbody>{report.cliCosts.map(p=><tr key={p.provider}>
+        <td>{p.provider}</td><td>{p.turns}</td>{cell(p.promptChars,"chars")}{cell(p.input,"input")}{cell(p.cached,"cache")}{cell(p.output,"output")}
+        <td title={tr(`有上下文记录的轮次 ${p.contexts}/${p.turns}`,`Context coverage ${p.contexts}/${p.turns}`)}>{p.contextTokens===null?"—":fmtTokens(p.contextTokens)}</td>
+      </tr>)}</tbody></table>
+      <p className="hint">{tr("各取最近 50 个用量完整的成功轮次。提示按字符计，其余用量按 Token 计。输入含缓存读取和同轮多次请求，轮末上下文仅取 CLI 有上报的样本，不能与输入相加。","Up to 50 successful metered turns per CLI. Input includes cached reads and multiple calls. End context averages available reports only. Do not add it to input.")}</p>
+    </>}
     {!!report.recent?.length && <>
       <h3>{tr("近期用量 · 每 50 轮", "Recent usage · 50-turn windows")}</h3>
       <table className="team-table">
@@ -438,6 +448,11 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             "智能续接允许新站点接收旧对话。独立会话按站点保存，切回时恢复。全新会话每次换站都重新开始。切到更严格的策略后下轮新开会话。群聊、任务和 SPEC 始终共享。",
             "Smart resume lets the new site pick up the old conversation. Isolated sessions are kept per site and restored when you switch back. Fresh sessions start over on every switch. After moving to a stricter policy, the next turn starts a new session. Group chat, tasks and SPEC are always shared.",
           )}</p>
+          <label className="check"><input type="checkbox" data-checkpoint-renewal checked={!!g.checkpointRenewal} onChange={e=>fire("updateGroup",g.id,{checkpointRenewal:e.target.checked})}/>
+            <span>{tr("按检查点提前换会话（实验）","Early checkpoint renewal (experimental)")}<em className="hint">{tr(
+              "Claude、Codex、agy 活跃会话达到 64K Token 后，若上轮最后留了完整检查点，单独发送「继续 T-1」可在新会话接力。并行任务、排队或检查点失效时跳过。旧会话未记录在检查点或群里的细节可能丢失，缓存会重建。默认关闭。",
+              "After 64K tokens and a final checkpoint, send ‘continue T-1’ in the same active CLI session to start fresh. Skips queued or parallel work and stale checkpoints. Unrecorded details may be lost and caches rebuilt. Off by default."
+            )}</em></span></label>
           <label>{tr("上下文超过多少时自动换新会话", "Start a new session when context exceeds")}　<select aria-label={tr("自动换新会话", "Auto new session")} value={g.autoFreshAt ?? DEFAULT_AUTO_FRESH_AT} onChange={(e) => fire("updateGroup", g.id, { autoFreshAt: Number(e.target.value) })}>
             {[...new Set([0, 50, 60, 70, 80, DEFAULT_AUTO_FRESH_AT, 90, g.autoFreshAt ?? DEFAULT_AUTO_FRESH_AT])].sort((a, b) => a - b).map((v) =>
               <option key={v} value={v}>{v === 0 ? tr("不自动换", "Never") : `${v}%${v === DEFAULT_AUTO_FRESH_AT ? tr("（默认）", " (default)") : ""}`}</option>)}

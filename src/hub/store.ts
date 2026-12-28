@@ -33,10 +33,10 @@ export interface MemberState {
    * 上下文过了阈值、Hub 已经换掉旧会话：下次唤醒按交接处理（补最近的话题消息、带上交接摘要），
    * 那一轮正常跑完再清掉。note 是成员在旧会话里写的交接摘要，没写成就是空串
    */
-  handoff?: { checkpoint?: { taskId:string; eventId:number; updatedAt:number }; topicId?: string; note: string; at: number; ratio: number };
+  handoff?: { checkpoint?: { taskId:string; eventId:number; updatedAt:number }; topicId?: string; early?: boolean; note: string; at: number; ratio: number };
 }
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 export interface TaskDispatch {
   id: number;
@@ -167,7 +167,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS turn_log_by_group ON turn_log (group_id, started_at);
     `);
     const existing = new Set(this.db.prepare("PRAGMA table_info(turn_log)").all().map((row) => row.name));
-    for (const [name, type] of [["provider_id", "TEXT"], ["approval_ms", "INTEGER"], ["queue_ms", "INTEGER"]] as const) {
+    for (const [name, type] of [["provider_id", "TEXT"], ["approval_ms", "INTEGER"], ["queue_ms", "INTEGER"], ["context_tokens", "INTEGER"]] as const) {
       if (!existing.has(name)) this.db.exec(`ALTER TABLE turn_log ADD COLUMN ${name} ${type}`);
     }
     this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -375,9 +375,9 @@ export class Store {
     if (this.recentSummary?.groupId === r.groupId) this.recentSummary = undefined;
     this.db
       .prepare(
-        "INSERT INTO turn_log (group_id, member_id, task_id, task_via, reason, started_at, ended_at, outcome, input, output, cached, reported, prompt_chars, tools, provider_id, approval_ms, queue_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO turn_log (group_id, member_id, task_id, task_via, reason, started_at, ended_at, outcome, input, output, cached, reported, prompt_chars, tools, provider_id, approval_ms, queue_ms, context_tokens) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools, r.providerId ?? null, r.approvalMs ?? null, r.queueMs ?? null);
+      .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools, r.providerId ?? null, r.approvalMs ?? null, r.queueMs ?? null, r.contextTokens ?? null);
   }
 
   usageSummary(groupId: string) {
@@ -408,7 +408,13 @@ export class Store {
         SELECT *, (row_number() OVER (ORDER BY id DESC)-1)/50 AS batch
         FROM (SELECT * ${source} ORDER BY id DESC LIMIT 100)
       ) GROUP BY batch ORDER BY batch`).all(groupId) as unknown as (Bucket & { tools: number; errors: number })[];
-    return { recent, providers, since, outcomes: { failed, timeout, retried, interrupted, tools }, total, days, rows };
+    const cliCosts = this.db.prepare(`SELECT provider_id provider, count(*) turns, round(avg(prompt_chars)) promptChars,
+      round(avg(input)) input, round(avg(cached)) cached, round(avg(output)) output,
+      count(context_tokens) contexts, round(avg(context_tokens)) contextTokens
+      FROM (SELECT *,row_number() OVER(PARTITION BY provider_id ORDER BY id DESC) seq
+        ${source} AND provider_id IN ('claude','codex','agy') AND reported=1 AND input>0 AND outcome='ok')
+      WHERE seq<=50 GROUP BY provider_id ORDER BY provider_id`).all(groupId) as unknown as NonNullable<import("../shared/types.js").UsageReport["cliCosts"]>;
+    return { cliCosts, recent, providers, since, outcomes: { failed, timeout, retried, interrupted, tools }, total, days, rows };
   }
 
   listTurnLogs(groupId: string, since = 0): TurnLog[] {
@@ -426,6 +432,7 @@ export class Store {
       output: Number(r.output),
       cached: Number(r.cached),
       reported: !!r.reported,
+      ...(r.context_tokens != null ? {contextTokens:Number(r.context_tokens)} : {}),
       promptChars: Number(r.prompt_chars),
       tools: Number(r.tools),
       ...(r.provider_id != null ? { providerId: String(r.provider_id), approvalMs: Number(r.approval_ms), queueMs: Number(r.queue_ms) } : {}),
