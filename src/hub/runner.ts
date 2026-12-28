@@ -650,7 +650,7 @@ export class MemberRunner {
       const earlier = overflow ? this.host.store.earlierInstructions(m.groupId, req.topicId, seen, overflow.id) : [];
       const digest = digestWithIds(relevant, m.id, (id) => this.host.nameOf(id), [...earlier, ...triggers], group.compactDigest, new Set(triggersOf(req)), group.userMessageCap ?? DEFAULT_USER_MESSAGE_CAP);
       const latest = this.host.store.latestEventId(m.groupId);
-      const allTasks = this.host.store.listTasks(m.groupId);
+      const allTasks = this.host.store.listTasks(m.groupId).filter(t => t.topicId === req.topicId);
       const tasks = allTasks.filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
       const roleCard = wakeRole(this.host.roleCard(m),session.systemRole,sessionResult==="active" && !handoff && !rolled);
       const spans:{tasks?:{start:number;length:number}}={};
@@ -674,10 +674,11 @@ export class MemberRunner {
       const taskMemory = target && target.topicId === req.topicId && !target.cancelled && !target.proposed &&
         (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, shown, m.id) : "";
       const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
+      const guideTask = target ?? (!codes.size && !req.taskId && tasks.length === 1 && tasks[0]?.status === "doing" ? tasks[0] : undefined);
       const guide = planGuide(this.host.store, group, m, {
         enabled: session.hasGroupTools !== false && !req.quiet,
         review: req.review, assigned: !!req.taskId && target?.ownerId===m.id,
-        text: triggerText || req.reason, task:target?.topicId===req.topicId ? target : undefined,
+        text: triggerText || req.reason, task: guideTask, topicId:req.topicId,
       });
       const prompt = buildWakePrompt({
         guidance:guide?.text,

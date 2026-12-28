@@ -7,7 +7,7 @@ import { CodexAdapter } from "../src/adapters/codex.js";
 import { AgyAdapter } from "../src/adapters/agy.js";
 import { Hub } from "../src/hub/hub.js";
 import type { Usage, ProviderAdapter } from "../src/core/types.js";
-import { waitFor } from "../test/fake-adapter.js";
+import { FakeAdapter, waitFor } from "../test/fake-adapter.js";
 
 const [, , provider, model] = process.argv;
 const mode = "continuous";
@@ -37,6 +37,9 @@ const adapter: ProviderAdapter = {
           promptChars: text.length,
           guidance: text.includes("[群匠]"),
           leaked: text.includes("MX-7291"),
+          offTopic: text.includes("SIDE_ONLY"),
+          phase: text.includes("checkpoint=true"),
+          deliveryHint: text.includes("逐项验收，文件用"),
         }),
       );
       return sendTurn(text, ...rest);
@@ -62,10 +65,23 @@ const adapter: ProviderAdapter = {
     return session;
   },
 };
+const review = !!process.env.AIWG_REVIEW;
+const worker = new FakeAdapter();
+let submissions = 0;
+worker.scripts.set("FixtureMaker", async (c) => {
+  await c.tool("update_task", {
+    taskId: "T-1",
+    status: "review",
+    note:
+      ++submissions === 1
+        ? "合计 21+28=50，确认无误。"
+        : "修正为 21+28=49，复核 49-28=21。",
+  });
+});
 const open = () =>
   new Hub({
     dbPath: join(dir, "hub.db"),
-    adapters: [adapter],
+    adapters: review ? [adapter, worker] : [adapter],
     modelsFile: join(dir, "models.json"),
     watchModels: false,
   });
@@ -79,6 +95,19 @@ try {
     dispatchMode: "manual",
     useGit: false,
     members: [
+      ...(review
+        ? [
+            {
+              providerId: "fake",
+              model: "fake-1",
+              name: "FixtureMaker",
+              effort: "low" as const,
+              roleIds: ["advisor"],
+              roleExtra: "",
+              permissionTier: "readonly" as const,
+            },
+          ]
+        : []),
       {
         providerId: cli.id,
         model,
@@ -94,21 +123,22 @@ try {
   const snap = await hub.getSnapshot(group.id);
   const topicId = snap.topics[0]!.id,
     ownerId = snap.members[0]!.id;
-  hub.store.saveTask({
-    id: "job",
-    groupId: group.id,
-    topicId,
-    ownerId,
-    code: "T-1",
-    title: "两阶段核算",
-    status: "doing",
-    scopeGlobs: [],
-    acceptance: "给出两阶段总和",
-    assignedBy: null,
-    proposed: false,
-    createdAt: 1,
-    updatedAt: 1,
-  });
+  if (!review)
+    hub.store.saveTask({
+      id: "job",
+      groupId: group.id,
+      topicId,
+      ownerId,
+      code: "T-1",
+      title: "两阶段核算",
+      status: "doing",
+      scopeGlobs: [],
+      acceptance: "给出两阶段总和",
+      assignedBy: null,
+      proposed: false,
+      createdAt: 1,
+      updatedAt: 1,
+    });
   async function send(text: string, n: number) {
     await hub.sendMessage(group.id, topicId, "@Agent " + text);
     await waitFor(
@@ -121,7 +151,76 @@ try {
     );
     if (error) throw Error(error);
   }
-  if (process.env.AIWG_HISTORY) {
+  if (review) {
+    const reviewerId = snap.members.find((m) => m.name === "Agent")!.id;
+    const maker = snap.members.find((m) => m.name === "FixtureMaker")!.id;
+    const task = await hub.createTask(group.id, {
+      title: "独立复核加法",
+      topicId,
+      ownerId: maker,
+      reviewerId,
+      scopeGlobs: [],
+      acceptance: "仅核对提交说明里的算式，21 与 28 的和必须正确。不需文件。",
+    });
+    await waitFor(
+      () =>
+        !!error ||
+        hub.store.getTask(task.id)?.status === "done" ||
+        submissions >= 3,
+      120000,
+      "review cycle",
+    );
+    if (error) throw Error(error);
+    const verdicts = hub.store
+      .listEvents(group.id, { topicId })
+      .filter((e) => e.kind === "task_update" && e.memberId === reviewerId)
+      .map((e) => (e.payload as { status: string }).status);
+    const passed = verdicts.join(",") === "blocked,done" && submissions === 2;
+    console.log(JSON.stringify({ provider, submissions, verdicts, passed }));
+    if (!passed) throw Error("Failed independent review");
+    await waitFor(
+      () =>
+        !!error ||
+        hub.store
+          .listTurnLogs(group.id)
+          .filter((t) => t.memberId === reviewerId && t.outcome === "ok")
+          .length >= 2,
+      120000,
+      "review turns finished",
+    );
+    if (error) throw Error(error);
+    if (!worker.log.prompts[1]?.prompt.includes("返工先核对上次反馈"))
+      throw Error("Rework hint missing");
+  } else if (process.env.AIWG_DISTRACTORS) {
+    const side = await hub.createTopic(group.id, "另一项目", [ownerId]);
+    for (let n = 2; n <= 13; n++)
+      hub.store.saveTask({
+        ...hub.store.getTask("job")!,
+        id: "side" + n,
+        topicId: side.id,
+        code: "T-" + n,
+        title: "SIDE_ONLY 并行项目第 " + n + " 批",
+        acceptance: Array.from(
+          { length: 6 },
+          (_, i) =>
+            "核对第 " + i + " 栏数据来源及合并记录，保留文件路径和验收结论。",
+        ).join(""),
+      });
+    await send(
+      "T-1 是长任务，分两阶段。第一阶段核对 21+28，保留进度以便换人续做。下一步再加 7，本轮先停在这里，暂不交付。",
+      1,
+    );
+    await send(
+      "继续 T-1，完成第二阶段，核对总和后交付并结项，给我简短结论。",
+      2,
+    );
+    if (
+      hub.store
+        .listTasks(group.id)
+        .some((t) => t.topicId === side.id && t.status !== "doing")
+    )
+      throw Error("Unexpected change to another topic");
+  } else if (process.env.AIWG_HISTORY) {
     const old = hub.store.appendEvent({
       groupId: group.id,
       topicId,
@@ -186,14 +285,16 @@ try {
         checkpoint: !!u.checkpoint,
         resumable: /49/.test(u.note ?? "") && /7/.test(u.note ?? ""),
       })),
-      correct: events.some(
-        (e) =>
-          e.memberId === ownerId &&
-          e.kind === "message" &&
-          JSON.stringify(e.payload).includes(
-            process.env.AIWG_HISTORY ? "MX-7291" : "56",
+      correct: review
+        ? submissions === 2
+        : events.some(
+            (e) =>
+              e.memberId === ownerId &&
+              e.kind === "message" &&
+              JSON.stringify(e.payload).includes(
+                process.env.AIWG_HISTORY ? "MX-7291" : "56",
+              ),
           ),
-      ),
       tools: events
         .filter((e) => e.kind === "tool_call")
         .map((e) => (e.payload as { name: string }).name),

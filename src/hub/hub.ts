@@ -1507,7 +1507,7 @@ export class Hub implements HubApi, RunnerHost {
     if (last) return { taskId: last, via: "update" };
     const mine = this.store
       .listTasks(m.groupId)
-      .filter((t) => !t.cancelled && !t.proposed && ((t.ownerId === m.id && t.status === "doing") || (t.reviewerId === m.id && t.status === "review")));
+      .filter((t) => t.topicId === req.topicId && !t.cancelled && !t.proposed && ((t.ownerId === m.id && t.status === "doing") || (t.reviewerId === m.id && t.status === "review")));
     return mine.length === 1 ? { taskId: mine[0]!.id, via: "doing" } : { taskId: null, via: null };
   }
 

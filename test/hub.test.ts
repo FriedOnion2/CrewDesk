@@ -2524,7 +2524,7 @@ test("旧群在活跃会话升级后按需补训，MCP 统计持久化，未写�
     assert.match(await ask("你好",1),/\[群匠\].*member_guide/);
     assert.doesNotMatch(await ask("继续",2),/\[群匠\]/);
     hub.store.setSetting(key,{version:"old",roles:["owner"],recent:{}});
-    assert.match(await ask("第一阶段",3),/\[群匠\].*member_guide.*checkpoint=true/);
+    assert.match(await ask("第一阶段",3),/\[群匠\].*member_guide.*缺阶段记录/);
     assert.doesNotMatch(await ask("第一阶段",4),/\[群匠\]/);
     assert.match(await ask("准备交付",5),/\[群匠\].*share_artifact/);
     assert.equal(adapter.log.starts.length,1);
@@ -2539,4 +2539,25 @@ test("旧群在活跃会话升级后按需补训，MCP 统计持久化，未写�
     assert.equal(db.getSetting<{tools:{member_guide:{calls:number}}}>("features:"+group.id)?.tools.member_guide.calls,5);
     assert.ok(db.getSetting(key));
   } finally { db.close(); }
+});
+
+test("唤醒任务卡和推断的用量归属只取当前话题，切回后完整保留",async()=>{
+ const adapter=new FakeAdapter();
+ adapter.scripts.set("A",async c=>c.say("收到"));
+ const {hub,group,topicId,idOf}=await setup([draft("A")],{adapter,useGit:false});
+ try{
+  const ownerId=idOf("A");
+  const side=await hub.createTopic(group.id,"分组核算",[ownerId]);
+  const job={id:"one",code:"T-1",groupId:group.id,topicId,ownerId,title:"主线核算",acceptance:"核对主线金额",scopeGlobs:[],assignedBy:null,proposed:false,status:"doing" as const,createdAt:1,updatedAt:1};
+  hub.store.saveTask(job);
+  hub.store.saveTask({...job,id:"two",code:"T-2",title:"支线核算",topicId:side.id,acceptance:"分组核对准则"});
+  for(const [i,topic] of [topicId,side.id].entries()){
+    await hub.sendMessage(group.id,topic,"@A 继续");
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length>i,8000,"task projection");
+    const p=adapter.promptsOf("A")[i]!;
+    assert.ok(p.includes(i?"分组核对准则":"核对主线金额"));
+    assert.ok(!p.includes(i?"核对主线金额":"分组核对准则"));
+    assert.equal(hub.store.listTurnLogs(group.id)[i]?.taskId,i?"two":"one");
+  }
+ }finally{await hub.close()}
 });

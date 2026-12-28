@@ -19,15 +19,28 @@ export function planGuide(
     review?: boolean;
     assigned?: boolean;
     task?: Task;
+    topicId?: string;
     text: string;
     enabled: boolean;
   },
   now = Date.now(),
 ) {
   if (!input.enabled) return;
-  const role: Role = input.review
+  const { task } = input;
+  const owner = task
+    ? task.ownerId === member.id &&
+      !task.cancelled &&
+      !task.proposed &&
+      !task.waitingForDeps &&
+      task.status !== "review" &&
+      task.status !== "done"
+    : false;
+  const review =
+    input.review ||
+    (task?.reviewerId === member.id && task.status === "review");
+  const role: Role = review
     ? "review"
-    : input.assigned
+    : owner || input.assigned
       ? "owner"
       : group.hostMemberId === member.id
         ? "host"
@@ -55,30 +68,54 @@ export function planGuide(
     lines.push(intro[role]);
     current.roles.push(role);
   }
-  const { text, task } = input;
+  // Remove negated cues only from the classifier. Keep the user's original words in the prompt.
+  const text = input.text
+    .replace(
+      /(?:不再|没有|不用|无需|不要|不必|不|别|勿|未|取消|暂停|避免|禁止)\s*(?:再|立即|现在|直接|提前|继续)?\s*(?:卡住|阻塞|受阻|缺权限|需要批准|批准|交付|结项|提交验收|交成果)/gu,
+      "",
+    )
+    .replace(
+      /\b(?:not|never|don't|no longer)\s+(?:blocked|deliver|ship|sign.off)\b/gi,
+      "",
+    )
+    .replace(/(?:阻塞|受阻|卡住)(?:问题)?已(?:解决|解除|恢复)/gu, "");
   const blocked =
-    task?.status === "blocked" ||
-    /卡住|阻塞|受阻|缺权限|没权限|需要批准|blocked|permission denied/i.test(
+    (task?.status === "blocked" &&
+      !/已解决|已解除|不再阻塞|恢复正常|\bunblocked\b/i.test(input.text)) ||
+    /卡住|阻塞|受阻|缺权限|没(?:有)?权限|需要批准|\bblocked\b|permission denied/i.test(
       text,
     );
   const delivery =
     /交付|结项|提交验收|交成果|\b(deliver|ship|sign.off)\b/i.test(text);
   const long =
     /长任务|阶段|分批|续做|断点|接力|分片|long.running|checkpoint|resume work/i.test(
-      text,
+      input.assigned && task ? text + "\n" + task.title : text,
     );
-  const scene = blocked
-    ? "blocked"
-    : input.review
-      ? "review"
-      : delivery
-        ? "delivery"
-        : long || input.assigned
-          ? "phase"
-          : "";
+  const rework =
+    owner &&
+    input.assigned &&
+    task?.status === "blocked" &&
+    task.reviewerId &&
+    task.feedback &&
+    (task.reviewRounds ?? 0) > 0 &&
+    (task.reviewRounds ?? 0) <= 2;
+  const scene = review
+    ? "review"
+    : rework
+      ? "rework"
+      : blocked
+        ? "blocked"
+        : delivery
+          ? "delivery"
+          : long
+            ? "phase"
+            : "";
   if (scene) {
-    const id = role + ":" + scene + ":" + (task?.id ?? "general");
+    const id =
+      role + ":" + scene + ":" + (task?.id ?? input.topicId ?? "general");
     if (current.recent[id] === undefined || current.recent[id]! <= now - day) {
+      if (scene === "rework")
+        lines.push("返工先核对上次反馈，修正后复测并附证据重新提审。");
       if (scene === "blocked")
         lines.push(
           "卡住说明缺口，需协作 post_message @相关人，高风险操作先 request_approval 等批准。",
@@ -93,11 +130,13 @@ export function planGuide(
         lines.push(intro.review);
       if (scene === "delivery" && role !== "review")
         lines.push(
-          "逐项验收，文件用 share_artifact 交付，任务附证据提审或完成。",
+          owner
+            ? "逐项验收，文件用 share_artifact 交付，任务附证据提审或完成。"
+            : "逐项验收，文件用 share_artifact 交付。",
         );
-      if (scene === "phase" && role !== "owner")
+      if (scene === "phase" && !owner)
         lines.push("缺阶段记录时用 read_history 核对原文和后续更正。");
-      if (scene === "phase" && role === "owner")
+      if (scene === "phase" && owner && !review)
         lines.push(
           "缺历史查 read_history；长任务阶段收尾能独立续做时，最后用 update_task(doing,checkpoint=true)，note 写结果、约束和下一步。",
         );
