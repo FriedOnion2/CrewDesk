@@ -127,7 +127,7 @@ function FeatureTable({snap}:{snap:GroupSnapshot}) {
   const labels:Record<string,string>={
     member_guide:tr("成员手册","Guide"),post_message:tr("群消息","Message"),share_artifact:tr("成果卡","Artifact"),
     update_task:tr("更新任务","Update task"),request_approval:tr("申请审批","Approval"),read_spec:tr("查规格","Read spec"),
-    compact_spec:tr("压缩规格","Compact spec"),read_history:tr("读历史","Read history"),search_history:tr("搜历史","Search"),
+    compact_spec:tr("压缩规格","Compact spec"),read_context:tr("批量查询","Batch lookup"),read_history:tr("读历史","Read history"),search_history:tr("搜历史","Search"),
     create_task:tr("派任务","Create task"),cancel_task:tr("撤任务","Cancel task"),capture_page:tr("截网页","Capture"),
     schedule_wake:tr("预约唤醒","Schedule"),conclude_discussion:tr("讨论结论","Conclude"),hand_off:tr("交接","Hand off"),steer_member:tr("提醒成员","Steer"),
   };
@@ -432,8 +432,8 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
             )}</em></span></label>
           <label className="check"><input type="checkbox" checked={!!g.localTaskSearch} onChange={(e) => fire("updateGroup", g.id, { localTaskSearch: e.target.checked })} />
             <span>{tr("本地语义检索任务记忆", "Search task memory locally by meaning")}<em className="hint">{tr(
-              "成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 BGE-M3 排序。优先使用独立模型包，也可用随包引擎或 Ollama。首次查询按需建立本地索引，关闭会清除本群向量。不可用时保留关键词结果。",
-              "When a user or task history search lacks a full keyword match, local BGE-M3 ranks the query and topic excerpts using the model pack, bundled engine or Ollama. Turning this off clears this group’s vectors. Keyword search still works offline.",
+              "发送「查历史：日期、口令」可预取本话题的旧用户消息，最多四项。成员查询过往用户要求或任务记录且关键词未完整命中时，将问题和本话题的相关片段交给本机 BGE-M3 排序。优先使用独立模型包，也可用随包引擎或 Ollama。首次查询按需建立本地索引，关闭会清除本群向量。不可用时保留关键词结果。",
+              "Use “recall: date, code” to prefetch up to four queries from prior user messages in this topic. When a user or task history search lacks a full keyword match, local BGE-M3 ranks the query and topic excerpts using the model pack, bundled engine or Ollama. Turning this off clears this group’s vectors. Keyword search still works offline.",
             )}</em></span></label>
           <MemoryEngine key={g.id} id={g.id} enabled={!!g.localTaskSearch}/>
           <label className="check"><input type="checkbox" checked={!!g.compactDigest} onChange={(e) => fire("updateGroup", g.id, { compactDigest: e.target.checked })} />

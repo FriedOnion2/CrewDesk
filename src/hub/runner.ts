@@ -1,3 +1,4 @@
+import { recallTerms, evidenceBlock, type collectHistory } from "./context-batch.js";
 import { restoreTaskMemory, taskCodes } from "./task-memory.js";
 import { estimateTokens } from "../shared/estimateTokens.js";
 import { specPreview } from "../shared/spec.js";
@@ -154,6 +155,7 @@ interface TurnCtx {
 
 /** 运行器需要 Hub 提供的东西 */
 export interface RunnerHost {
+  historyBatch(member:Member,topic:string,ids:number[],queries:string[],current:()=>boolean,before?:number):ReturnType<typeof collectHistory>;
   readonly store: Store;
   readonly mcpUrl: string;
   readonly writes: import("./router.js").WriteCoordinator;
@@ -652,6 +654,28 @@ export class MemberRunner {
         if (extra) req.reason = `${req.reason}\n\n${extra}`;
       }
 
+      let prepared:Awaited<ReturnType<typeof collectHistory>>|undefined;
+      if(group.localTaskSearch && isPlainMessageWake(req) && triggersOf(req).length===1 && session.hasGroupTools!==false){
+        const event=this.host.store.getEvent(req.triggerEventId!);
+        if(event?.kind==="message" && event.memberId===null && event.groupId===m.groupId && event.topicId===req.topicId && !(event.payload as MessagePayload).recalledAt){
+          const original=(event.payload as MessagePayload).text;
+          const terms=recallTerms(original,m.name);
+          if(terms.length){
+            let expired=false,timer:NodeJS.Timeout|undefined;
+            const current=()=>{
+              const payload=this.host.store.getEvent(event.id)?.payload as MessagePayload|undefined;
+              return !expired && !this.disposed && !this.closing && before===this.stopSeq && this.session===session &&
+                payload?.text===original && !payload.recalledAt;
+            };
+            try{
+              prepared=await Promise.race([this.host.historyBatch(m,req.topicId,[event.id],terms,current,event.id),
+                new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),18_000)})]);
+            }catch{ /* Standard history tools remain available. */ }
+            finally{expired=true;clearTimeout(timer)}
+            if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
+          }
+        }
+      }
       group = this.host.group(m.groupId);
       if (this.disposed || group.frozen) return 0;
       this.preparing = false;
@@ -714,7 +738,7 @@ export class MemberRunner {
         tasks,
         now: nowLine(group.workTimeZone),
         handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
-        taskMemory,
+        taskMemory:[taskMemory,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
           : rolled?.early && rolled.topicId===req.topicId ? "已按阶段检查点续做。核对原始要求与最新更正，缺细节用 read_history 补查。\n"+reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason

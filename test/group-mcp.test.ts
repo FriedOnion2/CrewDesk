@@ -22,7 +22,7 @@ test("成员通过令牌发言，群记录带上身份", async () => {
     const tools = await client.listTools();
     assert.deepEqual(
       tools.tools.map((t) => t.name).sort(),
-      ["cancel_task", "capture_page", "compact_spec", "conclude_discussion", "create_task", "hand_off", "member_guide", "post_message", "read_history", "read_spec", "request_approval", "schedule_wake", "search_history", "share_artifact", "steer_member", "update_task"],
+      ["cancel_task", "capture_page", "compact_spec", "conclude_discussion", "create_task", "hand_off", "member_guide", "post_message", "read_context", "read_history", "read_spec", "request_approval", "schedule_wake", "search_history", "share_artifact", "steer_member", "update_task"],
     );
     const index = await client.callTool({ name: "member_guide", arguments: {} });
     assert.match(JSON.stringify(index.content), /群匠成员手册/);

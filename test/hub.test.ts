@@ -2611,3 +2611,26 @@ test("CLI 用量分组仅取最近 50 个成功的完整样本，缺失上下文
  assert.equal(db.usageSummary("other").cliCosts[0]!.contextTokens,null);
  }finally{db.close()}
 });
+
+test("read_context 一次取得本话题用户原文、规格与手册", async () => {
+  const adapter = new FakeAdapter();
+  let answer = "";
+  adapter.scripts.set("A", async c => {
+    answer = await c.tool("read_context", { queries: ["口令", "目的地"], spec: ["验收"], section: "memory" });
+    c.say("OK");
+  });
+  const { hub, group, topicId } = await setup([draft("A")], { adapter, useGit: false });
+  try {
+    writeFileSync(join(group.rootDir, "SPEC.md"), "验收条款XYZ");
+    hub.store.appendEvent({groupId: group.id, topicId, memberId: null, kind: "message",
+      payload: { text: "口令ABC，目的地DEF", mentions: [] }, rootId: null, hops: 0 });
+    await hub.sendMessage(group.id, topicId, "@A 查一下");
+    await waitFor(() => hub.store.listTurnLogs(group.id).length > 0);
+    assert.match(answer, /口令ABC/);
+    assert.match(answer, /验收条款XYZ/);
+    assert.match(answer, /read_history/);
+    assert.equal(JSON.parse(answer).history.facts.length, 1);
+  } finally {
+    await hub.close();
+  }
+});

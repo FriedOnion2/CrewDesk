@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  historyBatch?(who:Identity,queries:string[]):Promise<unknown>;
   onFeature?(who:Identity,name:string,ok:boolean):void;
   postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
@@ -336,6 +337,23 @@ export const GROUP_TOOLS: GroupToolDef[] = [
     shape: { action: z.string().min(1), reason: z.string().min(1) },
     run: (b, who, args: { action: string; reason: string }) =>
       b.requestApproval(who, args).then((d) => (d === "allow" ? "用户已批准" : "用户已拒绝，请换一种做法")),
+  },
+  {
+    name: "read_context",
+    description:"一次批量读取多项独立依据。queries 查当前话题旧用户要求（最新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册。每项填关键词数组，按需组合。只读。",
+    shape: {
+      queries:z.array(z.string().trim().min(1).max(120)).min(1).max(4).optional(),
+      spec:z.array(z.string().trim().min(1).max(120)).min(1).max(2).optional(),
+      section:z.enum(guideSections).optional(),
+    },
+    run:async(b,who,{queries,spec,section}:{queries?:string[];spec?:string[];section?:GuideSection})=>{
+      if(!queries&&!spec&&!section)throw Error("请提供 queries、spec 或 section");
+      if(queries&&!b.historyBatch)throw Error("当前环境不支持批量历史");
+      if(spec&&!b.readSpec)throw Error("当前环境没有 SPEC");
+      const history=queries?await b.historyBatch!(who,queries):undefined;
+      const matches=spec?await Promise.all([...new Set(spec)].map(async query=>({query,result:await b.readSpec!(who,0,undefined,query)}))):undefined;
+      return JSON.stringify({history,spec:matches,guide:section?memberGuide(section):undefined});
+    },
   },
   {
     name: "read_spec",

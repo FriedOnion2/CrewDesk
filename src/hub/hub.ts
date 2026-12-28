@@ -73,6 +73,7 @@ import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions,
 import { HANDOFF_MAX_CHARS, branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
 import { Store } from "./store.js";
 import { markerParts, markerReady } from "./marker.js";
+import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
 import { specMatches } from "./spec-search.js";
@@ -355,6 +356,11 @@ export class Hub implements HubApi, RunnerHost {
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
       },
       compactSpec: (who, args) => this.memberCompactSpec(who, args),
+      historyBatch:(who,queries)=>{
+        const r=this.runnerOf(who), turn=r.turn;
+        if(!turn)throw Error("当前话题不可用");
+        return this.historyBatch(r.member,turn.req.topicId,triggersOf(turn.req),queries,()=>r.turn===turn);
+      },
       readHistory: (who, since, limit, includeMeta, offset, task, query) => this.memberReadHistory(who, since, limit, includeMeta, offset, task, query),
       searchHistory: (who, query, opts) => this.memberSearchHistory(who, query, opts),
       createTask: (who, args) => this.memberCreateTask(who, args),
@@ -4029,6 +4035,45 @@ export class Hub implements HubApi, RunnerHost {
     return items;
   }
 
+  private retrieval(groupId:string, valid:()=>boolean) {
+      const enabled=this.group(groupId).localTaskSearch===true;
+      const runtime=enabled?this.opts.bge:undefined;
+      let engineKey=runtime?.key;
+      const port=process.env.AIWG_BGE_PORT??"11434";
+      const embed=enabled?localEmbedder(port,this.store,undefined,runtime?.infer,()=>engineKey):undefined;
+      const options:NonNullable<Parameters<typeof searchTaskMemory>[6]>={
+        engine:runtime ? engineKey : async()=>engineKey??=await ollamaIdentity(port),
+        active:()=>{
+          const current=this.store.getGroup(groupId);
+          return valid() && current?.localTaskSearch===true && current.status==="active";
+        },
+        report: stats=>{
+          if(!enabled)return;
+          const counters=this.recalls.get(groupId)??{searches:0,semantic:0,weak:0,reused:0,fallback:0};
+          counters.searches++;
+          if(stats.semantic)counters.semantic++;
+          if(stats.failed)counters.fallback++;
+          if(stats.weak)counters.weak++;
+          counters.reused+=stats.reused;
+          this.recalls.set(groupId,counters);
+        }
+      };
+      return {embed,options};
+  }
+
+  async historyBatch(member:Member, topicId:string, ids:number[], queries:string[], current:()=>boolean, before?:number) {
+    const groupId=member.groupId;
+    const enabled=this.group(groupId).localTaskSearch===true;
+    const valid=()=>{
+      const topic=this.topic(topicId),g=this.store.getGroup(groupId),activeMember=this.store.getMember(member.id);
+      return current() && g?.status==="active" && !g.frozen && (!enabled||g.localTaskSearch===true) &&
+        topic?.groupId===groupId && (!topic.memberIds||topic.memberIds.includes(member.id)) &&
+        !!activeMember && !activeMember.removed && activeMember.groupId===groupId;
+    };
+    const {embed,options}=this.retrieval(groupId,valid);
+    return collectHistory(this.store,{groupId,topicId,exclude:new Set(ids),before},member.id,queries,embed,options,valid);
+  }
+
   private async memberReadHistory(who: Identity, since: number | undefined, limit: number, includeMeta = false, offset = 0, task?: string, query?: string): Promise<unknown> {
     if (task || query) {
       const runner = this.runnerOf(who);
@@ -4043,29 +4088,9 @@ export class Hub implements HubApi, RunnerHost {
       const t = task ? this.findTask(groupId, task) : undefined;
       if (task && t?.topicId !== topicId) throw new Error("当前话题找不到这张任务卡");
       if (!query && t) return taskMemory(this.store, t, new Set(), id);
-      const enabled=this.group(groupId).localTaskSearch===true;
-      const runtime=enabled?this.opts.bge:undefined;
-      let engineKey=runtime?.key;
-      const port=process.env.AIWG_BGE_PORT??"11434";
-      const embed=enabled?localEmbedder(port,this.store,undefined,runtime?.infer,()=>engineKey):undefined;
       const scope = t ?? { groupId, topicId, exclude: new Set(triggersOf(turn.req)) };
-      const result = await searchTaskMemory(this.store, scope, id, query!, limit, embed,{
-        engine:runtime ? engineKey : async()=>engineKey=await ollamaIdentity(port),
-        active:()=>{
-          const current=this.store.getGroup(groupId);
-          return runner.turn===turn && !!allowed() && current?.localTaskSearch===true && current.status==="active";
-        },
-        report: stats=>{
-          if(!enabled)return;
-          const counters=this.recalls.get(groupId)??{searches:0,semantic:0,weak:0,reused:0,fallback:0};
-          counters.searches++;
-          if(stats.semantic)counters.semantic++;
-          if(stats.failed)counters.fallback++;
-          if(stats.weak)counters.weak++;
-          counters.reused+=stats.reused;
-          this.recalls.set(groupId,counters);
-        }
-      });
+      const {embed,options}=this.retrieval(groupId,()=>runner.turn===turn&&!!allowed());
+      const result=await searchTaskMemory(this.store,scope,id,query!,limit,embed,options);
       if (runner.turn !== turn || !allowed() || (t && this.store.getTask(t.id)?.topicId !== topicId))
         throw new Error("任务或话题已切换");
       return result;

@@ -18,6 +18,7 @@ const pages: Record<GuideSection, string> = {
 
 1. 查当前约定用 \`read_spec({"query":"验收"})\`，按字面匹配。只查版本用 checkOnly=true。读全文从空参数开始，翻页保持原查询并带回 version 和 nextOffset 对应的 offset。版本变化后重新读。
 2. 接手任务先看本轮已有信息。缺进度用 \`read_history({"task":"T-3"})\`。缺旧证据用 \`read_history({"task":"T-3","query":"上次超时的复现步骤"})\`。只查本话题用户以前的要求就省略 task。开启本地语义检索且模型可用时，群匠可用 BGE-M3 辅助匹配，无需自己启动模型。
+批量核对可用 \`read_context({"queries":["交付日期","验收口令"],"spec":["重试"],"section":"tasks"})\` 一次查本话题旧用户要求（最多 4 项）、SPEC 关键词（最多 2 项）和手册一节。只填需要的字段。先用本轮已附的历史资料，按事件编号核对更正，弱匹配不能作为唯一依据。
 3. 记得原词或编号时用 \`search_history({"query":"超时 重试","from":"用户"})\`，空格分隔的词都要出现。也可单查 #275。搜索覆盖你能参与的话题，别把私聊内容转到主线。
 4. 在当前话题核对 #275 用 \`read_history({"since":274,"limit":1})\`，先核对返回编号，超长按提示传 offset。批量翻页用 includeMeta=true，按 hasMore 和 nextSince 继续，序号有间隔很正常。
 

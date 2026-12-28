@@ -92,7 +92,7 @@ function cosine(a: number[], b: number[]) {
   return dot / Math.sqrt(aa * bb) || 0;
 }
 
-type TopicScope = { groupId: string; topicId: string; exclude: Set<number> };
+type TopicScope = { groupId: string; topicId: string; exclude: Set<number>; before?:number };
 
 function* evidence(store: Store, scope: Task | TopicScope, memberId: string) {
   if ("code" in scope) {
@@ -101,7 +101,7 @@ function* evidence(store: Store, scope: Task | TopicScope, memberId: string) {
   }
   for (const event of store.userSources(scope.groupId, scope.topicId)) {
     const m = event.payload as MessagePayload;
-    if (m.recalledAt || scope.exclude.has(event.id) || m.delivery?.[memberId] === "queued" || !m.text?.trim()) continue;
+    if ((scope.before!==undefined && event.id>=scope.before) || m.recalledAt || scope.exclude.has(event.id) || m.delivery?.[memberId] === "queued" || !m.text?.trim()) continue;
     yield { id: event.id, kind: "message", text: m.text };
   }
 }
