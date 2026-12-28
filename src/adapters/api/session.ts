@@ -62,6 +62,7 @@ export class ApiSession extends BaseSession {
     private readonly deps: ApiSessionDeps,
   ) {
     super(member);
+    this.hasGroupTools = deps.config().toolSupport[member.model] !== "no";
   }
 
   private get file(): string | undefined {
@@ -302,7 +303,9 @@ export class ApiSession extends BaseSession {
     if (this.forceCompact) budget = Math.floor(budget / 2);
     this.forceCompact = false;
     budget = Math.max(budget, 2000);
-    const { messages, dropped, shrunk } = contextView(this.history, budget);
+    const history = tools.length ? this.history : this.history.map(m =>
+      m.role==="user" && m.turnStart ? {...m,text:m.text.replace(/(被问必答。)\n\n\[群匠\] [^\n]+$/u,"$1")} : m);
+    const { messages, dropped, shrunk } = contextView(history, budget);
     if (dropped || shrunk) {
       this.emit({
         kind: "worklog",

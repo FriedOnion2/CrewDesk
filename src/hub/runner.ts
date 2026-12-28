@@ -9,6 +9,7 @@ import type { AgentSession, MemberSpec, ProviderAdapter, StampedEvent } from "..
 import { createHash } from "node:crypto";
 import { type PromptReceipt, changesTitle, PORT_BLOCK, specLimits, DEFAULT_USER_MESSAGE_CAP, DEFAULT_AUTO_FRESH_AT, DEFAULT_AUTO_FRESH_TOKENS, DEFAULT_CODEX_CONTEXT_CAP, type EventPayload, type Group, type GroupEvent, type Member, type MemberRuntime, type MessagePayload, type StreamView, type Task, type TaskUpdatePayload, type Topic, type TurnLog } from "../shared/types.js";
 import { approvalSummary } from "./approval-summary.js";
+import { planGuide } from "./guidance.js";
 import { buildWakePrompt, wakeRole, rulesBlock, digestWithIds, topicScope, verifyPrompt } from "./context.js";
 import { isApiProviderId } from "../shared/api-providers.js";
 import { nowLine } from "../shared/time.js";
@@ -673,7 +674,13 @@ export class MemberRunner {
       const taskMemory = target && target.topicId === req.topicId && !target.cancelled && !target.proposed &&
         (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, shown, m.id) : "";
       const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
+      const guide = planGuide(this.host.store, group, m, {
+        enabled: session.hasGroupTools !== false && !req.quiet,
+        review: req.review, assigned: !!req.taskId && target?.ownerId===m.id,
+        text: triggerText || req.reason, task:target?.topicId===req.topicId ? target : undefined,
+      });
       const prompt = buildWakePrompt({
+        guidance:guide?.text,
         importantRules,
         member: m, roleCard, spec, includeFullSpec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,
@@ -762,6 +769,9 @@ export class MemberRunner {
         this.turn.sent = true;
         await session.sendTurn(prompt, span, spans.tasks);
         receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
+        if(guide && receipt.status==="completed" && session.hasGroupTools!==false && !this.requeueCurrent){
+          try { guide.delivered(); } catch { /* Retry guidance on the next wake. */ }
+        }
       } catch (error) {
         receipt.status = "failed";
         throw error;

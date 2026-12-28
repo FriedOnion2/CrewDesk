@@ -160,6 +160,9 @@ for (const kind of ["openai", "anthropic"] as const) {
       assert.match(system(0), /member_guide/);
       assert.match(system(3), /只聊天成员/);
       assert.doesNotMatch(system(3), /member_guide/);
+      assert.match(JSON.stringify(llm.chats[0]!.body),/\[群匠\]/);
+      assert.doesNotMatch(JSON.stringify(llm.chats[3]!.body),/\[群匠\]/);
+      assert.equal((await hub.getSnapshot(group.id)).features?.tools.member_guide?.calls,1);
     } finally {
       await hub.close();
       await llm.close();

@@ -120,6 +120,7 @@ export function updateGroupId(u: HubUpdate): string | null {
     case "event":
     case "event_patch":
       return u.event.groupId;
+    case "features":
     case "stream":
     case "runtime":
       return u.groupId;
@@ -175,6 +176,8 @@ function applyHub(s: AppState, u: HubUpdate): AppState {
       if (!open) return { ...s, live };
       return { ...s, live, snap: { ...snap, runtimes: upsert(snap.runtimes, u.runtime, (r) => r.memberId === u.runtime.memberId) } };
     }
+    case "features":
+      return open && snap.features ? {...s,snap:{...snap,features:{...snap.features,...u.features}}} : s;
     case "group": {
       const groups = upsert(s.groups, u.group, (g) => g.id === u.group.id);
       return { ...s, groups, snap: open ? { ...snap, group: u.group } : snap };

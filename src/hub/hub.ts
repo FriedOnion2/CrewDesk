@@ -66,7 +66,8 @@ import { gzipSync, gunzipSync } from "node:zlib";
 import { checkSpecCompaction, specPreview } from "../shared/spec.js";
 import { digestLine, FULL_EVENT_CHARS } from "./context.js";
 import { listDir, previewFile, resolveAllowed, resolveMentioned } from "./files.js";
-import { GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
+import { recordUse, startUsage } from "./guidance.js";
+import { GROUP_TOOLS, GroupMcpServer, type ArtifactArgs, type CreateTaskArgs, type GroupBackend, type Identity } from "./group-mcp.js";
 import { ModelRegistry, ModelWatcher } from "./models.js";
 import { decideWakes, inScope, type BodyMentions, mentionTargets, parseMentions, scopesOverlap, WriteCoordinator } from "./router.js";
 import { HANDOFF_MAX_CHARS, branchFor, MemberRunner, portEnv, triggersOf, readSpec, specVersion, type RunnerHost, type WakeRequest } from "./runner.js";
@@ -333,6 +334,11 @@ export class Hub implements HubApi, RunnerHost {
     this.store = new Store(opts.dbPath);
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
+      onFeature: (who,name,ok) => {
+        const groupId=this.runnerOf(who).member.groupId;
+        const features=recordUse(this.store,groupId,name,ok);
+        this.emit({type:"features",groupId,features});
+      },
       postMessage: (who, text, mentions, options, replyTo, cc, topic) => this.memberPost(who, text, mentions, options, replyTo, cc, topic),
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
@@ -385,6 +391,7 @@ export class Hub implements HubApi, RunnerHost {
     await this.registry.load();
     for (const g of this.store.listGroups()) {
       if (g.status !== "active") continue;
+      startUsage(this.store,g.id);
       // 只迁移旧系统生成的完整模板，避免仍在任务列表的旧写入指令进入下一轮。
       for (const task of this.store.listTasks(g.id)) {
         if (!task.systemKind && !task.cancelled && task.status !== "done" && task.title === SPEC_COMPACT_TITLE &&
@@ -1459,6 +1466,7 @@ export class Hub implements HubApi, RunnerHost {
     this.specSeen.set(groupId, specVersion(spec));
     return {
       group,
+      features:{...startUsage(this.store,groupId),names:GROUP_TOOLS.map(t=>t.name)},
       topics,
       members,
       runtimes: members.flatMap((m) => {

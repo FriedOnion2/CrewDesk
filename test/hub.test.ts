@@ -2505,3 +2505,38 @@ test("升级等待暂停队列、正在执行的轮次和临近唤醒，远期�
     assert.match(hub.updateBlocker(Date.now()+9*60000) ?? "",/定时/);
   } finally {resume(); await hub.close();}
 });
+
+test("旧群在活跃会话升级后按需补训，MCP 统计持久化，未写入参数", async () => {
+  const adapter = new FakeAdapter();
+  adapter.scripts.set("A", async c => {
+    await c.tool("member_guide",{section:"tasks"});
+    c.say("OK");
+  });
+  const file=join(tmp("guide-db-"),"hub.db");
+  const {hub,group,topicId,idOf}=await setup([draft("A")],{adapter,dbPath:file,useGit:false});
+  const key="training:"+idOf("A");
+  try {
+    async function ask(text:string,n:number){
+      await hub.sendMessage(group.id,topicId,"@A "+text);
+      await waitFor(()=>hub.store.listTurnLogs(group.id).length>=n,8000,"guide wake");
+      return adapter.promptsOf("A")[n-1]!;
+    }
+    assert.match(await ask("你好",1),/\[群匠\].*member_guide/);
+    assert.doesNotMatch(await ask("继续",2),/\[群匠\]/);
+    hub.store.setSetting(key,{version:"old",roles:["owner"],recent:{}});
+    assert.match(await ask("第一阶段",3),/\[群匠\].*member_guide.*checkpoint=true/);
+    assert.doesNotMatch(await ask("第一阶段",4),/\[群匠\]/);
+    assert.match(await ask("准备交付",5),/\[群匠\].*share_artifact/);
+    assert.equal(adapter.log.starts.length,1);
+    const features=(await hub.getSnapshot(group.id)).features!;
+    assert.equal(features.tools.member_guide?.calls,5);
+    assert.equal(features.tools.member_guide?.errors,0);
+    assert.ok(features.names.includes("request_approval"));
+    assert.ok(!JSON.stringify(features.tools).includes("tasks"));
+  } finally {await hub.close();}
+  const db=new Store(file);
+  try {
+    assert.equal(db.getSetting<{tools:{member_guide:{calls:number}}}>("features:"+group.id)?.tools.member_guide.calls,5);
+    assert.ok(db.getSetting(key));
+  } finally { db.close(); }
+});

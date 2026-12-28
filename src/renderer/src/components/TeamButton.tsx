@@ -111,6 +111,28 @@ function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   </>;
 }
 
+function FeatureTable({snap}:{snap:GroupSnapshot}) {
+  const usage=snap.features;
+  if(!usage)return null;
+  const labels:Record<string,string>={
+    member_guide:tr("成员手册","Guide"),post_message:tr("群消息","Message"),share_artifact:tr("成果卡","Artifact"),
+    update_task:tr("更新任务","Update task"),request_approval:tr("申请审批","Approval"),read_spec:tr("查规格","Read spec"),
+    compact_spec:tr("压缩规格","Compact spec"),read_history:tr("读历史","Read history"),search_history:tr("搜历史","Search"),
+    create_task:tr("派任务","Create task"),cancel_task:tr("撤任务","Cancel task"),capture_page:tr("截网页","Capture"),
+    schedule_wake:tr("预约唤醒","Schedule"),conclude_discussion:tr("讨论结论","Conclude"),hand_off:tr("交接","Hand off"),steer_member:tr("提醒成员","Steer"),
+  };
+  const rows=usage.names.map(name=>({name,...(usage.tools[name]??{calls:0,errors:0,last:0})})).sort((a,b)=>b.calls-a.calls);
+  const stale=(last:number)=>Date.now()-(last||usage.since)>=30*86400000;
+  return <details className="feature-usage">
+    <summary>{tr("群功能使用情况","Group tools")} · {rows.filter(r=>r.calls).length}/{rows.length} · {tr("近30天未用","Inactive for 30 days")} {rows.filter(r=>stale(r.last)).length}</summary>
+    <p className="hint">{tr("从以下日期起，按本群成员实际调用累计。异常计入调用，审批被拒属于正常返回。","Counts include errors. Approval denials are normal responses. Tracking since")} {new Date(usage.since).toLocaleDateString(locale())}</p>
+    <table className="team-table"><thead><tr><th>{tr("功能","Feature")}</th><th>{tr("调用","Calls")}</th><th>{tr("异常","Errors")}</th><th>{tr("最近使用","Last used")}</th></tr></thead>
+    <tbody>{rows.map(({name,calls,errors,last})=><tr key={name}><td title={name}>{labels[name]??name}</td><td>{calls}</td><td>{errors}</td><td>
+      {last?new Date(last).toLocaleDateString(locale()):tr("尚未使用","Unused")}{stale(last)&&<strong> · 30d+</strong>}
+    </td></tr>)}</tbody></table>
+  </details>;
+}
+
 function UsageView({ snap }: { snap: GroupSnapshot }) {
   const byMember: [string, UsageBucket][] = [];
   const byReason = new Map<string, UsageBucket>();
@@ -130,6 +152,7 @@ function UsageView({ snap }: { snap: GroupSnapshot }) {
     <h3>{tr("当前成员累计用量", "Total usage by current members")}</h3>
     <p className="hint">{tr("各接入的输入、输出和缓存 Token 按原始口径分列。缓存可能已计入输入，不相加或抵扣。这里不估算费用。", "Input, output and cache tokens are listed as each provider reports them. Cache may already be included in input, so they aren't added or offset. No cost estimates here.")}</p>
     <UsageTable rows={byMember} />
+    <FeatureTable snap={snap} />
     <h3>{tr("按唤醒原因", "By wake reason")}</h3>
     <p className="hint">
       {tr("以下从升级后开始统计。提示字数仅指群匠构造的提示。", "Counted since the upgrade. Prompt chars cover only prompts built by CrewDesk.")}

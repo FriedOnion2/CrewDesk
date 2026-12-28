@@ -165,6 +165,9 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     await sleep(300);
     log.push({ step: "teamUsage", ok: await js<boolean>("!!document.querySelector('.team-table')") });
     await sleep(900);
+    await js("document.querySelector('.feature-usage summary')?.click()");
+    await sleep(250);
+    log.push({step:"featureUsage",ok:await js<boolean>("!!document.querySelector('.feature-usage[open] [title=member_guide]') && document.querySelectorAll('.feature-usage tbody tr').length>=16")});
     await shot("3-usage");
     await esc();
     await sleep(300);

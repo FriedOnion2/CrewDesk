@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { MemberSpec, PermissionTier } from "../../core/types.js";
-import { GROUP_TOOLS, type GroupBackend, type Identity } from "../../hub/group-mcp.js";
+import { invokeGroupTool, GROUP_TOOLS, type GroupBackend, type Identity } from "../../hub/group-mcp.js";
 import { globToRegExp } from "../../hub/router.js";
 import { BAD_ARGS, type ToolSpec } from "./neutral.js";
 
@@ -318,7 +318,7 @@ export async function runTool(ctx: ToolCtx, name: string, input: Record<string, 
     if (!parsed.success) throw new Error(`参数不对：${parsed.error.message}`);
     const who = ctx.host.identify(ctx.member.groupMcp.token);
     if (!who) throw new Error("你已经不在这个群里了");
-    return g.run(ctx.host.backend, who, parsed.data);
+    return invokeGroupTool(g,ctx.host.backend,who,parsed.data);
   }
   const f = FILE_TOOLS.find((t) => t.name === name);
   if (!f) throw new Error(`没有叫 ${name} 的工具`);

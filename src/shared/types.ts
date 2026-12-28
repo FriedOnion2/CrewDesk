@@ -763,7 +763,13 @@ export interface FilePreview {
   dataUrl?: string;
 }
 
+export interface FeatureUsage {
+  since:number;
+  tools:Record<string,{calls:number;errors:number;last:number}>;
+}
+
 export interface GroupSnapshot {
+  features?: FeatureUsage & {names:string[]};
   group: Group;
   topics: Topic[];
   members: Member[];
@@ -798,6 +804,7 @@ export type HubUpdate =
   /** 成员正在打字；view 为 null 表示这一轮结束、清掉打字气泡 */
   | { type: "stream"; groupId: string; topicId: string; memberId: string; view: StreamView | null }
   | { type: "runtime"; groupId: string; runtime: MemberRuntime }
+  | { type:"features";groupId:string;features:FeatureUsage }
   | { type: "group"; group: Group }
   | { type: "member"; member: Member }
   | { type: "topic"; topic: Topic }

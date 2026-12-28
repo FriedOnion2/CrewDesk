@@ -196,6 +196,7 @@ export interface WakeContext {
   importantRules?: import("../shared/types.js").ImportantRules;
   member: Member;
   roleCard: string;
+  guidance?:string;
   spec: string;
   /** 仅兼容明确要求完整 SPEC 的群。普通唤醒只给按需读取指引。 */
   includeFullSpec?: boolean;
@@ -280,8 +281,9 @@ export function buildWakePrompt(c: WakeContext, spans?:{tasks?:{start:number;len
   }
   parts.push(`[这次叫你] ${reason}`);
   parts.push(
-    `[规则] SPEC.md 和 P0 以本轮为准。用 post_message 报关键进展，share_artifact 交产物，update_task 改状态；${permissionRule(c.member)}。仅需对方行动时 @；否则把名字写进 post_message 的 cc（知会，不叫醒）。需用户决定或操作时在 post_message 里 @用户。长等待用 schedule_wake，查旧事用 search_history。按需分段读文件和日志，避免重复输出。未 post_message 则代发最终回答（@ 不唤醒）。无人等答且无新进展只回「[不发言]」，被问必答。`,
+    `[规则] SPEC.md 和 P0 以本轮为准。post_message 报进展，share_artifact 交付，update_task 改状态。${permissionRule(c.member)}。仅需对方行动时 @，否则把名字写进 post_message 的 cc（知会，不叫醒）。需用户决定或操作用 post_message @用户。长等 schedule_wake，查旧事 search_history。文件日志按需分段读，勿重复输出。未 post_message 则代发最终回答（@ 不唤醒）。无人等答且无新进展只回「[不发言]」，被问必答。`,
   );
+  if(c.guidance) parts.push(c.guidance);
   return parts.join("\n\n");
 }
 

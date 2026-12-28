@@ -37,6 +37,8 @@ test("只读 API 成员能分节查手册，纯聊天不宣称有工具，令牌
     signal: new AbortController().signal,
     approve: async () => "deny",
   };
+  let count=0;
+  hub.backend.onFeature=(_who,name,ok)=>{if(name==="member_guide" && ok) count++};
   const tools = toolSpecs("readonly", false);
   assert.ok(tools.some((t) => t.name === "member_guide"));
   assert.match(apiSystemPrompt(ctx.member, false, tools), /member_guide/);
@@ -47,6 +49,7 @@ test("只读 API 成员能分节查手册，纯聊天不宣称有工具，令牌
   for (const section of guideSections)
     assert.equal(await runTool(ctx, "member_guide", { section }), memberGuide(section));
   await assert.rejects(runTool(ctx, "member_guide", { section: "nope" }), /参数/);
+  assert.equal(count,guideSections.length);
   ctx.member.groupMcp.token = "invalid";
   await assert.rejects(runTool(ctx, "member_guide", {}), /不在这个群/);
 });

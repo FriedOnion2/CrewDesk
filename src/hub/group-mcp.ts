@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  onFeature?(who:Identity,name:string,ok:boolean):void;
   postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; checkpoint?: boolean; note?: string }): Promise<string>;
@@ -252,7 +253,7 @@ export class GroupMcpServer {
     const b = this.backend;
     for (const t of GROUP_TOOLS) {
       server.registerTool(t.name, { description: t.description, inputSchema: t.shape }, async (args: Record<string, unknown>) =>
-        t.run(b, who, args).then(ok, fail),
+        invokeGroupTool(t,b,who,args).then(ok,fail),
       );
     }
     return server;
@@ -272,6 +273,18 @@ export interface GroupToolDef {
   shape: z.ZodRawShape;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   run(b: GroupBackend, who: Identity, args: any): Promise<string>;
+}
+
+export async function invokeGroupTool(tool:GroupToolDef,b:GroupBackend,who:Identity,args:Record<string,unknown>) {
+  let success=false;
+  try {
+    const result=await tool.run(b,who,args);
+    success=true;
+    return result;
+  } finally {
+    // A telemetry failure must never cause a completed operation to be repeated.
+    try { b.onFeature?.(who,tool.name,success); } catch { /* disposed or unavailable */ }
+  }
 }
 
 export const GROUP_TOOLS: GroupToolDef[] = [
