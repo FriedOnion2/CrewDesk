@@ -50,7 +50,7 @@ export interface GroupBackend {
   updateTask(who: Identity, args: { taskId: string; status: "doing" | "blocked" | "review" | "done"; checkpoint?: boolean; note?: string }): Promise<string>;
   /** 阻塞直到用户批复 */
   requestApproval(who: Identity, args: { action: string; reason: string }): Promise<"allow" | "deny">;
-  readSpec?(who: Identity, offset: number, version?: string, query?: string, checkOnly?: boolean): Promise<unknown>;
+  readSpec?(who: Identity, offset: number, version?: string, query?: string, checkOnly?: boolean, fields?: string[]): Promise<unknown>;
   /** 负责「压缩 SPEC.md」的成员交压缩稿：Hub 检查后写入 */
   compactSpec?(who: Identity, args: { version: string; spec: string; archive: string; reason?: string }): Promise<string>;
   readHistory(who: Identity, since: number | undefined, limit: number, includeMeta?: boolean, offset?: number, task?: string, query?: string): Promise<unknown>;
@@ -380,12 +380,13 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_spec",
-    description: "查 SPEC.md。query 精确查关键词及前后文，checkOnly=true 只查版本。无参数读全文首页。翻页保持 query，传 version 和 offset=nextOffset 至空。",
-    shape: { offset: z.number().int().min(0).optional(), version: z.string().optional(),
+    description: "查 SPEC.md。fields 批查单行键值和行号（独用，非语义判断）。query 精确查关键词及前后文，checkOnly=true 只查版本。无参数读全文首页。翻页保持 query，传 version 和 offset=nextOffset 至空。",
+    shape: { fields:z.array(z.string().min(1).max(48)).min(1).max(16).optional(), offset: z.number().int().min(0).optional(), version: z.string().optional(),
       query: z.string().min(1).max(200).optional(), checkOnly: z.boolean().optional() },
-    run: async (b, who, { offset, version, query, checkOnly }: { offset?: number; version?: string; query?: string; checkOnly?: boolean }) => {
+    run: async (b, who, { offset, version, query, checkOnly, fields }: { fields?:string[]; offset?: number; version?: string; query?: string; checkOnly?: boolean }) => {
       if (!b.readSpec) throw new Error("当前环境没有 SPEC");
-      return JSON.stringify(await b.readSpec(who, offset ?? 0, version, query, checkOnly));
+      if(fields && [offset,version,query,checkOnly].some(x=>x!==undefined)) throw Error("fields 必须单独使用");
+      return JSON.stringify(await b.readSpec(who, offset ?? 0, version, query, checkOnly,fields));
     },
   },
   {

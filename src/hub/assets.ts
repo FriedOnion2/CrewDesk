@@ -260,23 +260,15 @@ async function scan(dir: string) {
   return rows;
 }
 const pending = new Map<string, Promise<Entry[]>>();
-export async function lookupAssets(
-  store: Store,
-  groupId: string,
-  topicId: string,
-  queries: string[],
-  valid: () => boolean,
-) {
-  const dir = store.getGroup(groupId)!.rootDir;
-  const terms = queries.map(safe);
-  let job = pending.get(dir);
-  if (!job) {
-    job = scan(dir).finally(() => pending.delete(dir));
-    pending.set(dir, job);
-  }
-  const files = await job;
-  if (!valid() || store.getGroup(groupId)?.rootDir !== dir)
-    throw Error("项目已切换");
+// Share only the synchronous index refresh for callers awaiting the very same
+// scan. Visibility, task versions and acceptance checks remain caller-specific.
+const indexed = new WeakMap<Entry[], WeakMap<Store, Set<string>>>();
+function refreshIndex(store: Store, groupId: string, files: Entry[]) {
+  let stores = indexed.get(files);
+  if (!stores) indexed.set(files, (stores = new WeakMap()));
+  let groups = stores.get(store);
+  if (!groups) stores.set(store, (groups = new Set()));
+  if (groups.has(groupId)) return;
   const db = store.db;
   db.exec("SAVEPOINT refresh_files");
   try {
@@ -314,6 +306,27 @@ export async function lookupAssets(
     db.exec("ROLLBACK TO refresh_files; RELEASE refresh_files");
     throw e;
   }
+  groups.add(groupId);
+}
+export async function lookupAssets(
+  store: Store,
+  groupId: string,
+  topicId: string,
+  queries: string[],
+  valid: () => boolean,
+) {
+  const dir = store.getGroup(groupId)!.rootDir;
+  const terms = queries.map(safe);
+  let job = pending.get(dir);
+  if (!job) {
+    job = scan(dir).finally(() => pending.delete(dir));
+    pending.set(dir, job);
+  }
+  const files = await job;
+  if (!valid() || store.getGroup(groupId)?.rootDir !== dir)
+    throw Error("项目已切换");
+  const db = store.db;
+  refreshIndex(store, groupId, files);
   const tasks = store
     .listTasks(groupId)
     .filter(

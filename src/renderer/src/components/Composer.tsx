@@ -52,6 +52,7 @@ interface Command {
   icon: ReactNode;
 }
 const COMMANDS: Command[] = [
+  { name:"查规格", alias:"spec", insert:"/spec ", usage:tr("/spec 日期、地点","/spec date,place"), desc:tr("本机批查 SPEC 单行字段，不调用模型","Look up SPEC fields locally without a model"), icon:<ITerminal /> },
   { name: "讨论", alias: "discuss", insert: tr("/讨论 ", "/discuss "), usage: tr("/讨论 问题", "/discuss question"), desc: tr("几位成员多轮讨论，主持人写结论", "Several members discuss over multiple rounds; the host writes the conclusion"), icon: <IDiscuss /> },
   { name: "插话", alias: "steer", insert: tr("/插话 @", "/steer @"), usage: tr("/插话 @名字 内容", "/steer @name message"), desc: tr("塞进正在干活的成员这一轮", "Steer a working member mid-turn"), icon: <ITerminal /> },
   { name: "角色", alias: "role", insert: tr("/角色 @", "/role @"), usage: tr("/角色 @名字 角色名、角色名", "/role @name role, role"), desc: tr("给成员换角色，可以同时担任几个（「手写」不用预设）", "Change a member's roles; it can hold several (\"manual\" skips the presets)"), icon: <IRole /> },
@@ -392,6 +393,10 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
     setSending(true);
     setPop(null);
     try {
+      if (appendTo !== null && /^\/(?:spec|查规格)(?:\s|$)/i.test(value.trim())) {
+        toast(tr("请先退出追加模式，再发送本地查询", "Exit append mode before a local lookup"));
+        return;
+      }
       const discussCmd = DISCUSS_CMD.exec(value.trim());
       if (discussCmd) {
         onDiscuss((discussCmd[1] ?? "").trim());

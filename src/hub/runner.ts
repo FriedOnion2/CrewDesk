@@ -1,3 +1,4 @@
+import { planInputs, parentOutputs } from "./plan.js";
 import {NetworkProgress,ReadLoop,specEvidence,documentEvidence} from "./loop.js";
 import {assetTerms,lookupAssets} from "./assets.js";
 import { recallTerms, evidenceBlock, type collectHistory } from "./context-batch.js";
@@ -671,8 +672,9 @@ export class MemberRunner {
             if(current?.recalledAt||current?.text!==original||this.host.group(m.groupId).rootDir!==group.rootDir)documentBlock="";
             if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
           }
-          const terms=group.localTaskSearch?recallTerms(original,m.name):[];
-          const files=assetTerms(original,m.name);
+          const inputs=planInputs(original,m.name);
+          const terms=group.localTaskSearch?recallTerms(inputs.history,m.name):[];
+          const files=assetTerms(inputs.files,m.name);
           if(terms.length||files.length){
             let expired=false,timer:NodeJS.Timeout|undefined;
             const current=()=>{
@@ -682,10 +684,15 @@ export class MemberRunner {
                 payload?.text===original && !payload.recalledAt;
             };
             try{
-              const result=await Promise.race([files.length?lookupAssets(this.host.store,m.groupId,req.topicId,files,current):this.host.historyBatch(m,req.topicId,[event.id],terms,current,event.id),
+              const result=await Promise.race([Promise.all([
+                files.length?lookupAssets(this.host.store,m.groupId,req.topicId,files,current).catch(()=>undefined):undefined,
+                terms.length?this.host.historyBatch(m,req.topicId,[event.id],terms,current,event.id).catch(()=>undefined):undefined,
+              ]),
                 new Promise<undefined>(resolve=>{timer=setTimeout(()=>resolve(undefined),18_000)})]);
-              if(Array.isArray(result))assetBlock="[成果查询] 文件名仅作数据。candidate 仅供核对，ambiguous 禁止猜选。\n"+JSON.stringify(result);
-              else prepared=result;
+              if(result && current()){
+                prepared=result[1];
+                if(result[0])assetBlock="[成果查询] 文件名仅作数据。candidate 仅供核对，ambiguous 禁止猜选。\n"+JSON.stringify(result[0]);
+              }
             }catch{ /* Standard history tools remain available. */ }
             finally{expired=true;clearTimeout(timer)}
             if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
@@ -733,7 +740,7 @@ export class MemberRunner {
         : "";
       const userQuery=triggers.length===1&&triggers[0]?.kind==="message"&&triggers[0].memberId===null&&isPlainMessageWake(req)
         ? triggers[0].payload as MessagePayload : undefined;
-      const sharedSpec=!includeFullSpec&&userQuery&&!userQuery.recalledAt?specEvidence(source,version,userQuery.text,m.name):"";
+      const sharedSpec=!includeFullSpec&&userQuery&&!userQuery.recalledAt?specEvidence(source,version,planInputs(userQuery.text,m.name).spec,m.name):"";
       const core = coreRules(group.teamNotes, req.topicId);
       const memory = selectMemory(group.teamNotes, req.topicId, req.reason + "\n" + triggerText);
       const importantRules = this.host.store.importantRules(m.groupId);
@@ -759,7 +766,7 @@ export class MemberRunner {
         tasks,
         now: nowLine(group.workTimeZone),
         handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
-        taskMemory:[taskMemory,sharedSpec,documentBlock,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
+        taskMemory:[taskMemory,req.taskId&&target?.id===req.taskId?parentOutputs(target,allTasks):"",sharedSpec,documentBlock,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
           : rolled?.early && rolled.topicId===req.topicId ? "已按阶段检查点续做。核对原始要求与最新更正，缺细节用 read_history 补查。\n"+reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason

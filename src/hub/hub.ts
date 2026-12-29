@@ -79,6 +79,7 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
+import { fieldBatch, localSpec } from "./plan.js";
 import { searchSharedSpec } from "./loop.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
@@ -358,10 +359,15 @@ export class Hub implements HubApi, RunnerHost {
       shareArtifact: (who, args) => this.memberShareArtifact(who, args),
       updateTask: (who, args) => this.memberUpdateTask(who, args),
       requestApproval: (who, args) => this.memberRequestApproval(who, args),
-      readSpec: async (who, offset, version, query, checkOnly) => {
+      readSpec: async (who, offset, version, query, checkOnly, fields) => {
         const group = this.group(this.runnerOf(who).member.groupId);
         const source = readSpec(group.rootDir);
         const hash = specVersion(source);
+        if (fields) {
+          const rows=fieldBatch(source,hash,fields);
+          if(!rows) throw Error("未找到唯一的单行字段，请用 query 核对完整上下文");
+          return {version:hash,rows};
+        }
         if (checkOnly) return { version: hash, length: source.length };
         if (offset && version !== hash) throw new Error("SPEC 已变化或缺少版本，请从头读取");
         if (query !== undefined) return { version: hash, ...searchSharedSpec(source, hash, query, offset) };
@@ -1857,7 +1863,11 @@ export class Hub implements HubApi, RunnerHost {
     const saved = this.saveAttachments(groupId, attachments);
     const payload: MessagePayload = { text: body, mentions: [], ...(saved.length ? { attachments: saved } : {}) };
     const ev = this.appendEvent({ groupId, topicId, memberId: null, kind: "message", payload, rootId: null, hops: 0 });
-    this.routeMessage(ev, []);
+    if (!saved.length && /^\/(?:spec|查规格)(?:\s|$)/i.test(body)) {
+      const source = readSpec(this.group(groupId).rootDir);
+      const reply = localSpec(body, source, specVersion(source));
+      this.system(groupId, topicId, reply ?? tr("未找到唯一的单行字段。用 /spec 日期、地点 查询，或 @成员 核对原文。", "Expected unique single-line fields. Try /spec date,place or ask a member to review."), reply ? "info" : "warn");
+    } else this.routeMessage(ev, []);
     return this.store.getEvent(ev.id) ?? ev;
   }
 

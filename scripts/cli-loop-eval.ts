@@ -100,24 +100,39 @@ try {
     throw Error("only anonymous paths");
   const suffix = paths.join("").length;
   const field = ["包件编号", "货架区号", "封签代码", "复核标签"];
-  const batches = [
-    [0, 1],
-    [0, 1],
-    [2, 3],
-    [0, 1],
-    [2, 3],
-    [0, 3],
-    [1, 2],
-    [0, 1, 2, 3],
-  ];
+  const plan = process.env.AIWG_PLAN_TEST;
+  const batches = plan
+    ? Array.from({ length: 4 }, () => [
+        [0, 1],
+        [2, 3],
+        [0, 3],
+        [0, 1, 2, 3],
+      ]).flat()
+    : [
+        [0, 1],
+        [0, 1],
+        [2, 3],
+        [0, 1],
+        [2, 3],
+        [0, 3],
+        [1, 2],
+        [0, 1, 2, 3],
+      ];
   const checks: boolean[] = [];
   const strict: boolean[] = [];
   let prepared = 0;
   const values = field.map((_, i) => "K" + (suffix + i * 931));
   for (const [i, keys] of batches.entries()) {
-    if (i === 3) values[0] = "B" + (suffix + 213);
-    if (i === 5) values[3] = "T" + (suffix + 731);
-    if ([0, 3, 5].includes(i)) {
+    const review = !!plan && i % 4 === 3;
+    const local = plan === "local" && !review;
+    if (plan && i % 4 === 0) {
+      values.forEach(
+        (_, j) => (values[j] = "K" + (suffix + ((j + i / 4) % 4) * 931)),
+      );
+    }
+    if (!plan && i === 3) values[0] = "B" + (suffix + 213);
+    if (!plan && i === 5) values[3] = "T" + (suffix + 731);
+    if (plan ? i % 4 === 0 : [0, 3, 5].includes(i)) {
       const records = paths.map(
         (p, n) => "记录 " + n + " " + p + " 归档批次 " + n * 37 + " 已复核。",
       );
@@ -125,16 +140,36 @@ try {
         records.splice(4 + j * 23, 0, k + " = " + values[j]);
       writeFileSync(join(group.rootDir, "SPEC.md"), records.join("\n"));
     }
-    const m = participants[i % 2]!;
-    const ask =
-      "@" +
-      m.name +
-      " 请按当前 SPEC 核对" +
-      keys.map((j) => field[j]).join("、") +
-      "。按顺序只输出值，用 | 分隔。以当前文件为准，有更正就覆盖旧值。";
-    await hub.sendMessage(group.id, topicId, ask);
+    const m = participants[review ? Math.floor(i / 4) % 2 : i % 2]!;
+    const ask = local
+      ? "/spec " + keys.map((j) => field[j]).join("、")
+      : "@" +
+        m.name +
+        " 请按当前 SPEC 核对" +
+        keys.map((j) => field[j]).join("、") +
+        (review
+          ? "。比较四个编号的数字部分，只输出数字最大的字段名和对应完整编号，用 | 分隔。"
+          : "。按顺序只输出值，用 | 分隔。以当前文件为准，有更正就覆盖旧值。");
+    const n = calls.length;
+    const sent = await hub.sendMessage(group.id, topicId, ask);
+    const winner = values.indexOf("K" + (suffix + 3 * 931));
+    const expected = review
+      ? field[winner] + "|" + values[winner]
+      : keys.map((j) => values[j]).join("|");
+    if (local) {
+      const ev = hub.store
+        .listEvents(group.id, { topicId, kinds: ["system"] })
+        .at(-1);
+      const body = (ev?.payload as { text: string }).text;
+      const answer = body.split("\n").slice(1).join("\n");
+      const ok = ev!.id > sent.id && answer === expected && calls.length === n;
+      strict.push(ok);
+      checks.push(ok);
+      console.log(JSON.stringify({ stage: i, local, ok }));
+      continue;
+    }
     await waitFor(
-      () => !!error || hub.store.listTurnLogs(group.id).length >= i + 1,
+      () => !!error || hub.store.listTurnLogs(group.id).length >= n + 1,
       150000,
       "CLI turn",
     );
@@ -146,7 +181,7 @@ try {
       .at(-1);
     const text =
       (reply?.payload as { text: string } | undefined)?.text?.trim() ?? "";
-    const expected = keys.map((j) => values[j]).join("|");
+
     strict.push(text === expected);
     checks.push(text.replace(/\s/g, "") === expected);
     console.log(JSON.stringify({ stage: i, ok: checks[i], strict: strict[i] }));
@@ -174,8 +209,9 @@ try {
     !checks.every(Boolean) ||
     !total ||
     cached > total ||
-    calls.length !== 8 ||
-    (experiment === "new" && prepared !== 8)
+    calls.some((c) => !c.inputTokens) ||
+    calls.length !== (plan === "local" ? 4 : batches.length) ||
+    (experiment === "new" && prepared !== calls.length)
   )
     process.exitCode = 1;
 } finally {
