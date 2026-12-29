@@ -364,6 +364,7 @@ async function main(): Promise<void> {
   app.once("will-quit",()=>pack.close());
   hub = new Hub({
     get bge(){return pack.runtime;},
+    prioritize:facts=>pack.prioritize(facts),
     dbPath: join(DATA_DIR, "hub.db"),
     confirmBackground: async detail=>{
       if(!win||win.isDestroyed())return false;

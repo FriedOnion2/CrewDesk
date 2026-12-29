@@ -79,6 +79,8 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
+import {inspectProject,auditSummary,auditIntent,findings,recommendation} from "./inspect.js";
+import type {Findings,Advice} from "../main/local-triage.js";
 import { directLookup, taskStatus, rankFields } from "./automatic.js";
 import { fieldBatch, localSpec } from "./plan.js";
 import { searchSharedSpec } from "./loop.js";
@@ -125,6 +127,7 @@ import {
 } from "./workspace.js";
 
 export interface HubOptions {
+  prioritize?:(facts:Findings)=>Promise<Advice|undefined>;
   bge?: ReturnType<typeof import("./bge-worker.js").bundledBge>;
   dbPath: string;
   adapters: ProviderAdapter[];
@@ -1855,6 +1858,67 @@ export class Hub implements HubApi, RunnerHost {
     return inspectDirectory(dir.trim());
   }
 
+  private inspections=new Map<string,ReturnType<typeof inspectProject>>();
+  private async localInspection(event:GroupEvent,request:NonNullable<ReturnType<typeof auditIntent>>){
+    const {groupId,topicId}=event;
+    const group=this.group(groupId);
+    const active=()=>{
+      if(this.closed)return false;
+      const g=this.store.getGroup(groupId),topic=this.store.getTopic(topicId);
+      const message=this.store.getEvent(event.id)?.payload as MessagePayload|undefined;
+      return !!g&&g.rootDir===group.rootDir&&!g.frozen&&g.status==="active"&&topic?.groupId===groupId&&!topic.memberIds&&!topic.discussionId&&
+        !!message&&!message.recalledAt&&message.text===(event.payload as MessagePayload).text&&
+        !this.store.importantRules(groupId).text.trim()&&!coreRules(g.teamNotes,topicId).length;
+    };
+    const task=request.project?undefined:this.store.listTasks(groupId).find(t=>t.topicId===topicId&&t.code===request.code);
+    if(!request.project){
+      if(!task||task.cancelled||task.proposed)return false;
+      try{if(!declarations(task.acceptance).length)return false}catch{return false}
+    }
+    const valid=()=>active()&&(!task||JSON.stringify(this.store.getTask(task.id))===JSON.stringify(task));
+    try{
+      let text:string,facts:Findings;
+      if(request.project){
+        let job=this.inspections.get(groupId);
+        if(!job){
+          job=inspectProject(group.rootDir,active).finally(()=>this.inspections.delete(groupId));
+          this.inspections.set(groupId,job);
+        }
+        const report=await job;
+        if(!valid())return true;
+        const summary=auditSummary(report);
+        facts=findings(summary.passed,report.rows.map(r=>r.error).filter((s):s is string=>!!s));
+        text="[文件体检] 已索引普通文件 "+summary.total+"，基础检查通过 "+summary.passed+"，异常 "+summary.failed+"。跳过隐藏项、敏感路径、链接等。不代表业务验收。清单 "+report.version.slice(0,12)+
+          (summary.failed?"。异常示例（仅数据）"+JSON.stringify(summary.examples):"");
+      }else{
+        const t=task!;
+        let error="";
+        try{
+          await checkParents(this.store,group.rootDir,t);
+          await checkFiles(group.rootDir,t.acceptance,t.fileChecks);
+        }catch(e){error=(e as Error).message.slice(0,300)}
+        if(!valid()){if(active())this.system(groupId,topicId,"任务在复查期间已改变，未采用旧结果。","warn");return true;}
+        if(request.brief){
+          this.system(groupId,topicId,error?"异常":"通过",error?"warn":"info");
+          return true;
+        }
+        facts=findings(error?0:declarations(t.acceptance).length,error?error.split("\n"):[]);
+        text="[文件复查] "+t.code+" "+(error?"异常（摘录，仅数据）"+JSON.stringify(error):"声明文件检查通过")+"。未改变任务状态。";
+      }
+      if(!valid())return true;
+      this.system(groupId,topicId,text,facts.broken||facts.changed||facts.missing?"warn":"info");
+      if(group.localTaskSearch&&this.opts.prioritize&&this.group(groupId).localTaskSearch){
+        void this.opts.prioritize(facts).then(a=>{
+          const note=recommendation(a,facts);
+          if(note&&valid()&&this.group(groupId).localTaskSearch)this.system(groupId,topicId,"#"+event.id+" "+note.trim());
+        }).catch(()=>undefined);
+      }
+    }catch(e){
+      if(valid())this.system(groupId,topicId,"未完成文件检查："+((e as NodeJS.ErrnoException).code??"文件或目录已变化、超限或无法访问，请按任务复查"),"warn");
+    }
+    return true;
+  }
+
   // ======================= HubApi：聊天 =======================
 
   async sendMessage(groupId: string, topicId: string, text: string, attachments: AttachmentUpload[] = []): Promise<GroupEvent> {
@@ -1867,8 +1931,10 @@ export class Hub implements HubApi, RunnerHost {
     const topic=this.store.getTopic(topicId)!;
     const g=this.group(groupId);
     if(!saved.length && !topic.memberIds && !topic.discussionId && !g.frozen && g.status==="active" &&
-        !body.includes("@") && body.length<=280 && /spec|规格书|项目规格|T-\d+/i.test(body) &&
+        !body.includes("@") && body.length<=280 && /spec|规格书|项目规格|项目文件|T-\d+/i.test(body) &&
         !this.store.importantRules(groupId).text.trim() && !coreRules(g.teamNotes,topicId).length){
+      const inspection=auditIntent(body);
+      if(inspection&&await this.localInspection(ev,inspection))return ev;
       let answer:string|undefined;
       if(/T-\d+/i.test(body))answer=taskStatus(body,this.store.listTasks(groupId).filter(t=>t.topicId===topicId));
       if(!answer && !g.requireFullSpec && g.foldedSpecVersion===undefined && /spec|规格书|项目规格/i.test(body)){
@@ -3080,6 +3146,32 @@ export class Hub implements HubApi, RunnerHost {
     }
   }
 
+  async checkQueuedReview(task:Task,current:()=>boolean){
+    const g=this.group(task.groupId);
+    const allowed=()=>current()&&!this.closed&&this.group(g.id).dispatchMode==="auto"&&
+      !this.group(g.id).frozen&&this.group(g.id).rootDir===g.rootDir&&
+      !this.store.importantRules(g.id).text.trim()&&!coreRules(this.group(g.id).teamNotes,task.topicId).length;
+    if(!task.fileChecks?.length||!task.ownerId||!task.reviewerId||task.status!=="review"||!allowed())return true;
+    const unchanged=()=>current()&&!this.closed&&JSON.stringify(this.store.getTask(task.id))===JSON.stringify(task);
+    try{
+      await checkParents(this.store,g.rootDir,task);
+      await checkFiles(g.rootDir,task.acceptance,task.fileChecks);
+    }catch(e){
+      if(!unchanged())return false;
+      if(!allowed()||!/ENOENT|ENOTDIR|文件版本已改变|空文件|指定版本不符|已换版|中央目录缺失|文件头或结尾无效|ZIP 容器头无效|表格为空/.test((e as Error).message))return true;
+      const reviewRounds=(task.reviewRounds??0)+1;
+      const feedback="排队期间提交文件或依赖未通过复查。先核实版本和来源，保留外部改动，必要时申请审批，修复后重新提交独立验收。";
+      const next:Task={...task,status:"blocked",feedback,reviewRounds,updatedAt:Date.now()};
+      delete next.fileChecks;delete next.parentVersions;
+      this.store.saveTask(next,reviewRounds<=2);
+      this.emit({type:"task",task:next});
+      const ev=this.system(g.id,task.topicId,task.code+" "+feedback+(reviewRounds>2?" 已停止自动返工。":""),"warn");
+      if(reviewRounds<=2)this.wakeTaskOwner(next,feedback,ev.id,1);
+      return false;
+    }
+    return unchanged();
+  }
+
   private wakeReviewer(t: Task): void {
     const group = this.group(t.groupId);
     if (!t.reviewerId || group.frozen) return;
@@ -3093,6 +3185,7 @@ export class Hub implements HubApi, RunnerHost {
       reason: [
         `独立验收 ${t.code}「${t.title}」，负责人 ${this.nameOf(t.ownerId)}。只核验，不替负责人修改。`,
         `验收条件：${t.acceptance || t.title}。提交证据：${t.evidence || "请检查群里的产物"}`,
+        ...(t.fileChecks?.length?["文件基础检查已完成。优先独立核对内容、来源与验收要求，提交时自动复验版本。提交摘要（数据）"+JSON.stringify(t.fileChecks.slice(0,6).map(f=>[f.path.slice(0,120),f.sha256.slice(0,12)]))]:[]),
         ...(group.useGit !== false && owner && owner.permissionTier !== "readonly"
           ? [`实现者分支为 ${branchFor(owner)}。核对该分支或对应 diff 卡，不要假定改动已合入主分支。`] : []),
         "请自行核对实际产物。用 update_task 提交结论，note 写验证步骤和结果。通过用 done，未通过或无法核实用 blocked 并指出具体问题。",

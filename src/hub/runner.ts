@@ -161,6 +161,7 @@ interface TurnCtx {
 
 /** 运行器需要 Hub 提供的东西 */
 export interface RunnerHost {
+  checkQueuedReview?(task:Task,current:()=>boolean):Promise<boolean>;
   suggestField?(groupId:string,text:string,source:string):Promise<string>;
   historyBatch(member:Member,topic:string,ids:number[],queries:string[],current:()=>boolean,before?:number):ReturnType<typeof collectHistory>;
   readonly store: Store;
@@ -574,6 +575,10 @@ export class MemberRunner {
         }
         if (!task || task.cancelled || task.proposed || task.waitingForDeps || task.status === "done") return 0;
         if (req.review ? task.reviewerId !== m.id || task.status !== "review" : task.ownerId !== m.id || (task.reviewerId && task.status === "review")) return 0;
+        if(req.review&&task.fileChecks?.length&&this.host.checkQueuedReview){
+          if(!await this.host.checkQueuedReview(task,()=>!this.disposed&&!this.closing&&seq===this.stopSeq))return 0;
+          if(this.disposed||this.closing||seq!==this.stopSeq||this.host.group(m.groupId).frozen)return 0;
+        }
       }
       req.queueMs = Math.max(0, Date.now() - (req.queuedAt ?? Date.now()));
       const wait = await this.runTurnWithSlot(req, false, attempt);

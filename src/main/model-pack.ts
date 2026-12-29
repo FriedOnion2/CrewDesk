@@ -1,3 +1,4 @@
+import { startTriage,type Findings } from "./local-triage.js";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, rename, stat } from "node:fs/promises";
@@ -32,6 +33,20 @@ async function verified(file: string, asset: PackageInfo) {
 }
 
 export class ModelPack {
+  private readonly qwen:string;
+  private triage?:ReturnType<typeof startTriage>;
+  async prioritize(facts:Findings){
+    if(this.closed||!this.installed||!existsSync(this.qwen))return;
+    try{
+      this.triage??=(async()=>{
+        await (this.local??=this.open().catch(e=>{this.local=undefined;throw e}));
+        if(!this.temp||this.closed||!await verified(this.qwen,{name:"qwen2.5:3b",url:"",size:1929903008,sha256:"5ee4f07cdb9beadbbb293e85803c569b01bd37ed059d2715faa7bb405f31caa6"}))throw Error("Qwen unavailable");
+        if(this.closed)throw Error("closed");
+        return startTriage(join(this.temp,"bge-runtime"),this.qwen);
+      })();
+      return await (await this.triage).infer(facts);
+    }catch{return undefined}
+  }
   private dir: string;
   private blob: string;
   private legacy: ReturnType<typeof bundledBge>;
@@ -47,6 +62,7 @@ export class ModelPack {
     resources?: string,
     models = process.env.OLLAMA_MODELS || join(homedir(), ".ollama", "models"),
   ) {
+    this.qwen=join(models,"blobs","sha256-5ee4f07cdb9beadbbb293e85803c569b01bd37ed059d2715faa7bb405f31caa6");
     this.dir = join(data, "models", "bge-m3-v1");
     this.blob = join(models, "blobs", "sha256-" + weights.sha256);
     this.legacy = resources ? bundledBge(resources) : undefined;
@@ -170,6 +186,7 @@ export class ModelPack {
     if (this.closed) return;
     this.closed = true;
     this.cancel();
+    void this.triage?.then(x=>x.close()).catch(()=>undefined);
     this.legacy?.close();
     void this.local
       ?.then((w) => {

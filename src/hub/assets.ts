@@ -76,7 +76,7 @@ export async function confined(root: string, path: string) {
   if (isAbsolute(rel) || rel.startsWith("..")) throw Error("超出项目目录");
   return file;
 }
-async function stamp(
+export async function stamp(
   root: string,
   d: { path: string; input: boolean; expected?: string },
 ): Promise<Stamp> {
@@ -117,6 +117,29 @@ async function stamp(
         head.readUInt32LE(0) !== 0x04034b50
       )
         throw Error("ZIP 容器头无效");
+      if ([".docx", ".xlsx", ".pptx", ".zip"].includes(ext)) {
+        const end = await bytes(Math.max(0, s.size - 65557), 65557);
+        let valid = false;
+        for (let i = end.length - 22; i >= 0; i--) {
+          if (
+            end.readUInt32LE(i) !== 0x06054b50 ||
+            i + 22 + end.readUInt16LE(i + 20) !== end.length
+          )
+            continue;
+          const offset = end.readUInt32LE(i + 16),
+            length = end.readUInt32LE(i + 12);
+          if (offset === 0xffffffff || length === 0xffffffff) {
+            valid = i >= 20 && end.readUInt32LE(i - 20) === 0x07064b50;
+          } else if (
+            length >= 46 &&
+            offset + length <= s.size - end.length + i
+          ) {
+            valid = (await bytes(offset, 4)).readUInt32LE(0) === 0x02014b50;
+          }
+          if (valid) break;
+        }
+        if (!valid) throw Error("ZIP 中央目录缺失或文件被截断");
+      }
       if (
         [".csv", ".tsv"].includes(ext) &&
         (!head.toString().trim() ||
@@ -166,20 +189,39 @@ export async function checkFiles(
   if (!defs.length && !previous?.length) return [];
   const root = await realpath(dir);
   const rows: Stamp[] = [];
-  for (const d of defs) {
-    const row = await stamp(root, d);
-    if (
-      previous &&
-      !previous.some(
-        (p) =>
-          p.path === row.path &&
-          p.input === row.input &&
-          p.sha256 === row.sha256,
-      )
-    )
-      throw Error(row.path + " · 文件版本已改变，请退回后重新提交");
-    rows.push(row);
-  }
+  // One bounded pass reports independent failures together, in declaration order.
+  const failures: string[] = [];
+  let cursor = 0;
+  const next = async () => {
+    while (cursor < defs.length) {
+      const i = cursor++;
+      try {
+        const row = await stamp(root, defs[i]!);
+        if (
+          previous &&
+          !previous.some(
+            (p) =>
+              p.path === row.path &&
+              p.input === row.input &&
+              p.sha256 === row.sha256,
+          )
+        )
+          throw Error(row.path + " · 文件版本已改变，请退回后重新提交");
+        rows[i] = row;
+      } catch (error) {
+        failures[i] = (error as Error).message;
+      }
+    }
+  };
+  await Promise.all([next(), next()]);
+  const problems = failures.filter(Boolean);
+  if (problems.length)
+    throw Error(
+      problems.slice(0, 8).join("\n") +
+        (problems.length > 8
+          ? "\n另有 " + (problems.length - 8) + " 项异常"
+          : ""),
+    );
   if (previous && previous.length !== rows.length)
     throw Error("文件清单已变化，请重新提交");
   for (const row of rows) {
@@ -237,7 +279,7 @@ export async function checkParents(store: Store, root: string, task: Task) {
   return versions;
 }
 type Entry = { path: string; size: number; mtime: number };
-async function scan(dir: string) {
+export async function scan(dir: string) {
   const root = await realpath(dir);
   const rows: Entry[] = [];
   let visited = 0;
