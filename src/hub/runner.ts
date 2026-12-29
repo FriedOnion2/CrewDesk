@@ -161,6 +161,7 @@ interface TurnCtx {
 
 /** 运行器需要 Hub 提供的东西 */
 export interface RunnerHost {
+  suggestField?(groupId:string,text:string,source:string):Promise<string>;
   historyBatch(member:Member,topic:string,ids:number[],queries:string[],current:()=>boolean,before?:number):ReturnType<typeof collectHistory>;
   readonly store: Store;
   readonly mcpUrl: string;
@@ -660,7 +661,7 @@ export class MemberRunner {
         if (extra) req.reason = `${req.reason}\n\n${extra}`;
       }
 
-      let assetBlock="",documentBlock="";
+      let assetBlock="",documentBlock="",semanticBlock="",rankedSource="",rankedText="";
       let prepared:Awaited<ReturnType<typeof collectHistory>>|undefined;
       if(isPlainMessageWake(req) && triggersOf(req).length===1 && session.hasGroupTools!==false){
         const event=this.host.store.getEvent(req.triggerEventId!);
@@ -671,6 +672,15 @@ export class MemberRunner {
             const current=this.host.store.getEvent(event.id)?.payload as MessagePayload|undefined;
             if(current?.recalledAt||current?.text!==original||this.host.group(m.groupId).rootDir!==group.rootDir)documentBlock="";
             if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
+          }
+          if(group.localTaskSearch && this.host.suggestField && !group.requireFullSpec && group.foldedSpecVersion===undefined &&
+             /规格|spec\b/i.test(original) && /什么|哪|多久|多少|何时|怎么|[？?]/.test(original)){
+            rankedSource=readSpec(group.rootDir);
+            rankedText=original;
+            if(rankedSource&&!specEvidence(rankedSource,specVersion(rankedSource),original,m.name)){
+              semanticBlock=await this.host.suggestField(m.groupId,original,rankedSource).catch(()=>"");
+              if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
+            }
           }
           const inputs=planInputs(original,m.name);
           const terms=group.localTaskSearch?recallTerms(inputs.history,m.name):[];
@@ -725,7 +735,7 @@ export class MemberRunner {
       const latest = this.host.store.latestEventId(m.groupId);
       const allTasks = this.host.store.listTasks(m.groupId).filter(t => t.topicId === req.topicId);
       const tasks = allTasks.filter((t: Task) => t.ownerId === m.id && !t.waitingForDeps && !(t.reviewerId && t.status === "review") && t.status !== "done" && !t.proposed && !t.cancelled);
-      const roleCard = wakeRole(this.host.roleCard(m),session.systemRole,sessionResult==="active" && !handoff && !rolled);
+      const roleCard = wakeRole(this.host.roleCard(m),session.systemRole,(sessionResult==="active" || (sessionResult==="new" && m.providerId==="codex")) && !handoff && !rolled);
       const spans:{tasks?:{start:number;length:number}}={};
       const source = readSpec(group.rootDir);
       const version = specVersion(source);
@@ -741,6 +751,7 @@ export class MemberRunner {
       const userQuery=triggers.length===1&&triggers[0]?.kind==="message"&&triggers[0].memberId===null&&isPlainMessageWake(req)
         ? triggers[0].payload as MessagePayload : undefined;
       const sharedSpec=!includeFullSpec&&userQuery&&!userQuery.recalledAt?specEvidence(source,version,planInputs(userQuery.text,m.name).spec,m.name):"";
+      if(semanticBlock && (includeFullSpec||sharedSpec||source!==rankedSource||!userQuery||userQuery.recalledAt||userQuery.text!==rankedText||!this.host.group(m.groupId).localTaskSearch||group.rootDir!==this.host.group(m.groupId).rootDir))semanticBlock="";
       const core = coreRules(group.teamNotes, req.topicId);
       const memory = selectMemory(group.teamNotes, req.topicId, req.reason + "\n" + triggerText);
       const importantRules = this.host.store.importantRules(m.groupId);
@@ -759,6 +770,7 @@ export class MemberRunner {
         text: triggerText || req.reason, task: guideTask, topicId:req.topicId,
       });
       const prompt = buildWakePrompt({
+        boundCodexRules:m.providerId==="codex" && session.systemRole!==undefined && (sessionResult==="active"||sessionResult==="new") && !handoff && !rolled,
         guidance:guide?.text,
         importantRules,
         member: m, roleCard, spec, includeFullSpec, core, memory: memory.text,
@@ -766,7 +778,7 @@ export class MemberRunner {
         tasks,
         now: nowLine(group.workTimeZone),
         handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
-        taskMemory:[taskMemory,req.taskId&&target?.id===req.taskId?parentOutputs(target,allTasks):"",sharedSpec,documentBlock,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
+        taskMemory:[taskMemory,req.taskId&&target?.id===req.taskId?parentOutputs(target,allTasks):"",sharedSpec,semanticBlock,documentBlock,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
           : rolled?.early && rolled.topicId===req.topicId ? "已按阶段检查点续做。核对原始要求与最新更正，缺细节用 read_history 补查。\n"+reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
@@ -876,7 +888,7 @@ export class MemberRunner {
         throw error;
       }
       const t = this.turn as TurnCtx | undefined;
-      if (t && !t.interrupted && !t.timedOut && !this.requeueCurrent) t.ok = true;
+      if (t && !t.interrupted && !t.timedOut && !this.requeueCurrent) { t.ok = true; if(!t.failed && m===this.member)this.runtime.warmTopicId=req.topicId; }
       return 0;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -1385,6 +1397,7 @@ export class MemberRunner {
     const s = this.session;
     this.session = undefined;
     this.sessionKey = undefined;
+    this.runtime.warmTopicId=undefined;
     if (s) await s.dispose().catch(() => undefined);
     if (this.runtime.state !== "error") this.runtime.state = "stopped";
   }
@@ -1583,6 +1596,8 @@ export class MemberRunner {
 
   /** 配置改了：下次唤醒时按新配置重建会话（会话 id 保留，能续接就续接） */
   updateMember(m: Member, opts: { applyNow?: boolean } = {}): void {
+    const changed=JSON.stringify(this.member)!==JSON.stringify(m);
+    if(changed)this.runtime.warmTopicId=undefined;
     this.member = m;
     if (opts.applyNow && this.turn && this.session) {
       this.requeueCurrent = true;

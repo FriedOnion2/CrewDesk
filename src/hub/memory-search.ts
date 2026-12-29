@@ -78,7 +78,7 @@ export function localEmbedder(
   };
 }
 
-function cosine(a: number[], b: number[]) {
+export function cosine(a: number[], b: number[]) {
   let dot = 0,
     aa = 0,
     bb = 0;

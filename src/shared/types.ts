@@ -293,6 +293,7 @@ export interface Member {
 
 /** 成员的运行时状态（不入库） */
 export interface MemberRuntime {
+  warmTopicId?:string;
   memberId: string;
   state: AgentState | "queued";
   /** 排队等待的唤醒数 */

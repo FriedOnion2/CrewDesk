@@ -79,6 +79,7 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
+import { directLookup, taskStatus, rankFields } from "./automatic.js";
 import { fieldBatch, localSpec } from "./plan.js";
 import { searchSharedSpec } from "./loop.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
@@ -1177,7 +1178,7 @@ export class Hub implements HubApi, RunnerHost {
       hostMemberId: group.hostMemberId,
     });
     const plan = event.memberId === null && !mentioned.length && !p.appendTo && !p.attachments?.length && group.adaptive
-      ? planRoute(group, topic, members, p.text, new Set(members.filter((m) => this.runners.get(m.id)?.runtime.paused).map((m) => m.id)))
+      ? planRoute(group, topic, members, p.text, new Set(members.filter((m) => this.runners.get(m.id)?.runtime.paused).map((m) => m.id)), Array.from(this.runners.values(),r=>r.runtime))
       : undefined;
     if (plan && decision.wake.length === 1 && decision.wake[0] === group.hostMemberId) decision.wake = [plan.memberId];
     const author = this.nameOf(event.memberId);
@@ -1863,6 +1864,22 @@ export class Hub implements HubApi, RunnerHost {
     const saved = this.saveAttachments(groupId, attachments);
     const payload: MessagePayload = { text: body, mentions: [], ...(saved.length ? { attachments: saved } : {}) };
     const ev = this.appendEvent({ groupId, topicId, memberId: null, kind: "message", payload, rootId: null, hops: 0 });
+    const topic=this.store.getTopic(topicId)!;
+    const g=this.group(groupId);
+    if(!saved.length && !topic.memberIds && !topic.discussionId && !g.frozen && g.status==="active" &&
+        !body.includes("@") && body.length<=280 && /spec|规格书|项目规格|T-\d+/i.test(body) &&
+        !this.store.importantRules(groupId).text.trim() && !coreRules(g.teamNotes,topicId).length){
+      let answer:string|undefined;
+      if(/T-\d+/i.test(body))answer=taskStatus(body,this.store.listTasks(groupId).filter(t=>t.topicId===topicId));
+      if(!answer && !g.requireFullSpec && g.foldedSpecVersion===undefined && /spec|规格书|项目规格/i.test(body)){
+        const source=readSpec(g.rootDir);
+        answer=directLookup(body,source,specVersion(source));
+      }
+      if(answer){
+        this.system(groupId,topicId,answer);
+        return ev;
+      }
+    }
     if (!saved.length && /^\/(?:spec|查规格)(?:\s|$)/i.test(body)) {
       const source = readSpec(this.group(groupId).rootDir);
       const reply = localSpec(body, source, specVersion(source));
@@ -4166,6 +4183,18 @@ export class Hub implements HubApi, RunnerHost {
     }
     if (!items.length) return { items, note: "没搜到。换个说法、少写几个词，或者去掉 from 再试" };
     return items;
+  }
+
+  private readonly ranking = new Set<string>();
+  async suggestField(groupId:string,text:string,source:string){
+    const runtime=this.opts.bge;
+    if(!runtime || !this.group(groupId).localTaskSearch || this.ranking.has(groupId) || source.length>100000 || text.length>300)return "";
+    this.ranking.add(groupId);
+    const embed=localEmbedder("11434",this.store,undefined,runtime.infer,runtime.key)!;
+    const work=rankFields(text,source,specVersion(source),embed).catch(()=>"").finally(()=>this.ranking.delete(groupId));
+    let timer:NodeJS.Timeout|undefined;
+    try{return await Promise.race([work,new Promise<string>(r=>{timer=setTimeout(()=>r(""),1200)})])}
+    finally{clearTimeout(timer)}
   }
 
   private retrieval(groupId:string, valid:()=>boolean) {

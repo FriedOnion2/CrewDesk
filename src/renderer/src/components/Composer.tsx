@@ -79,7 +79,7 @@ export function Composer({ snap, topic, onDiscuss }: { snap: GroupSnapshot; topi
   const fileInput = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<PendingFile[]>([]);
   const plan = snap.group.adaptive && !appendTo && !files.length && !text.startsWith("/")
-    ? planRoute(snap.group, topic, snap.members, text, new Set(snap.runtimes.filter((rt) => rt.paused).map((rt) => rt.memberId)))
+    ? planRoute(snap.group, topic, snap.members, text, new Set(snap.runtimes.filter((rt) => rt.paused).map((rt) => rt.memberId)),snap.runtimes)
     : undefined;
   const suggested = plan?.suggestedId && snap.members.find((m) => m.id === plan.suggestedId);
   const [dragging, setDragging] = useState(false);

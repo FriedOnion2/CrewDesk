@@ -58,7 +58,7 @@ export interface RoutePlan {
 const ACTION = /改|加上|添加|增加|删|去掉|换成|换个|调整|调成|装上|安装|配置|运行|执行|跑一|重跑|生成|画|写|新建|创建|建一个|更新|升级|合并|下载|上传|发版|发布|弄|搞|帮我|帮忙|给我|麻烦|处理一下|安排/;
 
 /** 本地规则只改变用户没点名的公开话题。写入或含糊的要求仍由主持人判断。 */
-export function planRoute(group: Group, topic: Topic, members: Member[], text: string, paused: Set<string>): RoutePlan | undefined {
+export function planRoute(group: Group, topic: Topic, members: Member[], text: string, paused: Set<string>, runtimes:import("./types.js").MemberRuntime[]=[]): RoutePlan | undefined {
   const host = group.hostMemberId;
   if (!group.adaptive || group.frozen || !host || topic.memberIds || topic.discussionId || !text.trim() || /[@#]/.test(text)) return;
   if (!members.some((m) => m.id === host && !m.removed)) return;
@@ -74,7 +74,13 @@ export function planRoute(group: Group, topic: Topic, members: Member[], text: s
     : text.trim().length <= 80 && /什么|为什么|怎么理解|是不是|有没有|解释|区别|啥意思/.test(text) ? ["advisor", "单人答疑"] : undefined;
   if (!choice) return;
   const candidates = members.filter((m) => m.id !== host && !m.removed && !paused.has(m.id) && m.roleIds.includes(choice[0]));
-  const specialist = candidates.find((m) => m.permissionTier === "readonly");
+  const first = candidates.find((m) => m.permissionTier === "readonly");
+  // Reuse only an idle peer with the same configuration in this topic.
+  const specialist = first && (candidates.find(m=>m.permissionTier==="readonly"&&m.providerId===first.providerId&&
+    m.model===first.model&&m.effort===first.effort&&m.inheritPersonalSetup===first.inheritPersonalSetup&&
+    m.roleExtra===first.roleExtra&&JSON.stringify(m.roleIds)===JSON.stringify(first.roleIds)&&
+    m.contextLimit===first.contextLimit&&JSON.stringify(m.scopeGlobs)===JSON.stringify(first.scopeGlobs)&&
+    runtimes.some(r=>r.memberId===m.id&&r.state==="idle"&&!r.queued&&!r.paused&&r.warmTopicId===topic.id))??first);
   const hostName = members.find((m) => m.id === host)?.name ?? "主持人";
   if (!specialist) {
     if (!candidates.length) return;
