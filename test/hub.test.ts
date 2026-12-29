@@ -18,7 +18,7 @@ function draft(name: string, over: Partial<MemberDraft> = {}): MemberDraft {
   return { providerId: "fake", name, model: "fake-1", effort: "low", roleIds: ["advisor"], roleExtra: "", permissionTier: "readonly", ...over };
 }
 
-async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; ccHome?: string; maxConcurrent?: number; useGit?: boolean; confirmRules?: import("../src/hub/hub.js").HubOptions["confirmRules"] } = {}) {
+async function setup(members: MemberDraft[], opts: { turnMinuteMs?:number; hostIndex?: number; dispatchMode?: "manual" | "confirm" | "auto"; dbPath?: string; rootDir?: string; adapter?: FakeAdapter; ccHome?: string; maxConcurrent?: number; useGit?: boolean; confirmRules?: import("../src/hub/hub.js").HubOptions["confirmRules"] } = {}) {
   process.env.AIWG_WORKSPACES ??= tmp("awg-hub-ws-");
   const adapter = opts.adapter ?? new FakeAdapter();
   const hub = new Hub({
@@ -28,6 +28,7 @@ async function setup(members: MemberDraft[], opts: { hostIndex?: number; dispatc
     ...(opts.ccHome ? { ccHome: opts.ccHome, personalConfigFiles: () => [join(opts.ccHome!, "rules.md"), join(opts.ccHome!, "config")] } : {}),
     modelsFile: join(tmp("awg-hub-models-"), "models.json"),
     watchModels: false,
+    turnMinuteMs:opts.turnMinuteMs,
     ...(opts.maxConcurrent ? { maxConcurrentPerProvider: opts.maxConcurrent } : {}),
   });
   await hub.start();
@@ -2722,4 +2723,66 @@ test("桌面确认必需，普通 AI 自动批准不能启动本地计算",async
    await assert.rejects(hub.startBackground(group.id,{title:"test",topicId,exe:process.execPath,args:["--version"],minutes:2}),/未确认/);
    assert.deepEqual(await hub.backgroundJobs(group.id),[]);
  }finally{await hub.close()}
+});
+
+test("Codex 连续重连不算进度，尚未做事时只重开一次",async()=>{
+  const adapter=new FakeAdapter("codex");
+  let attempts=0;
+  adapter.scripts.set("A",async c=>{
+    attempts++;
+    for(let i=0;i<40&&!c.interrupted;i++){
+      c.reconnect();await new Promise(r=>setTimeout(r,15));
+    }
+    if(!c.interrupted)c.say("unexpected");
+  });
+  const {hub,group,topicId}=await setup([draft("A",{providerId:"codex"})],{adapter,useGit:false,turnMinuteMs:45});
+  try{
+    await hub.sendMessage(group.id,topicId,"@A test");
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length>=2,13000);
+    assert.equal(attempts,2);
+    assert.deepEqual(hub.store.listTurnLogs(group.id).map(t=>t.outcome).sort(),["failed","retried"]);
+  }finally{await hub.close()}
+});
+test("工作开始后不静默重跑，重复读保留结果并仅提醒一次",async()=>{
+  const adapter=new FakeAdapter("codex");
+  let warnings=0,calls=0;
+  adapter.scripts.set("A",async c=>{
+    for(let i=0;i<5;i++){c.cli("Read",{file_path:"demo.txt"});calls++}
+    for(let i=0;i<15;i++){c.reconnect();await new Promise(r=>setTimeout(r,20))}
+    warnings=c.steered.length;
+    c.say("DONE");
+  });
+  const {hub,group,topicId}=await setup([draft("A",{providerId:"codex"})],{adapter,useGit:false,turnMinuteMs:50});
+  try{
+    await hub.sendMessage(group.id,topicId,"@A work");
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length>=1,4000);
+    assert.equal(hub.store.listTurnLogs(group.id)[0]?.outcome,"ok");
+    assert.equal(warnings,1);
+    assert.equal(calls,5);
+  }finally{await hub.close()}
+});
+
+test("规格评估只对指定任务给全文，普通查询按最新版本命中，用户要求全文仍优先",async()=>{
+  const {hub,group,topicId,adapter}=await setup([draft("A")],{useGit:false,dispatchMode:"confirm"});
+  try{
+    const path=join(group.rootDir,"SPEC.md");
+    const text="压缩核验标识"+"空".repeat(13000)+"核对代号=red";
+    writeFileSync(path,text);
+    await hub.updateGroup(group.id,{specCompact:"suggest"});
+    (hub as unknown as {checkSpecs():void}).checkSpecs();
+    const t=hub.store.listTasks(group.id).find(x=>x.systemKind==="spec-review")!;
+    await hub.confirmTask(t.id,true);
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length===1,6000);
+    assert.ok(adapter.promptsOf("A")[0]!.includes(text));
+    writeFileSync(path,text.replace("red","sky"));
+    await hub.sendMessage(group.id,topicId,"@A 请按当前 SPEC 核对核对代号。");
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length===2,6000);
+    const prompt=adapter.promptsOf("A")[1]!;
+    assert.match(prompt,/核对代号=sky/);
+    assert.doesNotMatch(prompt,/压缩核验标识/);
+    await hub.updateGroup(group.id,{requireFullSpec:true});
+    await hub.sendMessage(group.id,topicId,"@A 查规格：核对代号");
+    await waitFor(()=>hub.store.listTurnLogs(group.id).length===3,6000);
+    assert.ok(adapter.promptsOf("A")[2]!.includes(text.replace("red","sky")));
+  }finally{await hub.close()}
 });

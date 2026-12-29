@@ -7,6 +7,7 @@ import { BaseSession } from "../src/core/base-session.js";
 import type { MemberSpec, ModelInfo, ProviderAdapter, SessionOptions } from "../src/core/types.js";
 
 export interface FakeCtx {
+  reconnect():void;
   spec: MemberSpec;
   prompt: string;
   /** 一段完整的可见回答 */
@@ -88,6 +89,7 @@ class FakeSession extends BaseSession {
     let ctxUsed = 0;
     let ctxWindow: number | undefined;
     const ctx: FakeCtx = {
+      reconnect:()=>this.emit({kind:"worklog",text:"Reconnecting... waiting for network",networkRetry:true}),
       context: (used, window) => {
         ctxUsed = used;
         ctxWindow = window;

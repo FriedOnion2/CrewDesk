@@ -435,7 +435,9 @@ class CodexSession extends BaseSession {
         break;
       case "error": {
         const msg = [p.error?.message, p.error?.additionalDetails].filter(Boolean).join(" — ");
-        if (p.willRetry) this.emit({ kind: "worklog", text: `出错，正在重试：${msg}` });
+        if (p.willRetry) this.emit({ kind: "worklog", text: `出错，正在重试：${msg}`,
+          networkRetry: this.turnInFlight && !this.turnSawModelItem && (!p.turnId || p.turnId===this.turnId) &&
+            /reconnecting|waiting for network|connection failed|error sending request|ECONNRESET|ETIMEDOUT/i.test(msg) });
         else if (this.turnInFlight) this.turnError = msg; // 等 turn/completed 再报，避免这一轮还没结束就放行下一轮
         else this.emit({ kind: "error", message: msg });
         break;

@@ -43,6 +43,7 @@ export interface CreateTaskArgs {
 export interface GroupBackend {
   assets?(who:Identity,paths:string[]):Promise<unknown>;
   historyBatch?(who:Identity,queries:string[]):Promise<unknown>;
+  readScope?(who:Identity):{turn:object;revision:number}|undefined;
   onFeature?(who:Identity,name:string,ok:boolean):void;
   postMessage(who: Identity, text: string, mentions: string[], options?: string[], replyTo?: number, cc?: string[], topic?: string): Promise<string>;
   shareArtifact(who: Identity, args: ArtifactArgs): Promise<string>;
@@ -277,10 +278,28 @@ export interface GroupToolDef {
   run(b: GroupBackend, who: Identity, args: any): Promise<string>;
 }
 
+// Coalesce only identical in-flight history reads. Never cache completed calls,
+ // filesystem data, approvals or mutations. A turn object belongs to one member.
+const inFlight=new WeakMap<object,Map<string,Promise<string>>>();
+function runGroupTool(tool:GroupToolDef,b:GroupBackend,who:Identity,args:Record<string,unknown>){
+  const eligible=tool.name==="read_history"||tool.name==="search_history"||
+    (tool.name==="read_context"&&args.queries&&!args.assets&&!args.spec);
+  const scope=eligible?b.readScope?.(who):undefined;
+  if(!scope)return tool.run(b,who,args);
+  const key=JSON.stringify([who.memberId,scope.revision,tool.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
+  let calls=inFlight.get(scope.turn);
+  if(!calls){calls=new Map();inFlight.set(scope.turn,calls)}
+  const pending=calls.get(key);
+  if(pending)return pending;
+  const result=tool.run(b,who,args).finally(()=>calls.delete(key));
+  calls.set(key,result);
+  return result;
+}
+
 export async function invokeGroupTool(tool:GroupToolDef,b:GroupBackend,who:Identity,args:Record<string,unknown>) {
   let success=false;
   try {
-    const result=await tool.run(b,who,args);
+    const result=await runGroupTool(tool,b,who,args);
     success=true;
     return result;
   } finally {

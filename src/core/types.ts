@@ -50,7 +50,7 @@ export type AgentEvent =
   /** 模型的可见回答；delta 为 true 时是流式片段 */
   | { kind: "text"; text: string; delta: boolean }
   /** 推理摘要、进度说明等，界面里折叠成工作日志 */
-  | { kind: "worklog"; text: string }
+  | { kind: "worklog"; text: string; networkRetry?: boolean }
   /** 正在想：推理过程的流式片段，只在打字气泡里实时显示；想完后照常再发一条完整的 worklog */
   | { kind: "thinking"; text: string }
   /** 正在写群消息：post_message 等群聊工具的正文写到哪了（每次给到目前为止的完整正文） */

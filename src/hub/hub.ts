@@ -79,7 +79,7 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
-import { specMatches } from "./spec-search.js";
+import { searchSharedSpec } from "./loop.js";
 import { ccRoute, personalConfigFiles } from "./personal-config.js";
 import { matchesTerms, searchIdOf, searchTerms } from "../shared/search.js";
 import { collectMilestones } from "../shared/milestones.js";
@@ -343,6 +343,12 @@ export class Hub implements HubApi, RunnerHost {
       (jobs,done)=>this.backgroundWake(jobs,done));
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
+      readScope:who=>{
+        const turn=this.runnerOf(who).turn;
+        if(!turn)return undefined;
+        const {revision}=this.store.db.prepare("SELECT total_changes() AS revision").get() as {revision:number};
+        return {turn,revision};
+      },
       onFeature: (who,name,ok) => {
         const groupId=this.runnerOf(who).member.groupId;
         const features=recordUse(this.store,groupId,name,ok);
@@ -358,7 +364,7 @@ export class Hub implements HubApi, RunnerHost {
         const hash = specVersion(source);
         if (checkOnly) return { version: hash, length: source.length };
         if (offset && version !== hash) throw new Error("SPEC 已变化或缺少版本，请从头读取");
-        if (query !== undefined) return { version: hash, ...specMatches(source, query, offset) };
+        if (query !== undefined) return { version: hash, ...searchSharedSpec(source, hash, query, offset) };
         let end = offset + FULL_EVENT_CHARS;
         if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1]!)) end--;
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };

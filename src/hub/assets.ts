@@ -65,7 +65,7 @@ export function declarations(text: string) {
   if (out.length > 32) throw Error("每卡最多声明 32 个文件");
   return out;
 }
-async function confined(root: string, path: string) {
+export async function confined(root: string, path: string) {
   let file = root;
   for (const part of safe(path).split("/")) {
     file = join(file, part);

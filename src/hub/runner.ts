@@ -1,3 +1,4 @@
+import {NetworkProgress,ReadLoop,specEvidence,documentEvidence} from "./loop.js";
 import {assetTerms,lookupAssets} from "./assets.js";
 import { recallTerms, evidenceBlock, type collectHistory } from "./context-batch.js";
 import { restoreTaskMemory, taskCodes } from "./task-memory.js";
@@ -101,6 +102,9 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 type Checkpoint = NonNullable<MemberState["handoff"]>["checkpoint"];
 
 interface TurnCtx {
+  network:NetworkProgress;
+  reads:ReadLoop;
+  stalled?:boolean;
   contextTokens?: number;
   checkpoint?: Checkpoint;
   req: WakeRequest;
@@ -655,12 +659,18 @@ export class MemberRunner {
         if (extra) req.reason = `${req.reason}\n\n${extra}`;
       }
 
-      let assetBlock="";
+      let assetBlock="",documentBlock="";
       let prepared:Awaited<ReturnType<typeof collectHistory>>|undefined;
       if(isPlainMessageWake(req) && triggersOf(req).length===1 && session.hasGroupTools!==false){
         const event=this.host.store.getEvent(req.triggerEventId!);
         if(event?.kind==="message" && event.memberId===null && event.groupId===m.groupId && event.topicId===req.topicId && !(event.payload as MessagePayload).recalledAt){
           const original=(event.payload as MessagePayload).text;
+          if(group.useGit===false&&/查资料|lookup doc/i.test(original)){
+            documentBlock=await documentEvidence(group.rootDir,original,m.name);
+            const current=this.host.store.getEvent(event.id)?.payload as MessagePayload|undefined;
+            if(current?.recalledAt||current?.text!==original||this.host.group(m.groupId).rootDir!==group.rootDir)documentBlock="";
+            if(this.closing||this.disposed||this.stopSeq!==before||this.session!==session)return 0;
+          }
           const terms=group.localTaskSearch?recallTerms(original,m.name):[];
           const files=assetTerms(original,m.name);
           if(terms.length||files.length){
@@ -712,16 +722,21 @@ export class MemberRunner {
       const spans:{tasks?:{start:number;length:number}}={};
       const source = readSpec(group.rootDir);
       const version = specVersion(source);
-      const includeFullSpec = !!group.requireFullSpec || group.foldedSpecVersion !== undefined || tasks.some((task) => task.systemKind === "spec-compact" || task.systemKind === "spec-review");
+      const triggerText = triggers.flatMap(e => e.kind === "message" && !(e.payload as MessagePayload).recalledAt
+        ? [(e.payload as MessagePayload).text] : []).join("\n");
+      const codes = taskCodes(triggerText);
+      const includeFullSpec = !!group.requireFullSpec || group.foldedSpecVersion !== undefined || tasks.some(task =>
+        (task.systemKind === "spec-compact" || task.systemKind === "spec-review") &&
+        (task.id === req.taskId || codes.has(task.code) || req.kind === "resume" && task.status === "doing"));
       const spec = includeFullSpec
         ? (group.foldedSpecVersion === version ? specPreview(source).text : source)
         : "";
+      const userQuery=triggers.length===1&&triggers[0]?.kind==="message"&&triggers[0].memberId===null&&isPlainMessageWake(req)
+        ? triggers[0].payload as MessagePayload : undefined;
+      const sharedSpec=!includeFullSpec&&userQuery&&!userQuery.recalledAt?specEvidence(source,version,userQuery.text,m.name):"";
       const core = coreRules(group.teamNotes, req.topicId);
-      const triggerText = triggers.flatMap(e => e.kind === "message" && !(e.payload as MessagePayload).recalledAt
-        ? [(e.payload as MessagePayload).text] : []).join("\n");
       const memory = selectMemory(group.teamNotes, req.topicId, req.reason + "\n" + triggerText);
       const importantRules = this.host.store.importantRules(m.groupId);
-      const codes = taskCodes(triggerText);
       const fresh = sessionResult === "new" || handoff || !!rolled;
       const target = req.taskId ? allTasks.find(t => t.id === req.taskId)
         : codes.size === 1 ? allTasks.find(t => codes.has(t.code))
@@ -744,7 +759,7 @@ export class MemberRunner {
         tasks,
         now: nowLine(group.workTimeZone),
         handoffNote: checkpoint?.text ?? (rolled?.topicId === req.topicId ? rolled.note || undefined : undefined),
-        taskMemory:[taskMemory,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
+        taskMemory:[taskMemory,sharedSpec,documentBlock,assetBlock,prepared&&group.localTaskSearch?evidenceBlock(prepared,digest.text):""].filter(Boolean).join("\n"),
         reason: handoff ? "旧会话不可用。根据本话题进展和任务继续，先核对已有成果，避免重复执行。\n" + reason
           : rolled?.early && rolled.topicId===req.topicId ? "已按阶段检查点续做。核对原始要求与最新更正，缺细节用 read_history 补查。\n"+reason
           : rolled && rolled.topicId === req.topicId ? `上下文快满了（旧会话占 ${Math.round(rolled.ratio * 100)}%），Hub 给你开了新会话。先看交接摘要和最近的话题消息接上，核对已有成果，避免重复执行。\n` + reason
@@ -763,7 +778,7 @@ export class MemberRunner {
       }
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, focusedTask: target?.id, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
+      this.turn = { req, network:new NetworkProgress(), reads:new ReadLoop(), promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, focusedTask: target?.id, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -809,6 +824,20 @@ export class MemberRunner {
             `${m.name} 这一轮已经干了 ${min(worked)} 分钟（上限是时限 ${group.turnTimeoutMin} 分钟的 ${TURN_HARD_CAP} 倍），已自动打断${waited >= minute ? `（等你批准的 ${min(waited)} 分钟不算在内）` : ""}`,
             `${m.name} has been working on this turn for ${plural(min(worked), "minute")} (the cap is ${TURN_HARD_CAP}× the ${plural(group.turnTimeoutMin, "minute")} time limit); interrupted automatically${waited >= minute ? ` (the ${plural(min(waited), "minute")} spent waiting for your approval don't count)` : ""}`,
           );
+        else if (ctx.network.stalled(now,minute)&&!ctx.approvalsOpen&&!ctx.openTools.size&&!ctx.posted&&!ctx.touched?.length&&!ctx.interrupted&&!ctx.toolEvents.size&&!ctx.finals.length&&!ctx.live.trim()&&!ctx.thinking.trim()){
+          ctx.stalled=true;
+          this.system(tr(`${m.name} 网络连续重连 ${ctx.network.count} 次，至少 3 分钟没有开始工作，正在结束本次请求`,`${m.name}: repeated connection failures without progress for at least 3 min. Stopping the request.`),"warn",req.topicId);
+          void session.interrupt().catch(()=>{});
+          this.turnTimer=setTimeout(()=>{
+            if(this.turn===ctx&&this.session===session&&!ctx.network.acted&&!ctx.openTools.size&&!ctx.approvalsOpen&&!ctx.posted&&!ctx.touched?.length)
+              void session.dispose().catch(()=>{});
+            else if(this.turn===ctx&&this.session===session){
+              ctx.stalled=false;
+              check();
+            }
+          },15000);
+          return;
+        }
         else if (!ctx.approvalsOpen && !ctx.openTools.size && idle >= turnMs)
           why = tr(
             `${m.name} 这一轮已经 ${min(idle)} 分钟没有动静（没出字也没调工具），超过时限 ${group.turnTimeoutMin} 分钟，已自动打断`,
@@ -825,7 +854,12 @@ export class MemberRunner {
       this.turnTimer = setTimeout(check, poll);
       try {
         this.turn.sent = true;
-        await session.sendTurn(prompt, span, spans.tasks);
+        try {
+          await session.sendTurn(prompt, span, spans.tasks);
+        } catch(e) {
+          if(!ctx.stalled||ctx.network.acted)throw e;
+        }
+        if(ctx.stalled&&!ctx.network.acted)throw Error("Codex network error · 持续重连且没有开始工作");
         receipt.status = this.turn.failed || this.turn.timedOut ? "failed" : this.turn.interrupted ? "interrupted" : "completed";
         if(guide && receipt.status==="completed" && session.hasGroupTools!==false && !this.requeueCurrent){
           try { guide.delivered(); } catch { /* Retry guidance on the next wake. */ }
@@ -865,10 +899,10 @@ export class MemberRunner {
         await this.disposeSession();
         return 0;
       }
-      const delay = CLI_RETRY_DELAYS_MS[attempt];
+      const delay = t?.stalled && attempt>=1?undefined:CLI_RETRY_DELAYS_MS[attempt];
       if (delay && !t?.timedOut && !t?.interrupted && TRANSIENT_ERROR.test(msg) && !isApiProviderId(m.providerId)) {
         const readOnly = started && !!t && (await this.turnWasReadOnly(t));
-        if (!started || readOnly) {
+        if ((!started || readOnly) && (!t?.stalled || !started && !t.network.acted)) {
           this.clearTurn();
           await this.disposeSession();
           const what = readOnly ? "这一轮只读过东西，没发言也没改文件，" : "";
@@ -1352,7 +1386,12 @@ export class MemberRunner {
     const t = this.turn;
     const req = t?.req;
     if (t && ev.kind !== "status" && ev.kind !== "session") {
-      t.lastActivity = Date.now();
+      if(ev.kind==="worklog"&&ev.networkRetry&&this.member.providerId==="codex"){
+        if(!t.network.retry(Date.now()))return;
+      }else{
+        t.lastActivity=Date.now();
+        if(ev.kind!=="worklog"&&ev.kind!=="turn_end"&&ev.kind!=="error")t.network.progress();
+      }
       if (ev.kind === "tool_call") t.visibleTokens += estimateTokens(JSON.stringify(ev.input) ?? "");
       if (ev.kind === "tool_result") t.visibleTokens += estimateTokens(ev.summary);
       if (ev.kind === "tool_call" || ev.kind === "approval_request") t.checkpoint = undefined;
@@ -1410,6 +1449,7 @@ export class MemberRunner {
           t.thinking = "";
           this.scheduleStream();
         }
+        if(t&&!isReadOnlyToolCall(ev.name,ev.input))t.reads.clear();
         if (ev.viaGroupMcp || !req || !t) break;
         if (t.posted) t.workAfterPost = true;
         const e = this.host.appendEvent({
@@ -1433,6 +1473,13 @@ export class MemberRunner {
         const id = t?.toolEvents.get(ev.callId);
         if (id === undefined) break;
         const prev = this.host.store.getEvent(id);
+        if(prev&&t&&req){
+          const p=prev.payload as {name:string;input:unknown};
+          if(t.reads.result(p.name,p.input,ev.ok,ev.summary)){
+            this.system(tr(`${this.member.name} 多次读取相同参数，返回摘要相同。已保留全部结果。`,`${this.member.name}: repeated reads with the same summary. All results retained.`),"info",req.topicId);
+            if(this.session?.steer)void this.session.steer("群匠提示：已连续多次读取同一范围且摘要相同。若依据已足够请继续工作，需复核变更时仍可重读。").catch(()=>{});
+          }
+        }
         if (prev) this.host.patchEvent(id, { ...(prev.payload as object), ok: ev.ok, summary: ev.summary } as EventPayload);
         break;
       }
