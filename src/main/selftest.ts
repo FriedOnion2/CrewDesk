@@ -4,6 +4,8 @@
 // 不会唤醒任何真的 CLI：群里没有主持人，自检发的消息也不 @ 任何人。
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import {Background} from "../hub/background.js";
+import {Store} from "../hub/store.js";
 import { bundledBge } from "../hub/bge-worker.js";
 import { localEmbedder } from "../hub/memory-search.js";
 import { nativeTheme, type BrowserWindow } from "electron";
@@ -183,6 +185,16 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     })`);
     await js("document.querySelectorAll('.rail-tabs button')[1]?.click()");
     await sleep(300);
+    if(process.platform==="win32"){
+      const store=new Store(":memory:");
+      const bg=new Background(store,join(outDir,"job-selftest"),()=>{},()=>false);
+      try{
+        const id=bg.launch("test",outDir,{topicId:"test",title:"Probe",minutes:1,exe:join(process.env.SystemRoot!,"System32","cmd.exe"),args:["/D","/C","echo crew-background-ok"]});
+        for(let i=0;i<80&&!bg.list("test")[0]?.ended;i++){await sleep(150);await bg.tick()}
+        const row=bg.list("test")[0];
+        log.push({step:"background",status:row?.status,code:row?.code,ok:row?.status==="success"&&bg.log("test",id).includes("crew-background-ok")&&await js<boolean>("!!document.querySelector('.background-jobs summary')")});
+      }finally{bg.close();store.close()}
+    }
     await js("document.querySelector('.task-progress button')?.click()");
     await sleep(150);
     log.push({ step: "taskProgress", ok: await js<boolean>("!!document.querySelector('.task-progress button[aria-pressed=true]') && document.querySelector('.task-progress progress')?.max === 1") });

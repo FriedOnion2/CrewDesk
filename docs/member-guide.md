@@ -26,6 +26,7 @@
 
 - 开始或阶段完成时用 `update_task({"taskId":"T-3","status":"doing","note":"已修复重试，改动在 src/net.ts。单测通过，下一步跑离线回归。"})`。记录可核验的结果、位置、约束和下一步，不粘整份日志。
 - 仅当负责人这轮最后一次工具调用能写全续做信息时，才在 doing 上加 checkpoint=true，note 最多 3000 字。达到换会话阈值时可复用这份交接。它不会主动续跑。
+- 共享目录并行等待可用 `schedule_wake({"minutes":120,"waitFor":["runs/731/a.done","runs/731/b.done"],"failFile":"runs/731/error.flag","note":"核对两份产物"})`，全部新标记出现、任一失败标记出现或到期后回看。一次最多 8 项，独立监听互不替换；提前准备本次专用路径，旧标记会拒绝。用户可在任务栏取消监听，取消监听不杀外部进程。收到后台结果只核对产物，不重复启动。
 - 外部脚本已经启动，要等结果时用 `schedule_wake({"minutes":30,"note":"检查本次构建退出码和报告","untilFile":"runs/731/finished.flag"})`，调用后结束本轮。只有共享项目根目录下本次专用的新标记才能提前叫醒，远程或独立工作树省略 untilFile。1 到 720 分钟，每人仅一个预约，再约覆盖，0 取消。叫醒后仍要核对结果。
 - 有验收人时负责人用 `update_task({"taskId":"T-3","status":"review","note":"离线回归 12 项通过，见 reports/net.txt"})`。验收人独立复核后用 done 或 blocked 并写理由。无需验收则完成后直接 done。卡住时用 blocked 写明缺什么、谁能解决。
 - 确需改派才用 `hand_off({"to":"小林","task_codes":["T-3"],"summary":"重试已修复，见 src/net.ts。还需离线回归，不能改接口。"})`。省略编号会交出所有未完任务，交接还可能合并分支改动。成功后停止改文件。

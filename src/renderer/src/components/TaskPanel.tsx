@@ -1,3 +1,4 @@
+import {BackgroundPanel} from "./BackgroundPanel.js";
 import { useState } from "react";
 import { topicLabel } from "../util.js";
 import type { GroupSnapshot, Task, TaskStatus } from "../../../shared/types.js";
@@ -248,6 +249,7 @@ export function TaskPanel({ snap }: { snap: GroupSnapshot }) {
           </button>
         )}
       </div>
+      {activeTopicId && <BackgroundPanel key={snap.group.id+activeTopicId} snap={snap} topicId={activeTopicId} />}
       {tasks.length > 0 && <div className="task-progress" aria-label={tr("全群任务进度", "Group task progress")}>
         <span>{tr(
           `全群已完成 ${done.length} / ${tasks.length} · ${Math.round(done.length * 100 / tasks.length)}%（按任务数）`,

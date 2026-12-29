@@ -846,7 +846,20 @@ export const RULES_MAX_CHARS = 32_000;
  * 界面能调用的全部 Hub 方法。主进程用 ipcMain.handle 暴露，渲染进程经 preload 的 window.aiwg.call 调用。
  * 所有方法都返回 Promise（IPC 本来就是异步）。
  */
+export interface BackgroundInput {
+  topicId:string; memberId?:string; title:string; exe:string; args:string[]; minutes:number; note?:string;
+}
+export interface BackgroundJob {
+  id:string; groupId:string; topicId:string; memberId?:string; title:string; note?:string;
+  started:number; deadline:number; ended?:number; code?:number|null;
+  status:"running"|"stopping"|"success"|"failed"|"cancelled"|"timeout"|"unknown"|"marked";
+  watch?:string[]; failFile?:string; notified?:boolean; logBytes?:number;
+}
 export interface HubApi {
+  startBackground(groupId:string,input:BackgroundInput):Promise<string>;
+  backgroundJobs(groupId:string):Promise<BackgroundJob[]>;
+  stopBackground(groupId:string,id:string):Promise<void>;
+  backgroundLog(groupId:string,id:string):Promise<string>;
   getImportantRules(groupId: string): Promise<ImportantRules>;
   saveImportantRules(groupId: string, revision: number, text: string): Promise<ImportantRules | null>;
   exportImportantRules(groupId: string): Promise<boolean>;

@@ -1,3 +1,5 @@
+import {Background} from "./background.js";
+import type {BackgroundInput, BackgroundJob} from "../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, planRoute } from "../shared/team.js";
 // Hub：群、成员、事件流的总管。界面只跟它说话（HubApi），成员经群聊 MCP 跟它说话（GroupBackend）。
 import { randomUUID } from "node:crypto";
@@ -127,6 +129,7 @@ export interface HubOptions {
   /** 手动模型表的位置，默认 ~/.ai-workgroup/models.json */
   modelsFile?: string;
   pickDirectory?: () => Promise<string | null>;
+  confirmBackground?:(details:string)=>Promise<boolean>;
   confirmRules?: (group: string, before: string, after: string) => Promise<boolean>;
   exportRules?: (text: string) => Promise<boolean>;
   /** 用系统程序打开文件，或在文件夹里显示（Electron 的 shell）；不给就不能从界面打开附件 */
@@ -332,8 +335,12 @@ export class Hub implements HubApi, RunnerHost {
   private readonly watched: ProviderAdapter[] = [];
   private readonly apiStore: ApiProviderStore;
 
+  private readonly background:Background;
   constructor(private readonly opts: HubOptions) {
     this.store = new Store(opts.dbPath);
+    this.background=new Background(this.store,join(dirname(resolve(opts.dbPath)),"jobs"),
+      j=>this.system(j.groupId,j.topicId,"[后台] "+j.title+" · "+j.status+(j.code!=null?" · exit "+j.code:""),["failed","timeout","unknown"].includes(j.status)?"warn":"info"),
+      (jobs,done)=>this.backgroundWake(jobs,done));
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
       onFeature: (who,name,ok) => {
@@ -431,6 +438,7 @@ export class Hub implements HubApi, RunnerHost {
       }
     }
     // 上次约好的回来时间接着算（过了点的几秒后叫）
+    this.background.start();
     for (const w of Object.values(this.loadScheduledWakes())) {
       const r = this.runners.get(w.memberId);
       if (r && this.store.getGroup(r.member.groupId)?.status === "active") this.armScheduledWake(w);
@@ -631,6 +639,7 @@ export class Hub implements HubApi, RunnerHost {
 
   /** Check all groups synchronously, immediately before committing an app update. */
   updateBlocker(now = Date.now()): string | undefined {
+    if(this.background.active)return tr("等待后台计算或结果通知","Waiting for background jobs");
     if (this.approvalTurns.size || this.cliApprovals.size || this.mcpApprovals.size)
       return tr("等待审批完成", "Waiting for approvals");
     for (const r of this.runners.values()) {
@@ -654,6 +663,7 @@ export class Hub implements HubApi, RunnerHost {
   private closed=false;
   async close(): Promise<void> {
     this.closed=true;
+    this.background.close();
     for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();
     this.opts.bge?.close();
@@ -904,6 +914,43 @@ export class Hub implements HubApi, RunnerHost {
 
   // ======================= 定时回来看 =======================
 
+  private backgroundWake(jobs:BackgroundJob[],done:()=>void){
+    const first=jobs[0]!, r=this.runners.get(first.memberId!),topic=this.store.getTopic(first.topicId),g=this.store.getGroup(first.groupId);
+    if(this.closed)return false;
+    if(!r||r.member.removed||r.member.groupId!==first.groupId||!g||g.status!=="active"||!topic||topic.groupId!==g.id||topic.memberIds&&!topic.memberIds.includes(r.member.id)){
+      done();return true;
+    }
+    if(g.frozen){done();return true}
+    if(r.busy||r.paused||r.runtime.queued)return false;
+    const summary=jobs.map(j=>({id:j.id.slice(0,8),title:j.title,status:j.status,exit:j.code,note:j.note||undefined}));
+    r.wake({kind:"scheduled",topicId:first.topicId,reason:"[后台结果] "+JSON.stringify(summary)+"\n按原计划继续，退出码和标记不能替代成果验收。不要重复执行。",rootId:null,hops:0,triggerEventId:null,onDone:()=>{if(!this.closed)done()}});
+    return true;
+  }
+
+  async startBackground(groupId:string,input:BackgroundInput){
+    const g=this.group(groupId);
+    const {topicId,memberId,exe,args,minutes}=input;
+    const title=input.title.trim(),note=input.note?.trim();
+    const valid=()=>{
+      const topic=this.store.getTopic(topicId),current=this.store.getGroup(groupId);
+      return !this.closed&&current?.rootDir===g.rootDir&&current.status==="active"&&!current.frozen&&topic?.groupId===g.id&&
+        (!memberId||this.runners.get(memberId)?.member.groupId===g.id&&(!topic.memberIds||topic.memberIds.includes(memberId)));
+    };
+    if(!valid()||!title||title.length>100||(note?.length??0)>300||!Array.isArray(args)||args.some(a=>typeof a!=="string"||a.includes("\0"))||
+      JSON.stringify(args).length>4000||typeof exe!=="string"||/[\r\n\0]/.test(exe)||!Number.isInteger(minutes)||minutes<1||minutes>10080)
+      throw Error("请检查后台任务、目录、参数和时限");
+    const details=JSON.stringify({project:g.rootDir,exe,args,minutes,notify:memberId?this.nameOf(memberId):null},null,2);
+    if(!await this.opts.confirmBackground?.(details))throw Error("未确认，未启动后台任务");
+    if(!valid())throw Error("群或话题已切换");
+    return this.background.launch(groupId,g.rootDir,{topicId,memberId,exe,args,minutes,title,note});
+  }
+  async backgroundJobs(groupId:string){return this.background.list(groupId)}
+  async stopBackground(groupId:string,id:string){
+    if(!id)throw Error("缺少任务编号");
+    this.background.cancel(groupId,id);
+  }
+  async backgroundLog(groupId:string,id:string){return this.background.log(groupId,id)}
+
   private loadScheduledWakes(): Record<string, ScheduledWake> {
     return this.store.getSetting<Record<string, ScheduledWake>>("scheduledWakes") ?? {};
   }
@@ -974,11 +1021,12 @@ export class Hub implements HubApi, RunnerHost {
     });
   }
 
-  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string }): string {
+  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string;waitFor?:string[];failFile?:string }): string|Promise<string> {
     const r = this.runnerOf(who);
     const m = r.member;
     const minutes = Number(args.minutes);
     if (!Number.isFinite(minutes) || minutes < 0) throw new Error("minutes 要是 0–720 的数字");
+    if(args.failFile&&!args.waitFor||args.waitFor&&(minutes<1||args.untilFile))throw Error("waitFor 需要独立时限，不能与 untilFile 组合");
     if (minutes === 0) {
       const had = this.clearScheduledWake(m.id);
       if (had) this.system(m.groupId, r.turn?.req.topicId, tr(`${m.name} 取消了约好的 ${hm(had.at, this.group(m.groupId).workTimeZone)} 回来`, `${m.name} cancelled the check-in scheduled for ${hm(had.at, this.group(m.groupId).workTimeZone)}`));
@@ -992,6 +1040,17 @@ export class Hub implements HubApi, RunnerHost {
     const note = (args.note ?? "").trim().slice(0, 200) || "回来看看进展";
     const now = Date.now();
     const at = now + Math.max(1, Math.round(minutes)) * 60_000;
+    if(args.waitFor){
+      const turn=r.turn,topicId=turn?.req.topicId;
+      if(!topicId||g.useGit!==false)throw Error("waitFor 只支持共享目录中的当前话题");
+      return this.background.watch(g.id,topicId,m.id,g.rootDir,args.waitFor,args.failFile,minutes,note,()=>{
+        const topic=this.store.getTopic(topicId);
+        return !this.closed&&r.turn===turn&&!this.group(g.id).frozen&&topic?.groupId===g.id&&(!topic.memberIds||topic.memberIds.includes(m.id));
+      }).then(id=>{
+        this.selfWakes.set(m.id,(this.selfWakes.get(m.id)??0)+1);
+        return "后台监听 "+id.slice(0,8)+" 已登记；结束本轮，全部标记出现、失败或到期后通知。";
+      });
+    }
     const replaced = this.loadScheduledWakes()[m.id];
     if (args.untilFile) {
       if (g.useGit !== false) throw new Error("untilFile 仅适用于共享目录，请改用普通定时唤醒");
@@ -1760,6 +1819,7 @@ export class Hub implements HubApi, RunnerHost {
   }
 
   async archiveGroup(groupId: string): Promise<void> {
+    if(this.background.list(groupId).some(j=>!j.ended))throw Error('请先停止后台任务再归档');
     const g = this.group(groupId);
     for (const m of this.store.listMembers(groupId)) {
       const r = this.runners.get(m.id);
@@ -2814,6 +2874,7 @@ export class Hub implements HubApi, RunnerHost {
     // 先冻结并关掉自动通过，再拒绝待批的请求；解除冻结不会恢复自动通过
     const frozen: Group = { ...g, frozen: true, autoApprove: false };
     this.store.saveGroup(frozen);
+    this.background.cancel(groupId);
     this.store.clearDispatches(groupId);
     this.emit({ type: "group", group: frozen });
     const runners = [...this.runners.values()].filter((r) => r.member.groupId === groupId);

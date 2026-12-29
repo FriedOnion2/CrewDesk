@@ -101,6 +101,7 @@ const METHODS = [
   "listCards",
   "saveCard",
   "deleteCard",
+  "startBackground","backgroundJobs","backgroundLog","stopBackground",
   "cancelScheduledWake",
   "appendToMessage",
   "recallMessage",
@@ -364,6 +365,13 @@ async function main(): Promise<void> {
   hub = new Hub({
     get bge(){return pack.runtime;},
     dbPath: join(DATA_DIR, "hub.db"),
+    confirmBackground: async detail=>{
+      if(!win||win.isDestroyed())return false;
+      const result=await dialog.showMessageBox(win,{type:"warning",title:tr("后台计算","Background job"),
+        message:tr("以你的本机权限启动程序？关闭群匠后仍会运行。仅运行你信任的命令。","Run this trusted program with your permissions? It will continue after CrewDesk closes."),
+        detail,buttons:[tr("取消","Cancel"),tr("启动","Run")],defaultId:0,cancelId:0,noLink:true});
+      return result.response===1;
+    },
     confirmRules: async (name, before, after) => {
       if (!win || win.isDestroyed()) return false;
       const result = await dialog.showMessageBox(win, {

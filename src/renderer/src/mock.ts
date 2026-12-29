@@ -1290,6 +1290,10 @@ class MockHub implements HubApi {
     this.emit({ type: "event_patch", event: ev });
     return ev;
   }
+  async startBackground(){return "demo"}
+  async backgroundJobs(){return []}
+  async backgroundLog(){return ""}
+  async stopBackground(){}
   async cancelScheduledWake(memberId: string) {
     const rt = this.runtimes.get(memberId);
     const m = this.members.find((x) => x.id === memberId);

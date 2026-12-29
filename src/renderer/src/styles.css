@@ -6524,3 +6524,8 @@ button.queue.on {
 
 .feature-usage { margin: 12px 0; }
 .feature-usage summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+
+.background-jobs { margin: 4px 12px 12px; font-size: 12px; min-width: 0; }
+.background-jobs summary { cursor: pointer; color: var(--accent); }
+.background-jobs input,.background-jobs textarea,.background-jobs select { min-width: 0; max-width: 100%; }
+.background-jobs pre { user-select: text; }

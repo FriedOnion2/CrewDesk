@@ -2685,3 +2685,41 @@ test("模拟成员提交缺失文件时，验收人与下游均不启动",async(
     assert.equal(adapter.promptsOf("Check").length+adapter.promptsOf("Next").length,0);
   }finally{await hub.close()}
 });
+
+test("后台并行标记与普通预约共存，拒绝旧标记并合并失败与完成",async()=>{
+  const adapter=new FakeAdapter();
+  const {hub,group,topicId}=await setup([draft("A")],{adapter,useGit:false});
+  const result:string[]=[];
+  const put=(path:string)=>writeFileSync(join(group.rootDir,path),"done");
+  put("old.done");
+  adapter.scripts.set("A",async c=>{
+    if(!result.length){
+      result.push(await c.tool("schedule_wake",{minutes:20,note:"regular"}));
+      for(const waitFor of [["old.done"],["../bad"],["a.done","b.done"],["c.done"]])
+        result.push(await c.tool("schedule_wake",{minutes:5,waitFor,failFile:"err"+waitFor.length}));
+    }
+    c.say("OK");
+  });
+  try{
+    await hub.sendMessage(group.id,topicId,"@A start");
+    await waitFor(()=>result.length===5,8000);
+    assert.match(result[1]!,/标记已存在/);assert.match(result[2]!,/相对/);
+    assert.equal((await hub.backgroundJobs(group.id)).length,2);
+    put("a.done");await new Promise(r=>setTimeout(r,2000));
+    assert.ok((await hub.backgroundJobs(group.id)).every(x=>!x.ended));
+    put("b.done");put("err1");
+    await waitFor(()=>adapter.promptsOf("A").length===2,14000);
+    const reply=adapter.promptsOf("A")[1]!;
+    assert.match(reply,/marked/);assert.match(reply,/failed/);
+    assert.equal(Object.keys(hub.store.getSetting("scheduledWakes")??{}).length,1);
+  }finally{await hub.close()}
+});
+
+test("桌面确认必需，普通 AI 自动批准不能启动本地计算",async()=>{
+ const {hub,group,topicId}=await setup([draft("A")],{useGit:false});
+ try{
+   await hub.updateGroup(group.id,{autoApprove:true});
+   await assert.rejects(hub.startBackground(group.id,{title:"test",topicId,exe:process.execPath,args:["--version"],minutes:2}),/未确认/);
+   assert.deepEqual(await hub.backgroundJobs(group.id),[]);
+ }finally{await hub.close()}
+});
