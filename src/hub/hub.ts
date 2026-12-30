@@ -1,3 +1,4 @@
+import {requestPlan} from "./compute-plan.js";
 import {Background} from "./background.js";
 import type {BackgroundInput, BackgroundJob} from "../shared/types.js";
 import { NOTE_KINDS, PRIORITIES, coreRules, planRoute } from "../shared/team.js";
@@ -959,6 +960,17 @@ export class Hub implements HubApi, RunnerHost {
     return true;
   }
 
+  private async compute(groupId:string,topicId:string,file:string,minutes:number,memberId?:string,active:()=>boolean=()=>true,target?:string){
+    const root=this.group(groupId).rootDir;
+    const valid=()=>{
+      if(this.closed||!active())return false;
+      const g=this.store.getGroup(groupId),t=this.store.getTopic(topicId);
+      return g?.rootDir===root&&g.status==="active"&&!g.frozen&&t?.groupId===groupId&&!t.discussionId&&(!t.memberIds||!!memberId&&t.memberIds.includes(memberId));
+    };
+    const out=await requestPlan({root,file,target,minutes,groupId,topicId,memberId,valid,dir:join(dirname(resolve(this.opts.dbPath)),"compute"),background:this.background,confirm:this.opts.confirmBackground});
+    const text="[计算计划] "+file+" · "+out.id.slice(0,8)+"，运行目录 "+out.run+"。完成后核对 complete.json 及成果。";
+    this.system(groupId,topicId,text);return text;
+  }
   async startBackground(groupId:string,input:BackgroundInput){
     const g=this.group(groupId);
     const {topicId,memberId,exe,args,minutes}=input;
@@ -1053,12 +1065,17 @@ export class Hub implements HubApi, RunnerHost {
     });
   }
 
-  private memberScheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string;waitFor?:string[];failFile?:string }): string|Promise<string> {
+  private memberScheduleWake(who: Identity, args: { plan?:string;minutes: number; note?: string; untilFile?: string;waitFor?:string[];failFile?:string }): string|Promise<string> {
     const r = this.runnerOf(who);
     const m = r.member;
     const minutes = Number(args.minutes);
     if (!Number.isFinite(minutes) || minutes < 0) throw new Error("minutes 要是 0–720 的数字");
     if(args.failFile&&!args.waitFor||args.waitFor&&(minutes<1||args.untilFile))throw Error("waitFor 需要独立时限，不能与 untilFile 组合");
+    if(args.plan!==undefined){
+      const g=this.group(m.groupId),turn=r.turn,topicId=turn?.req.topicId;
+      if(!topicId||g.useGit!==false||m.permissionTier==="readonly"||args.waitFor||args.failFile||args.note||args.untilFile)throw Error("计划只支持共享工作区的可写成员，单独填写 plan 和 minutes");
+      return this.compute(g.id,topicId,args.plan,minutes,m.id,()=>r.turn===turn&&r.member.permissionTier!=="readonly"&&!r.member.removed);
+    }
     if (minutes === 0) {
       const had = this.clearScheduledWake(m.id);
       if (had) this.system(m.groupId, r.turn?.req.topicId, tr(`${m.name} 取消了约好的 ${hm(had.at, this.group(m.groupId).workTimeZone)} 回来`, `${m.name} cancelled the check-in scheduled for ${hm(had.at, this.group(m.groupId).workTimeZone)}`));
@@ -2005,6 +2022,14 @@ export class Hub implements HubApi, RunnerHost {
     const ev = this.appendEvent({ groupId, topicId, memberId: null, kind: "message", payload, rootId: null, hops: 0 });
     const topic=this.store.getTopic(topicId)!;
     const g=this.group(groupId);
+    const planRequest=/^(?:(?:执行|续跑)计算计划 (\S+\.json)|生成计划成果 ([^\s/]+))$/.exec(body);
+    if(planRequest&&!saved.length&&!topic.memberIds&&!topic.discussionId&&!g.frozen&&g.status==="active"&&!g.requireFullSpec&&g.foldedSpecVersion===undefined&&!this.store.importantRules(groupId).text.trim()&&!coreRules(g.teamNotes,topicId).length){
+      try{await this.compute(groupId,topicId,planRequest[1]??"crew-plan.json",120,undefined,()=>{
+        const msg=this.store.getEvent(ev.id)?.payload as MessagePayload|undefined;
+        return msg?.text===body&&!msg.recalledAt&&!this.store.importantRules(groupId).text.trim()&&!coreRules(this.group(groupId).teamNotes,topicId).length;
+      },planRequest[2])}catch(e){if(!this.closed)this.system(groupId,topicId,"计算计划未启动："+String(e).slice(0,240),"warn")}
+      return ev;
+    }
     if(!saved.length && !topic.memberIds && !topic.discussionId && !g.frozen && g.status==="active" &&
         !body.includes("@") && body.length<=440 && /对比文档|任务引用|执行流程：|重跑上次流程|spec|规格书|项目规格|项目文件|T-\d+|\.[ct]sv/i.test(body) &&
         !this.store.importantRules(groupId).text.trim() && !coreRules(g.teamNotes,topicId).length){

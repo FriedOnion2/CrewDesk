@@ -29,6 +29,7 @@ const pages: Record<GuideSection, string> = {
 
 - 开始或阶段完成时用 \`update_task({"taskId":"T-3","status":"doing","note":"已修复重试，改动在 src/net.ts。单测通过，下一步跑离线回归。"})\`。记录可核验的结果、位置、约束和下一步，不粘整份日志。
 - 仅当负责人这轮最后一次工具调用能写全续做信息时，才在 doing 上加 checkpoint=true，note 最多 3000 字。达到换会话阈值时可复用这份交接。它不会主动续跑。
+- 共享工作区的多步本机计算由可写成员准备独立脚本和 plan.json，再用 \u0060schedule_wake({"plan":"plan.json","minutes":120})\u0060 申请桌面确认，等结果再验收。示例 \u0060{"steps":[{"id":"pack","script":"pack.cjs","inputs":["data.bin"],"outputs":["packed.gz"]}]}\u0060。每步在独立目录运行，输入按文件名复制，输出只填文件名，后续 inputs 引用前步 outputs 即自动排序，额外依赖填 needs。长期流程保存为 crew-plan.json，用户可发“生成计划成果 文件名”自动选择依赖。仅复用输入完整、无隐藏依赖、结果可重复的步骤。可用 args 字符串数组，.py 和 .R 必须给 exe 绝对路径。失败修复后重新申请同名计划，未获批准不要重试。
 - 共享目录并行等待可用 \u0060schedule_wake({"minutes":120,"waitFor":["runs/731/a.done","runs/731/b.done"],"failFile":"runs/731/error.flag","note":"核对两份产物"})\u0060，全部新标记出现、任一失败标记出现或到期后回看。一次最多 8 项，独立监听互不替换；提前准备本次专用路径，旧标记会拒绝。用户可在任务栏取消监听，取消监听不杀外部进程。收到后台结果只核对产物，不重复启动。
 - 外部脚本已经启动，要等结果时用 \`schedule_wake({"minutes":30,"note":"检查本次构建退出码和报告","untilFile":"runs/731/finished.flag"})\`，调用后结束本轮。只有共享项目根目录下本次专用的新标记才能提前叫醒，远程或独立工作树省略 untilFile。1 到 720 分钟，每人仅一个预约，再约覆盖，0 取消。叫醒后仍要核对结果。
 - 有验收人时负责人用 \`update_task({"taskId":"T-3","status":"review","note":"离线回归 12 项通过，见 reports/net.txt"})\`。验收人独立复核后用 done 或 blocked 并写理由。无需验收则完成后直接 done。卡住时用 blocked 写明缺什么、谁能解决。

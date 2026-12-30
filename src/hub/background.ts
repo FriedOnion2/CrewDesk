@@ -82,7 +82,7 @@ export class Background {
     this.save();
     this.finish(j);
   }
-  launch(groupId: string, root: string, input: BackgroundInput) {
+  launch(groupId: string, root: string, input: BackgroundInput, internalNode=false) {
     const { topicId, memberId, title, note, exe, args, minutes } = input;
     if (
       !isAbsolute(exe) ||
@@ -130,7 +130,7 @@ export class Background {
       worker.on("error", () => this.finishOnce(j, "failed", null));
       worker.stdin.on("error", () => {});
       worker.stdin.end(
-        JSON.stringify({ exe, args, cwd: root, deadline: j.deadline }),
+        JSON.stringify({ exe, args, cwd: root, deadline: j.deadline, internalNode }),
       );
       worker.unref();
       return j.id;

@@ -63,7 +63,7 @@ export interface GroupBackend {
   /** 截本机网页发到群里，返回图片文件路径 */
   capturePage(who: Identity, args: { url: string; title?: string }): Promise<string>;
   /** 约个时间让 Hub 再叫醒自己（minutes 为 0 时取消） */
-  scheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }): Promise<string>;
+  scheduleWake(who: Identity, args: { plan?:string; minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }): Promise<string>;
   /** 主持人给讨论写结论 */
   concludeDiscussion(who: Identity, conclusion: string): Promise<string>;
   /** 把手上的工作交接给另一个成员 */
@@ -124,7 +124,7 @@ export class MemoryGroupBackend implements GroupBackend {
   async capturePage(who: Identity, args: { url: string; title?: string }): Promise<string> {
     return `截图卡片已发到群里（#${this.record(who, "artifact", { type: "image", path: args.url, title: args.title ?? args.url }).seq}）`;
   }
-  async scheduleWake(who: Identity, args: { minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }): Promise<string> {
+  async scheduleWake(who: Identity, args: { plan?:string; minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }): Promise<string> {
     return `已约好 ${args.minutes} 分钟后回来（#${this.record(who, "schedule_wake", { ...args }).seq}）`;
   }
   async concludeDiscussion(who: Identity, conclusion: string): Promise<string> {
@@ -449,9 +449,9 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "schedule_wake",
     description:
-      "约个时间让 Hub 再叫醒你：服务器上的下载、训练、长脚本这类要等很久的外部任务，启动后用它约好过多久回来看结果，然后直接结束这一轮——不要在这一轮里 sleep 或反复轮询。minutes 是 1–720 分钟，note 写回来要看什么（比如「看 GSE241405 下载和 QC 跑完没有」）。普通定时每人一个，minutes=0 取消普通定时。共享目录并行任务可用 waitFor 数组登记独立监听（1–8 个本轮新文件，全部出现才唤醒，failFile 提前报错，不覆盖普通定时，任务栏可取消监听）。可选 untilFile 指定共享项目根目录下的相对完成标记文件，出现时提前叫醒，minutes 仍为最晚期限。只用本次任务专属的新标记，远程文件和独立 worktree 不适用。",
-    shape: { minutes: z.number().min(0).max(720), note: z.string().optional(), untilFile: z.string().min(1).max(500).optional(),waitFor:z.array(z.string().min(1).max(500)).min(1).max(8).optional(),failFile:z.string().min(1).max(500).optional() },
-    run: (b, who, args: { minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }) => b.scheduleWake(who, args),
+      "独用 plan+minutes 申请桌面批准本地 JSON 计算计划（见手册），否则预约唤醒。外部任务启动后预约，直接结束本轮勿轮询。minutes 为 1–720 分钟，note 写回看事项。普通定时每人一个，minutes=0 取消普通定时。共享目录并行任务可用 waitFor 数组登记独立监听（1–8 个本轮新文件，全部出现才唤醒，failFile 提前报错，不覆盖普通定时，任务栏可取消监听）。可选 untilFile 指定共享项目根目录下的相对完成标记文件，出现时提前叫醒，minutes 仍为最晚期限。只用本次任务专属的新标记，远程文件和独立 worktree 不适用。",
+    shape: { plan:z.string().min(1).max(240).optional(),minutes: z.number().min(0).max(720), note: z.string().optional(), untilFile: z.string().min(1).max(500).optional(),waitFor:z.array(z.string().min(1).max(500)).min(1).max(8).optional(),failFile:z.string().min(1).max(500).optional() },
+    run: (b, who, args: { plan?:string; minutes: number; note?: string; untilFile?: string; waitFor?: string[]; failFile?:string }) => b.scheduleWake(who, args),
   },
   {
     name: "conclude_discussion",

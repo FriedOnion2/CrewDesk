@@ -34,10 +34,10 @@ process.stdin.setEncoding("utf8");
 process.stdin.on("data",s=>input+=s);
 process.stdin.on("end",()=>{
  try{
-  const {exe,args,cwd,deadline}=JSON.parse(input);input="";
+  const {exe,args,cwd,deadline,internalNode}=JSON.parse(input);input="";
   if(fs.existsSync("cancel"))return record("cancelled",null);
   if(Date.now()>=deadline)return record("timeout",null);
-  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+  const env={...process.env};if(!internalNode)delete env.ELECTRON_RUN_AS_NODE;
   child=spawn(exe,args,{cwd,env,windowsHide:true,detached:process.platform!=="win32",stdio:["ignore","pipe","pipe"]});
   child.stdout.on("data",log);child.stderr.on("data",log);
   child.on("error",e=>{log(Buffer.from(String(e)));record("failed",null)});
