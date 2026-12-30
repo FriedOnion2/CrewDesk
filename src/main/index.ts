@@ -31,7 +31,7 @@ const METHODS = [
   "setSpecFold",
   "specSnapshot",
   "restoreSpec",
-  "usageReport",
+  "usageReport", "scanSkills", "assignSkill",
   "loadEarlier",
   "searchEvents",
   "updateGroup",

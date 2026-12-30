@@ -165,6 +165,32 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     log.push({ step: "teamMemory", ok: memoryForm && memorySaved });
     await sleep(900);
     await shot("3-team");
+    const savedHome=process.env.CODEX_HOME;
+    process.env.CODEX_HOME=join(outDir,"fixture");
+    const fixture=join(process.env.CODEX_HOME,"skills","00-report");
+    mkdirSync(fixture,{recursive:true});
+    writeFileSync(join(fixture,"SKILL.md"),"---\nname: 00-report\ndescription: 核对报告的引用、版本记录和交付清单。\nversion: 1.0.0\n---\nReview the report.");
+    await click("技能中心");
+    for (let i=0;i<60 && !await js<boolean>("!!document.querySelector('.skills-list button')");i++) await sleep(100);
+    const skillFound=await js<boolean>("!!document.querySelector('.skill-editor h3')");
+    log.push({step:"skillCenter",ok:skillFound});
+    if (skillFound) {
+      await js("document.querySelector('.skill-editor .team-row button[aria-pressed]:nth-child(2)')?.click()");
+      await js("const pick=document.querySelector('.skill-member select'); if(pick){pick.value='no';pick.dispatchEvent(new Event('change',{bubbles:true}))}");
+      await sleep(150);
+      await js("document.querySelector('.skill-save .primary')?.click()");
+      await sleep(350);
+      const saved=await js<boolean>("!!document.querySelector('.skill-save button:not(.primary)')");
+      log.push({step:"skillAssignment",ok:saved});
+      const pinned=await js<boolean>(`window.aiwg.call("getSnapshot",${JSON.stringify(group.id)}).then(s=>s.group.skillRules?.some(r=>r.name==="00-report" && r.roles.includes("architect") && r.exclude.length===1))`);
+      log.push({step:"skillOverride",ok:!!pinned});
+      await shot("3-skills");
+      await js("document.querySelector('.skill-save button:not(.primary)')?.click()");
+      await sleep(200);
+      log.push({step:"skillRemoval",ok:await js<boolean>("!document.querySelector('.skill-save button:not(.primary)')")});
+    }
+    if(savedHome===undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME=savedHome;
     await click("上下文");
     await sleep(300);
     log.push({ step: "teamContext", ok: await js<boolean>("document.querySelector('.team-panel article')?.textContent.includes('附验证步骤') ?? false") });

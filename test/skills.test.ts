@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readSkill, scanSkills, validateSkill } from "../src/hub/skills.js";
+import { skillHint, applies } from "../src/shared/skills.js";
+import { GROUP_TOOLS } from "../src/hub/group-mcp.js";
+
+test("skills: personal scope, paging, exact version, removal and role changes", async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"crew-skill-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const roots=new Map([["Fixture",dir]]);
+  await mkdir(join(dir,"report"));
+  const file=join(dir,"report","SKILL.md");
+  const text="---\r\nname: report\r\ndescription: |\r\n  Short text\r\nmetadata:\r\n  version: '2.0'\r\n---\r\n"+"文".repeat(3000)+"end";
+  await writeFile(file,text);
+  const [info]=await scanSkills(roots);
+  assert.equal(info?.status,"ready");
+  assert.equal(info?.version,"2.0");
+  const member={id:"a",roleIds:["writer","reviewer"],removed:false};
+  const other={id:"b",roleIds:[],removed:false};
+  const rule=await validateSkill({...info!,roles:["reviewer"],members:["b"],exclude:[]},[member,other],member.roleIds,roots);
+  assert.equal(skillHint([],member),"");
+  assert.equal(skillHint([rule],{id:"z",roleIds:[]}),"");
+  assert.equal(applies(rule,other),true);
+  assert.equal(applies({...rule,exclude:["a"]},member),false);
+  assert.ok(skillHint([rule],member).length<100);
+  assert.doesNotMatch(skillHint([rule],member),/Short text|文文/);
+  const get=()=>({rules:[rule],member});
+  assert.match(await readSkill(get,"report",2,roots),/2\/2.*\nend$/);
+  await assert.rejects(readSkill(get,"report",3,roots));
+  await assert.rejects(readSkill(get,"other",1,roots));
+  await assert.rejects(validateSkill({...rule,id:"Fixture/../report"},[member,other],member.roleIds,roots));
+  await assert.rejects(validateSkill({...rule,members:["foreign"]},[member],member.roleIds,roots));
+  member.roleIds=[];
+  await assert.rejects(readSkill(get,"report",1,roots));
+  member.roleIds=["reviewer"];
+  await writeFile(file,text+" changed");
+  await assert.rejects(readSkill(get,"report",1,roots));
+  await assert.rejects(validateSkill(rule,[member,other],member.roleIds,roots));
+  await writeFile(file,"---\nname: broken\n---");
+  assert.equal((await scanSkills(roots))[0]?.status,"invalid");
+  await unlink(file);
+  assert.equal((await scanSkills(roots))[0]?.status,"missing");
+  await assert.rejects(readSkill(get,"report",1,roots));
+});
+
+test("member guide preserves normal sections and routes skill reads by caller",async()=>{
+  const guide=GROUP_TOOLS.find(t=>t.name==="member_guide")!;
+  const who={memberId:"a",memberName:"A"};
+  const backend={readSkill:async(w:typeof who,n:string,p:number)=>[w.memberId,n,p].join(":")} as unknown as import("../src/hub/group-mcp.js").GroupBackend;
+  assert.equal(await guide.run(backend,who,{skill:"report"}),"a:report:1");
+  assert.match(await guide.run(backend,who,{section:"tasks"}),/update_task/);
+});

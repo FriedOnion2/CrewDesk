@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  readSkill?(who:Identity,name:string,page:number):Promise<string>;
   table?(who:Identity,query:string):Promise<unknown>;
   assets?(who:Identity,paths:string[]):Promise<unknown>;
   historyBatch?(who:Identity,queries:string[]):Promise<unknown>;
@@ -313,8 +314,12 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   {
     name: "member_guide",
     description: "群匠用法。无参数查目录，按需查一节。",
-    shape: { section: z.enum(guideSections).optional() },
-    run: async (_b, _who, { section }: { section?: GuideSection }) => memberGuide(section),
+    shape: { section: z.enum(guideSections).optional(), skill:z.string().min(1).max(80).optional(), page:z.number().int().positive().optional() },
+    run: async (b,who,{section,skill,page}:{section?:GuideSection;skill?:string;page?:number}) => {
+      if (skill===undefined) return memberGuide(section);
+      if (!b.readSkill) throw Error("技能不可用");
+      return b.readSkill(who,skill,page??1);
+    },
   },
   {
     name: "post_message",

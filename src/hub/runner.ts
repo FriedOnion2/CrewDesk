@@ -1,3 +1,4 @@
+import { skillHint } from "../shared/skills.js";
 import {tablePlan,type TableEngine} from "./table.js";
 import { planInputs, parentOutputs } from "./plan.js";
 import {NetworkProgress,ReadLoop,specEvidence,documentEvidence} from "./loop.js";
@@ -799,9 +800,10 @@ export class MemberRunner {
         review: req.review, assigned: !!req.taskId && target?.ownerId===m.id,
         text: triggerText || req.reason, task: guideTask, topicId:req.topicId,
       });
+      const skills = session.hasGroupTools !== false && !req.quiet ? skillHint(group.skillRules,m) : "";
       const prompt = buildWakePrompt({
         boundCodexRules:m.providerId==="codex" && session.systemRole!==undefined && (sessionResult==="active"||sessionResult==="new") && !handoff && !rolled,
-        guidance:guide?.text,
+        guidance:skills ? (guide?.text ?? "[群匠] ") + skills : guide?.text,
         importantRules,
         member: m, roleCard, spec, includeFullSpec, core, memory: memory.text,
         digest: (overflow ? `（历史较长，#${seen + 1} 到 #${overflow.id} 未完整纳入摘要。用 read_history(since=${seen}, includeMeta=true) 按 nextSince 补读。）\n` : "") + digest.text,

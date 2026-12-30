@@ -122,6 +122,7 @@ export interface UsageReport {
 
 /** 群 = 项目 */
 export interface Group {
+  skillRules?: import("./skills.js").SkillRule[];
   id: string;
   name: string;
   /** 项目目录（git 仓库） */
@@ -858,6 +859,8 @@ export interface BackgroundJob {
   watch?:string[]; failFile?:string; notified?:boolean; logBytes?:number;
 }
 export interface HubApi {
+  scanSkills(): Promise<import("./skills.js").SkillInfo[]>;
+  assignSkill(groupId:string, id:string, rule:import("./skills.js").SkillRule|null): Promise<void>;
   startBackground(groupId:string,input:BackgroundInput):Promise<string>;
   backgroundJobs(groupId:string):Promise<BackgroundJob[]>;
   stopBackground(groupId:string,id:string):Promise<void>;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectFormats, testConnection } from "../src/adapters/api/detect.js";
@@ -57,6 +57,37 @@ async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
   const memberId = snap.members[0]!.id;
   return { hub, events, updates, view, root, group, topicId, memberId, dataDir };
 }
+
+test("技能按需交付：唤醒不带正文，角色授权可读，个人排除立即阻止后续读取", async () => {
+  const llm = new FakeLlm({key:KEY,models:"none"});
+  await llm.listen();
+  const {hub,group,memberId,topicId,events,dataDir}=await setupHub(llm,"openai","readonly");
+  const prior=process.env.CODEX_HOME;
+  try {
+    process.env.CODEX_HOME=dataDir;
+    const folder=join(dataDir,"skills","audit-notes");
+    mkdirSync(folder,{recursive:true});
+    writeFileSync(join(folder,"SKILL.md"),"---\nname: audit-notes\ndescription: Check citations\n---\nEvidence-only-783");
+    const info=(await hub.scanSkills()).find(s=>s.id==="Codex/audit-notes")!;
+    const rule={...info,roles:["advisor"],members:[],exclude:[]};
+    const read={tools:[{name:"member_guide",args:{skill:info.name}}]};
+    for (const answer of ["已查看","已拒绝"]) {
+      await hub.assignSkill(group.id,info.id,{...rule,exclude:answer==="已查看"?[]:[memberId]});
+      llm.script.push(read,{text:answer});
+      await hub.sendMessage(group.id,topicId,"@Api 查阅技能");
+      await waitFor(()=>events.some(e=>e.kind==="message" && (e.payload as MessagePayload).text===answer),5000,answer);
+    }
+    assert.match(JSON.stringify(llm.chats[0]!.body),/audit-notes/);
+    assert.doesNotMatch(JSON.stringify(llm.chats[0]!.body),/Evidence-only-783/);
+    assert.match(lastToolResults(llm.chats[1]!.body)[0]!.content,/Evidence-only-783/);
+    assert.doesNotMatch(lastToolResults(llm.chats[3]!.body).at(-1)!.content,/Evidence-only-783/);
+    await hub.assignSkill(group.id,info.id,null);
+    assert.deepEqual((await hub.getSnapshot(group.id)).group.skillRules,[]);
+  } finally {
+    if(prior===undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME=prior;
+    await hub.close(); await llm.close();
+  }
+});
 
 test("粘贴识别：new-api 渠道 JSON、.env、随手写的文字", () => {
   const a = parseConnectionBlob('{"_type":"newapi_channel_conn","key":"sk-abcdefgh12345678","url":"https://api.mugua.link"}');

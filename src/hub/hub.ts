@@ -1,3 +1,5 @@
+import { readSkill, scanSkills, validateSkill } from "./skills.js";
+import type { SkillRule } from "../shared/skills.js";
 import {requestPlan} from "./compute-plan.js";
 import {Background} from "./background.js";
 import type {BackgroundInput, BackgroundJob} from "../shared/types.js";
@@ -351,6 +353,12 @@ export class Hub implements HubApi, RunnerHost {
       (jobs,done)=>this.backgroundWake(jobs,done));
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
+      readSkill: (who,name,page) => readSkill(()=>{
+        const runner=this.runnerOf(who);
+        if (!runner.turn) throw Error("当前没有活动任务");
+        const member=this.member(who.memberId);
+        return {member,rules:this.group(member.groupId).skillRules};
+      },name,page),
       readScope:who=>{
         const turn=this.runnerOf(who).turn;
         if(!turn)return undefined;
@@ -1685,6 +1693,26 @@ export class Hub implements HubApi, RunnerHost {
       : tr("已恢复发送 SPEC 全文", "Sending the full SPEC again"));
   }
 
+  async scanSkills() { return scanSkills(); }
+
+  async assignSkill(groupId:string,id:string,rule:SkillRule|null) {
+    this.group(groupId);
+    if (rule && rule.id!==id) throw Error("技能标识不匹配");
+    const checked=rule ? await validateSkill(rule,this.store.listMembers(groupId),
+      [...BUILTIN_ROLES,...this.store.listCustomRoles()].map(r=>r.id)) : null;
+    const group=this.group(groupId);
+    const rules=(group.skillRules??[]).filter(r=>r.id!==id);
+    if (checked && (checked.roles.length || checked.members.length)) {
+      if (rules.some(r=>r.name===checked.name)) throw Error("同名技能已分配，请先解除原来源");
+      if (rules.length>=32) throw Error("每群最多分配 32 个技能");
+      rules.push(checked);
+    }
+    const next={...group,skillRules:rules};
+    this.store.saveGroup(next);
+    this.clearPrompts(groupId);
+    this.emit({type:"group",group:next});
+  }
+
   async usageReport(groupId: string): Promise<UsageReport> {
     this.group(groupId);
     const { rows, ...summary } = this.store.usageSummary(groupId);
@@ -1766,7 +1794,7 @@ export class Hub implements HubApi, RunnerHost {
       if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) throw new Error(tr(`${what}要在 ${lo.toLocaleString("en-US")} 到 ${hi.toLocaleString("en-US")} 之间`, `${what} must be between ${lo.toLocaleString("en-US")} and ${hi.toLocaleString("en-US")}`));
       return Math.round(v);
     };
-    const next: Group = { ...g, ...patch, foldedSpecVersion: patch.requireFullSpec ? undefined : g.foldedSpecVersion };
+    const next: Group = { ...g, ...patch, skillRules:g.skillRules, foldedSpecVersion: patch.requireFullSpec ? undefined : g.foldedSpecVersion };
     if (patch.teamNotes !== undefined) {
       if (!Array.isArray(patch.teamNotes) || patch.teamNotes.length > 40) throw new Error(tr("每群最多 40 条记忆", "A group can have at most 40 memory entries"));
       const ids = new Set<string>();

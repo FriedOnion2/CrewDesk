@@ -1,3 +1,4 @@
+import { SkillCenter } from "./SkillCenter";
 import {MemoryEngine} from "./MemoryEngine";
 import { ContextLimit } from "./ContextLimit";
 import { specPreview } from "../../../shared/spec.js";
@@ -408,6 +409,7 @@ function ContextView({ snap }: { snap: GroupSnapshot }) {
 /** 标签页：值保持中文（存在 state 里），显示按语言 */
 const TABS: [string, string][] = [
   ["协作方式", tr("协作方式", "Working style")],
+  ["技能中心", tr("技能中心", "Skills")],
   ["团队记忆", tr("团队记忆", "Team memory")],
   ["上下文", tr("上下文", "Context")],
   ["用量分析", tr("用量分析", "Usage")],
@@ -422,7 +424,8 @@ export function TeamButton({ snap }: { snap: GroupSnapshot }) {
     {open && <Modal title={tr("团队协作", "Collaboration")} wide className="team-panel" noAutoFocus onClose={() => setOpen(false)}>
       <div className="team-tabs">{TABS.map(([v, label]) =>
         <button className="btn sm" key={v} aria-pressed={tab === v} onClick={() => setTab(v)}>{label}</button>)}</div>
-      {tab === "团队记忆" ? <MemoryView snap={snap} close={() => setOpen(false)} /> :
+      {tab === "技能中心" ? <SkillCenter key={g.id} snap={snap} /> :
+        tab === "团队记忆" ? <MemoryView snap={snap} close={() => setOpen(false)} /> :
         tab === "上下文" ? <ContextView key={g.id} snap={snap} /> :
         tab === "用量分析" ? <UsageView snap={snap} /> : <>
           <label className="check"><input type="checkbox" checked={!!g.adaptive} onChange={(e) => fire("updateGroup", g.id, { adaptive: e.target.checked })} />
