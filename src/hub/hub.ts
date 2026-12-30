@@ -79,6 +79,7 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
+import {Workflows,compileWorkflow} from "./workflow.js";
 import {TableEngine,tableCSV,tablePlan,type Plan} from "./table.js";
 import {inspectProject,auditSummary,auditIntent,findings,recommendation} from "./inspect.js";
 import type {Findings,Advice} from "../main/local-triage.js";
@@ -1875,6 +1876,41 @@ export class Hub implements HubApi, RunnerHost {
 
   readonly tables=new TableEngine();
 
+  readonly workflows=new Workflows(this.tables);
+  private async localWorkflow(ev:GroupEvent,body:string){
+    const {groupId,topicId}=ev,root=this.group(groupId).rootDir;
+    const key="workflow.v1:"+groupId+":"+topicId;
+    const last=this.store.getSetting<{root:string;body:string;id:number}>(key);
+    const replay=body==="重跑上次流程";
+    const query=replay?(last?.root===root?last.body:""):body;
+    const steps=compileWorkflow(query);
+    const lookup=/^对比任务引用 \S+ 和 \S+[，,]查 T-\d+[。]?$/.test(body);
+    if(!steps&&!lookup&&!replay&&!body.startsWith("执行流程："))return false;
+    const current=()=>{
+      if(this.closed)return false;
+      const g=this.store.getGroup(groupId),t=this.store.getTopic(topicId);
+      const msg=this.store.getEvent(ev.id)?.payload as MessagePayload|undefined;
+      return !!g&&g.rootDir===root&&!g.frozen&&!g.requireFullSpec&&g.foldedSpecVersion===undefined&&g.status==="active"&&t?.groupId===groupId&&!t.memberIds&&!t.discussionId&&
+        !!msg&&!msg.recalledAt&&msg.text===body&&!this.store.importantRules(groupId).text.trim()&&!coreRules(g.teamNotes,topicId).length;
+    };
+    try{
+      if(lookup){
+        const evidence=await this.workflows.reference(groupId,root,body);
+        if(!evidence)throw Error();
+        if(current())this.system(groupId,topicId,evidence);
+        return true;
+      }
+      if(!steps||replay&&(!last||!this.store.getEvent(last.id)||(this.store.getEvent(last.id)?.payload as MessagePayload)?.recalledAt))throw Error();
+      const r=await this.workflows.run(groupId,root,steps);
+      if(!current())return true;
+      const attachments=this.saveAttachments(groupId,[{name:"workflow-"+ev.id+".json",mime:"application/json",data:Buffer.from(r.json)},{name:"report-"+ev.id+".md",mime:"text/markdown",data:Buffer.from(r.md)}]);
+      if(!replay&&(this.store.getSetting<{id:number}>(key)?.id??0)<ev.id)this.store.setSetting(key,{root,body,id:ev.id});
+      this.appendEvent({groupId,topicId,memberId:null,kind:"system",payload:{text:"[本地流程] "+r.summary+"。详见附件。发送“重跑上次流程”可更新。",level:"info",attachments},rootId:ev.id,hops:0});
+    }catch{
+      if(current())this.system(groupId,topicId,!steps&&replay?"当前话题没有可复用的流程。":"本地流程未完成。请检查步骤语法、文件路径、格式或输入版本，未发布部分结果。");
+    }
+    return true;
+  }
   private async localTable(ev:GroupEvent,plan:Plan){
     const {groupId,topicId}=ev,root=this.group(groupId).rootDir;
     const current=()=>{
@@ -1970,8 +2006,9 @@ export class Hub implements HubApi, RunnerHost {
     const topic=this.store.getTopic(topicId)!;
     const g=this.group(groupId);
     if(!saved.length && !topic.memberIds && !topic.discussionId && !g.frozen && g.status==="active" &&
-        !body.includes("@") && body.length<=440 && /spec|规格书|项目规格|项目文件|T-\d+|\.[ct]sv/i.test(body) &&
+        !body.includes("@") && body.length<=440 && /对比文档|任务引用|执行流程：|重跑上次流程|spec|规格书|项目规格|项目文件|T-\d+|\.[ct]sv/i.test(body) &&
         !this.store.importantRules(groupId).text.trim() && !coreRules(g.teamNotes,topicId).length){
+      if(!g.requireFullSpec&&g.foldedSpecVersion===undefined&&/对比文档|任务引用|执行流程：|重跑上次流程/.test(body)&&await this.localWorkflow(ev,body))return ev;
       const calculation=tablePlan(body);
       if(calculation&&!g.requireFullSpec&&g.foldedSpecVersion===undefined){await this.localTable(ev,calculation);return ev;}
       const inspection=auditIntent(body);

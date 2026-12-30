@@ -104,6 +104,7 @@ export const CLI_RETRY_DELAYS_MS = [5_000, 20_000];
 type Checkpoint = NonNullable<MemberState["handoff"]>["checkpoint"];
 
 interface TurnCtx {
+  referenceEvidence?:string;
   network:NetworkProgress;
   reads:ReadLoop;
   stalled?:boolean;
@@ -163,6 +164,7 @@ interface TurnCtx {
 /** 运行器需要 Hub 提供的东西 */
 export interface RunnerHost {
   readonly tables?:TableEngine;
+  readonly workflows?:import("./workflow.js").Workflows;
   checkQueuedReview?(task:Task,current:()=>boolean):Promise<boolean>;
   suggestField?(groupId:string,text:string,source:string):Promise<string>;
   historyBatch(member:Member,topic:string,ids:number[],queries:string[],current:()=>boolean,before?:number):ReturnType<typeof collectHistory>;
@@ -674,6 +676,11 @@ export class MemberRunner {
         const event=this.host.store.getEvent(req.triggerEventId!);
         if(event?.kind==="message" && event.memberId===null && event.groupId===m.groupId && event.topicId===req.topicId && !(event.payload as MessagePayload).recalledAt){
           const original=(event.payload as MessagePayload).text;
+          if(this.host.workflows&&original.startsWith("@"+m.name+" 对比任务引用 ")&&!(event.payload as MessagePayload).attachments?.length){
+            const evidence=await this.host.workflows.reference(m.groupId,ws.cwd,original.slice(m.name.length+2)).catch(()=>undefined);
+            const msg=this.host.store.getEvent(event.id)?.payload as MessagePayload|undefined;
+            if(evidence&&msg?.text===original&&!msg.recalledAt&&this.host.group(m.groupId).rootDir===group.rootDir)calculation=evidence;
+          }
           if(this.host.tables && /\.[ct]sv/i.test(original) && !(event.payload as MessagePayload).attachments?.length){
             const ask=original.startsWith("@"+m.name+" ")?original.slice(m.name.length+2).trimStart():original;
             const plan=tablePlan(ask.split(/[。\r\n]/,1)[0]!);
@@ -783,7 +790,9 @@ export class MemberRunner {
       const shown = checkpoint ? new Set([...digest.ids, checkpoint.eventId]) : digest.ids;
       const taskMemory = target && target.topicId === req.topicId && !target.cancelled && !target.proposed &&
         (fresh || target.id !== this.focusedTask) ? restoreTaskMemory(this.host.store, target, shown, m.id) : "";
-      const reason = req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason;
+      const referenceEvidence=calculation.startsWith("[本地流程]")?calculation:undefined;
+      if(referenceEvidence)calculation="";
+      const reason = (req.hostGuidance?.length ? req.reason + "\n你是主持人：" + req.hostGuidance.join("") : req.reason)+(referenceEvidence?"\n"+referenceEvidence:"");
       const guideTask = target ?? (!codes.size && !req.taskId && tasks.length === 1 && tasks[0]?.status === "doing" ? tasks[0] : undefined);
       const guide = planGuide(this.host.store, group, m, {
         enabled: session.hasGroupTools !== false && !req.quiet,
@@ -818,7 +827,7 @@ export class MemberRunner {
       }
       // 已读位置等这一轮正常跑完再推进：出错重试时还能看到同样的消息
 
-      this.turn = { req, network:new NetworkProgress(), reads:new ReadLoop(), promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, focusedTask: target?.id, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
+      this.turn = { req, referenceEvidence, network:new NetworkProgress(), reads:new ReadLoop(), promptChars: prompt.length, visibleTokens: estimateTokens(prompt), posted: false, postedTexts: [], finals: [], live: "", thinking: "", toolEvents: new Map(), timedOut: false, shown: digest.ids, seenUpTo: latest, ok: false, rolled: !!rolled, focusedTask: target?.id, failed: false, interrupted: false, startedAt: Date.now(), lastActivity: Date.now(), openTools: new Set() };
       this.host.markDelivery(digest.ids, m.id, "working");
       this.runtime.lastError = null;
       let span;
@@ -1129,6 +1138,12 @@ export class MemberRunner {
         this.appendOwn("worklog", { text: last, tail: true }, t.req);
       }
       // 跟已经发到群里的话重复：直接丢掉，不然界面上像又回了一次（SPEC #4）
+    }
+    if(t.ok&&t.referenceEvidence&&replied){
+      const label=t.referenceEvidence.match(/引用分类为(新增|消失|共有|无)/)?.[1];
+      const answer=(t.postedTexts.at(-1)??last??"").trim().replace(/[。！.!]$/,"");
+      if(label&&/^(新增|消失|共有|无)$/.test(answer)&&answer!==label)
+        this.system("成员回答与本轮文件快照不一致。"+t.referenceEvidence,"warn",t.req.topicId);
     }
     // 送达状态：正常跑完算处理了（在群里回没回话分开记），出错或被打断算失败
     this.host.markDelivery(t.shown, m.id, t.ok ? (replied ? "replied" : "done") : "failed");
