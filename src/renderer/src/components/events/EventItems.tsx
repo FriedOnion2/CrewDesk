@@ -413,6 +413,7 @@ export function SystemLine({ ev }: { ev: GroupEvent }) {
       <span className="quiet-ico">{level === "error" ? <IErrorCircle size={14} /> : level === "warn" ? <IAlert size={14} /> : <IInfo size={14} />}</span>
       <div className="quiet-text pre-line">
         {p.text}
+        {p.attachments?.length ? <AttachmentList items={p.attachments} groupId={ev.groupId} /> : null}
         {waiting.length > 0 && (
           <button className="btn xs sys-act" onClick={() => fire("wakeNow", ev.groupId, ev.id)} title={tr("不等了，现在就叫醒它们回应这条 @", "Don't wait; wake them now to answer this @mention")}>
             {tr("现在叫醒", "Wake now")}

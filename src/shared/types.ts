@@ -531,6 +531,7 @@ export interface ApprovalPayload {
   auto?: boolean;
 }
 export interface SystemPayload {
+  attachments?: Attachment[];
   text: string;
   level?: "info" | "warn" | "error";
   /**

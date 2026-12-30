@@ -94,6 +94,46 @@ export class NetworkProgress {
 
 // This is advisory. Matching summaries can be clipped, so never skip an actual read.
 export class ReadLoop {
+  private attempts = new Map<string, number>();
+  private advised = false;
+  executionHint(name: string, input: unknown, ok: boolean, summary: string) {
+    if (this.advised || !input || typeof input !== "object") return;
+    const args = input as Record<string, unknown>;
+    const cmd = args.command;
+    const file = args.path ?? args.file_path;
+    const script =
+      typeof file === "string" && /\.(?:py|r|m?js|cjs|sh|ps1|jl)$/i.test(file);
+    const fail =
+      !ok &&
+      ["shell", "Bash", "run_command", "run_terminal_cmd"].includes(name) &&
+      typeof cmd === "string" &&
+      cmd.trim();
+    const write =
+      ok &&
+      script &&
+      ["Write", "write_file", "write_to_file"].includes(name) &&
+      typeof (args.content ?? args.CodeContent) === "string";
+    const patch =
+      ok &&
+      name === "apply_patch" &&
+      Array.isArray(args.files) &&
+      args.files.length === 1 &&
+      /\.(?:py|r|m?js|cjs|sh|ps1|jl)$/i.test(String(args.files[0]));
+    if (!fail && !write && !patch) return;
+    const key = createHash("sha256")
+      .update(JSON.stringify([name, args, fail ? summary : ""]))
+      .digest("hex");
+    const n = (this.attempts.get(key) ?? 0) + 1;
+    if (this.attempts.size >= 64)
+      this.attempts.delete(this.attempts.keys().next().value!);
+    this.attempts.set(key, n);
+    if (n < (patch ? 3 : 2)) return;
+    this.advised = true;
+    return fail
+      ? "同一命令已多次失败。先查失败原因，避免原样重试。CSV/TSV 可直接用 read_context 的 table 统计，无法继续时说明阻塞。"
+      : "多次写入同一脚本。先核对现有版本，优先复用已有代码或局部修改，必要的修复和验证照常进行。";
+  }
+
   private seen = new Map<string, number>();
   private warned = false;
   clear() {

@@ -79,6 +79,7 @@ import {checkFiles,checkParents,declarations,lookupAssets} from "./assets.js";
 import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
+import {TableEngine,tableCSV,tablePlan,type Plan} from "./table.js";
 import {inspectProject,auditSummary,auditIntent,findings,recommendation} from "./inspect.js";
 import type {Findings,Advice} from "../main/local-triage.js";
 import { directLookup, taskStatus, rankFields } from "./automatic.js";
@@ -380,6 +381,20 @@ export class Hub implements HubApi, RunnerHost {
         return { version: hash, text: source.slice(offset, end), nextOffset: end < source.length ? end : null };
       },
       compactSpec: (who, args) => this.memberCompactSpec(who, args),
+      table:async(who,query)=>{
+        const r=this.runnerOf(who),turn=r.turn,topicId=turn?.req.topicId,root=r.runtime.cwd;
+        const {groupId,id}=r.member;
+        const valid=()=>{
+          const t=topicId?this.topic(topicId):undefined;
+          return !!turn&&r.turn===turn&&!!root&&root===r.runtime.cwd&&t?.groupId===groupId&&(!t.memberIds||t.memberIds.includes(id))&&this.store.getMember(id)?.removed===false;
+        };
+        const plan=tablePlan(query);
+        if(!root||!valid()||!plan||plan.exportCSV)throw Error("仅支持当前工作区只读统计，请核对语法");
+        const result=await this.tables.run(groupId,root,plan);
+        if(!valid())throw Error("会话已变化");
+        if(JSON.stringify(result).length>8000)throw Error("请先用条件缩小范围");
+        return result;
+      },
       assets:(who,paths)=>{
         const r=this.runnerOf(who), turn=r.turn, topicId=turn?.req.topicId;
         if(!turn||!topicId)throw Error("当前话题不可用");
@@ -1858,6 +1873,30 @@ export class Hub implements HubApi, RunnerHost {
     return inspectDirectory(dir.trim());
   }
 
+  readonly tables=new TableEngine();
+
+  private async localTable(ev:GroupEvent,plan:Plan){
+    const {groupId,topicId}=ev,root=this.group(groupId).rootDir;
+    const current=()=>{
+      if(this.closed)return false;
+      const g=this.store.getGroup(groupId),topic=this.store.getTopic(topicId);
+      const message=this.store.getEvent(ev.id)?.payload as MessagePayload|undefined;
+      return !!g&&g.rootDir===root&&!g.frozen&&g.status==="active"&&topic?.groupId===groupId&&!topic.memberIds&&!topic.discussionId&&
+        !!message&&!message.recalledAt&&message.text===(ev.payload as MessagePayload).text&&
+        !this.store.importantRules(groupId).text.trim()&&!coreRules(g.teamNotes,topicId).length;
+    };
+    try{
+      const result=await this.tables.run(groupId,root,plan);
+      if(!current())return;
+      const csv=tableCSV(result);
+      const attachments=plan.exportCSV||result.values.length>12?this.saveAttachments(groupId,[{name:"summary-"+ev.id+".csv",mime:"text/csv",data:Buffer.from(csv)}]):undefined;
+      const text=plan.scalar?result.values[0]![0]!:"[本地统计] "+result.rows+" 行，"+result.values.length+" 组，来源 SHA256 "+result.version.slice(0,12)+"。"+(result.values.length>12?"完整结果见附件。":"\n"+JSON.stringify([result.columns,...result.values]));
+      this.appendEvent({groupId,topicId,memberId:null,kind:"system",payload:{text,level:"info",attachments},rootId:ev.id,hops:0});
+    }catch{
+      if(current())this.routeMessage(ev,[]);
+    }
+  }
+
   private inspections=new Map<string,ReturnType<typeof inspectProject>>();
   private async localInspection(event:GroupEvent,request:NonNullable<ReturnType<typeof auditIntent>>){
     const {groupId,topicId}=event;
@@ -1931,8 +1970,10 @@ export class Hub implements HubApi, RunnerHost {
     const topic=this.store.getTopic(topicId)!;
     const g=this.group(groupId);
     if(!saved.length && !topic.memberIds && !topic.discussionId && !g.frozen && g.status==="active" &&
-        !body.includes("@") && body.length<=280 && /spec|规格书|项目规格|项目文件|T-\d+/i.test(body) &&
+        !body.includes("@") && body.length<=440 && /spec|规格书|项目规格|项目文件|T-\d+|\.[ct]sv/i.test(body) &&
         !this.store.importantRules(groupId).text.trim() && !coreRules(g.teamNotes,topicId).length){
+      const calculation=tablePlan(body);
+      if(calculation&&!g.requireFullSpec&&g.foldedSpecVersion===undefined){await this.localTable(ev,calculation);return ev;}
       const inspection=auditIntent(body);
       if(inspection&&await this.localInspection(ev,inspection))return ev;
       let answer:string|undefined;

@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  table?(who:Identity,query:string):Promise<unknown>;
   assets?(who:Identity,paths:string[]):Promise<unknown>;
   historyBatch?(who:Identity,queries:string[]):Promise<unknown>;
   readScope?(who:Identity):{turn:object;revision:number}|undefined;
@@ -283,7 +284,7 @@ export interface GroupToolDef {
 const inFlight=new WeakMap<object,Map<string,Promise<string>>>();
 function runGroupTool(tool:GroupToolDef,b:GroupBackend,who:Identity,args:Record<string,unknown>){
   const eligible=tool.name==="read_history"||tool.name==="search_history"||
-    (tool.name==="read_context"&&args.queries&&!args.assets&&!args.spec);
+    (tool.name==="read_context"&&args.queries&&!args.assets&&!args.spec&&!args.table);
   const scope=eligible?b.readScope?.(who):undefined;
   if(!scope)return tool.run(b,who,args);
   const key=JSON.stringify([who.memberId,scope.revision,tool.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
@@ -317,7 +318,7 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "post_message",
-    description: "在群里发一条消息。默认发在这次叫醒你的话题里：主线全员都看得到；私聊和限定成员的话题只有里面的人看得到，要发给全员就填 topic:\"主线\"。用于汇报进展、提出问题、请别人配合。mentions 填要 @ 的成员名字。要用户拍板、回答或亲自动手时，mentions 里写「用户」（或正文写 @用户）：会进用户的「等你处理」并弹通知；只在正文里问一句用户很可能看不到。让用户在几个方案里选时，再填 options（2~4 个，每个一句话写清方案和利弊，推荐的标「（推荐）」）：用户那边是按钮，点一下就回给你。",
+    description: "发进展、提问或协作。默认当前话题，私聊/限定话题仅参与者可见，全员可见用 topic:主线。mentions 填成员名。需用户决定、回答或操作时必须 mentions 含「用户」或正文 @用户，才会通知并进入等你处理。决策用 options 给 2~4 个按钮，每项一句写明方案与利弊，可标（推荐）。",
     shape: {
       text: z.string().min(1),
       replyTo: z.number().int().positive().optional().describe("同轮有多个触发消息时，可指定本条回复对应的触发消息编号"),
@@ -360,22 +361,25 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_context",
-    description:"一次批量读取多项独立依据。queries 查当前话题旧用户要求（最新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册。assets 查项目相对路径或文件名、同名候选、来源与版本状态。只读。",
+    description:"批量只读。table 本地计算 CSV/TSV，如「统计 data.csv 的 value 总和」。queries 查本话题旧用户要求（新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册，assets 按相对路径或文件名查同名候选、来源和版本。",
     shape: {
+      table:z.string().trim().min(1).max(440).optional(),
       assets:z.array(z.string().trim().min(1).max(480)).min(1).max(6).optional(),
       queries:z.array(z.string().trim().min(1).max(120)).min(1).max(4).optional(),
       spec:z.array(z.string().trim().min(1).max(120)).min(1).max(2).optional(),
       section:z.enum(guideSections).optional(),
     },
-    run:async(b,who,{queries,spec,section,assets}:{assets?:string[];queries?:string[];spec?:string[];section?:GuideSection})=>{
-      if(!queries&&!spec&&!section&&!assets)throw Error("请提供 queries、spec、assets 或 section");
+    run:async(b,who,{queries,spec,section,assets,table}:{table?:string;assets?:string[];queries?:string[];spec?:string[];section?:GuideSection})=>{
+      if(table&&!b.table)throw Error("当前环境不支持表格统计");
+      if(!queries&&!spec&&!section&&!assets&&!table)throw Error("请提供 queries、spec、assets 或 section");
       if(assets&&!b.assets)throw Error("当前环境不支持成果查询");
       if(queries&&!b.historyBatch)throw Error("当前环境不支持批量历史");
       if(spec&&!b.readSpec)throw Error("当前环境没有 SPEC");
       const files=assets?await b.assets!(who,assets):undefined;
       const history=queries?await b.historyBatch!(who,queries):undefined;
       const matches=spec?await Promise.all([...new Set(spec)].map(async query=>({query,result:await b.readSpec!(who,0,undefined,query)}))):undefined;
-      return JSON.stringify({assets:files,history,spec:matches,guide:section?memberGuide(section):undefined});
+      const calculated=table?await b.table!(who,table):undefined;
+      return JSON.stringify({table:calculated,assets:files,history,spec:matches,guide:section?memberGuide(section):undefined});
     },
   },
   {
