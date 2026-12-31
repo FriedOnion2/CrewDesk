@@ -1,6 +1,6 @@
 {
   "name": "ai-workgroup",
-  "version": "0.1.69",
+  "version": "0.1.70",
   "private": true,
   "description": "把本机的 Claude Code、Codex、Antigravity 拉进一个群里分工、讨论、交付",
   "type": "module",
@@ -9,11 +9,13 @@
   },
   "scripts": {
     "dev": "electron-vite dev",
-    "build": "electron-vite build && node build/updater.mjs",
+    "build": "electron-vite build && node build/replay.mjs && node build/updater.mjs",
     "start": "electron-vite preview",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
     "test": "node --import tsx --test test/*.test.ts",
     "m0": "tsx src/m0/run.ts",
+    "dist:signed": "pwsh.exe -NoProfile -File scripts/windows-sign.ps1",
+    "verify:signed": "pwsh.exe -NoProfile -File scripts/windows-sign.ps1 -VerifyOnly",
     "dist": "npm run build && electron-builder --win"
   },
   "dependencies": {
@@ -38,6 +40,7 @@
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "esbuild": "0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tsx": "4.23.15",

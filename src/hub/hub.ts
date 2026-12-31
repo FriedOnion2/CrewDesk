@@ -148,7 +148,8 @@ export interface HubOptions {
   researchTransport?:typeof import("./research.js").runReach;
   confirmBackground?:(details:string)=>Promise<boolean>;
   confirmRules?: (group: string, before: string, after: string) => Promise<boolean>;
-  saveFigure?:(f:import("../shared/figure.js").FigureExport)=>Promise<boolean>;
+  pickPanels?:()=>Promise<string[]>;
+  saveFigure?:(f:import("../shared/figure.js").FigureExport,verify:()=>Promise<void>)=>Promise<boolean>;
   exportRules?: (text: string) => Promise<boolean>;
   /** 用系统程序打开文件，或在文件夹里显示（Electron 的 shell）；不给就不能从界面打开附件 */
   openPath?: (path: string, reveal: boolean) => Promise<void>;
@@ -1838,9 +1839,15 @@ export class Hub implements HubApi, RunnerHost {
     return this.store.importantRules(groupId);
   }
 
+  async pickPanels(){return this.opts.pickPanels?.()??[]}
   async saveFigure(f:import("../shared/figure.js").FigureExport){
     if(!this.opts.saveFigure)throw Error("桌面导出不可用");
-    return this.opts.saveFigure(f);
+    return this.opts.saveFigure(f,async()=>{
+      if(!f.sources?.length)return;
+      if(!f.group||f.sources.length>6)throw Error("图源无效");
+      const {verifySources}=await import("./volcano.js");
+      await verifySources(f.sources,this.fileRoots(f.group));
+    });
   }
   async volcano(groupId:string,path:string,fold:number,alpha:number){
     const {volcanoFile}=await import("./volcano.js");

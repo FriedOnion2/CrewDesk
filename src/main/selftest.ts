@@ -8,7 +8,7 @@ import {Background} from "../hub/background.js";
 import {Store} from "../hub/store.js";
 import { bundledBge } from "../hub/bge-worker.js";
 import { localEmbedder } from "../hub/memory-search.js";
-import { nativeTheme, type BrowserWindow } from "electron";
+import { app, nativeTheme, BrowserWindow } from "electron";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -123,7 +123,40 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       await js("document.querySelector('[data-paper]')?.click()");
       await sleep(500);await click("读取全表绘图");await sleep(650);
       await shot("3-volcano");
-      for(const ext of ["svg","pdf","png"]){
+      const seconds=Math.min(86400,Number(process.env.AIWG_SOAK_SECONDS??0));
+      if(seconds>0){
+        const start=Date.now(),stats:unknown[]=[];
+        const baseline=BrowserWindow.getAllWindows().length;
+        for(let round=0;Date.now()-start<seconds*1000;round++){
+          await click("读取全表绘图");
+          for(let n=0;n<100&&!await js("!!document.querySelector('[data-export=pdf]:enabled')");n++)await sleep(100);
+          await js("document.querySelector('[data-export=pdf]').click()");
+          for(let n=0;n<150&&!await js("!!document.querySelector('.paper-figure [role=status]')");n++)await sleep(100);
+          if(!await js("!!document.querySelector('.paper-figure [role=status]')")||BrowserWindow.getAllWindows().length!==baseline)throw Error("PDF soak failed");
+          await js(`window.aiwg.call("getSnapshot",${JSON.stringify(group.id)}).then(s=>s.topics.length)`);
+          if(round%5===0){
+            stats.push({round,elapsed:Date.now()-start,windows:baseline,heap:process.memoryUsage().heapUsed,rss:process.memoryUsage().rss,
+              privateKB:app.getAppMetrics().reduce((n,p)=>n+(p.memory.privateBytes??0),0)});
+            writeFileSync(join(outDir,"soak.json"),JSON.stringify(stats));
+          }
+          await sleep(1500);
+        }
+        log.push({step:"soak",ok:true,elapsed:Date.now()-start});
+      }
+      const second=rows.map(row=>row.replaceAll(",","\t"));
+      second.push("B\t-1.25\t0.001");
+      const b=join(projectDir,"second.tsv");
+      writeFileSync(b,second.join("\n"),{flag:"wx"});
+      await click("添加面板");await sleep(600);
+      await click("核对图源");await sleep(500);
+      log.push({step:"figure-check",ok:await js("document.querySelector('.figure-check')?.textContent.includes('一致 2')")});
+      await shot("3-panels");
+      writeFileSync(b,second.join("\n")+"\nextra\t1\t0.08");
+      await js("document.querySelector('[data-export=svg]').click()");
+      await sleep(650);
+      log.push({step:"figure-stale",ok:!existsSync(join(outDir,"figure.svg"))&&await js("document.querySelector('.paper-figure [role=alert]')?.textContent.includes('已变化')")});
+      writeFileSync(b,second.join("\n"));
+      for(const ext of ["svg","pdf","png","cjs"]){
         await js(`document.querySelector('[data-export=${ext}]')?.click()`);
         for(let i=0;i<100&&!existsSync(join(outDir,"figure."+ext));i++)await sleep(100);
         await sleep(250);
@@ -133,7 +166,7 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       if(existsSync(join(outDir,"figure.svg"))){
         await showFile("diagram.html","<html><body>"+readFileSync(join(outDir,"figure.svg"),"utf8")+"</body></html>");
         await js("document.querySelector('[data-paper]')?.click()");await sleep(500);
-        log.push({step:"diagram-inline",ok:await js("!!document.querySelector('.paper-canvas img')?.naturalWidth")});
+        log.push({step:"diagram-inline",ok:await js("!!document.querySelector('.paper-canvas img')?.naturalWidth && !document.querySelector('.paper-figure select:not([aria-label])')")});
         await esc();await sleep(300);
       }
       if(process.env.AIWG_DIAGRAM_SAMPLE){

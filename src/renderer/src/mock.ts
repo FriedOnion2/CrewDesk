@@ -779,6 +779,7 @@ class MockHub implements HubApi {
   }
   async getImportantRules() { return { revision: 0, text: "", updatedAt: 0 }; }
   async saveImportantRules(): Promise<null> { throw new Error("请在群匠桌面端确认规则"); }
+  async pickPanels(){return []}
   async saveFigure(){return false}
   async volcano():Promise<never>{throw Error("Desktop only")}
   async exportImportantRules() { return false; }

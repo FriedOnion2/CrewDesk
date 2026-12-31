@@ -32,7 +32,7 @@
 | | |
 |---|---|
 | **群和成员** | 建群向导：选目录 → 拉人 → 写目标 → 选派活方式。成员默认叫「公司名-模型」（如 `Anthropic-Opus`、`OpenAI-Astra`、`DeepSeek-Chat`），可以改。成员卡上能改模型、强度、角色、权限，能打断、移出、存为名片下次直接拉 |
-| **[论文图](docs/figures.md)** | 在文件预览里查看 Diagram Design 静态图，从差异表绘制火山图，按版宽导出 SVG、PDF 或 300/600 dpi PNG。 |
+| **[论文图](docs/figures.md)** | 预览 Diagram Design 静态图，从差异表绘制火山图，[组图、核验图源与导出复现脚本](docs/quality.md)，按版宽导出 SVG、PDF 或 300/600 dpi PNG。 |
 | **[团队调研](docs/research.md)** | 协作 → 技能中心 → agent-reach → 团队调研。支持 PubMed 与 Europe PMC 官方检索、双库引用核验、公开网页和 GitHub 仓库检索。同话题复用来源和分段摘录，成员新联网请求在桌面逐次确认。 |
 | **[共享知识图谱](docs/graph.md)** | 协作 → 知识图谱。Graphify 在本地解析代码和 Markdown。可查函数、文件、上下游和有向路径，按文件内容复用，分配给支持群工具的成员后可按需查询。 |
 | **[技能中心](docs/skills.md)** | 在「协作 → 技能中心」查看本机用户技能和状态。按群分给角色，成员可单独指定或排除。支持群工具的成员按需分段读技能，SKILL.md 变化后需重新确认。 |

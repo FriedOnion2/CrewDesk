@@ -34,7 +34,7 @@ When you code with several AIs at once, you usually end up copy-pasting between 
 | | |
 |---|---|
 | **Groups and members** | New-group wizard: pick a folder → add members → write the goal → choose how work is assigned. Members are named "Vendor-Model" by default (e.g. `Anthropic-Opus`, `OpenAI-Astra`, `DeepSeek-Chat`) and can be renamed. On a member card you can change the model, effort, roles and permissions, interrupt or remove the member, or save it as a member card to add again next time |
-| **[Publication figures](docs/figures.md)** | Preview static Diagram Design figures, plot differential expression tables locally, and export SVG, PDF or 300/600 dpi PNG at print width. |
+| **[Publication figures](docs/figures.md)** | Preview static Diagram Design figures, [assemble panels, verify sources and reproduce plots](docs/quality.md), and export SVG, PDF or 300/600 dpi PNG at print width. |
 | **[Team research](docs/research.md)** | Collaboration → Skills → agent-reach → Team research. Search PubMed, Europe PMC, public sites and GitHub. Cross-check citation metadata. Share excerpts within a topic. New network requests by members require desktop approval. |
 | **[Shared project graph](docs/graph.md)** | Collaboration → Graph. Use local Graphify to index code and Markdown, inspect symbols, incoming and outgoing relationships, and directed paths. Assign Graphify to members with group tools to share matching snapshots. |
 | **[Skill center](docs/skills.md)** | Open Collaboration → Skills to scan local user skills, check availability and assign by group, role or individual member. Members with group tools can request one page at a time. Changes to SKILL.md require confirmation before further reads. This does not restrict native CLI access. |

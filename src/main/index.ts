@@ -27,7 +27,7 @@ const METHODS = [
   "lastPrompt",
   "getImportantRules",
   "saveImportantRules",
-  "saveFigure","volcano","exportImportantRules",
+  "pickPanels","saveFigure","volcano","exportImportantRules",
   "setSpecFold",
   "specSnapshot",
   "restoreSpec",
@@ -392,9 +392,15 @@ async function main(): Promise<void> {
       });
       return result.response === 1;
     },
-    saveFigure: async f => {
+    pickPanels:async()=>{
+      if(!win)return [];
+      if(process.env.AIWG_SELFTEST_OUT&&process.env.AIWG_TEST_FIGURE==="1")return [join(DATA_DIR,"selftest-project","second.tsv")];
+      const files=await dialog.showOpenDialog(win,{properties:["openFile","multiSelections"],filters:[{name:"SVG / CSV / TSV",extensions:["svg","csv","tsv"]}]});
+      return files.canceled?[]:files.filePaths;
+    },
+    saveFigure: async (f,verify) => {
       if(!win)return false;
-      return (await import("./figure.js")).saveFigure(win,f);
+      return (await import("./figure.js")).saveFigure(win,f,verify);
     },
     exportRules: async text => {
       if (!win) return false;
@@ -451,7 +457,7 @@ async function main(): Promise<void> {
   });
 
   ipcMain.handle("aiwg:call", async (_e, method: string, args: unknown[]) => {
-    if ((method==="saveFigure"||method.endsWith("ImportantRules")) && (!win || _e.senderFrame !== win.webContents.mainFrame))
+    if ((method==="pickPanels"||method==="saveFigure"||method.endsWith("ImportantRules")) && (!win || _e.senderFrame !== win.webContents.mainFrame))
       throw new Error("RULES.md is only accessible from the main window");
     if (!hub) throw new Error(tr("Hub 还没启动", "The hub hasn't started yet"));
     if (!ALLOWED.has(method)) throw new Error(tr(`不允许调用 ${method}`, `Calling ${method} is not allowed`));
