@@ -785,6 +785,7 @@ class MockHub implements HubApi {
   async specSnapshot() { return ""; }
   async restoreSpec() { throw new Error("请在桌面版还原 SPEC"); }
   async scanSkills() { return []; }
+  async topicResearch():Promise<never> { throw Error("请使用桌面版"); }
   async projectGraph():Promise<null> { throw Error("请使用桌面版"); }
   async assignSkill() { throw Error("请使用桌面版"); }
   async usageReport(): Promise<UsageReport> {

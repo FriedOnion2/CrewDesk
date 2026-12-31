@@ -861,6 +861,7 @@ export interface BackgroundJob {
 }
 export interface HubApi {
   scanSkills(): Promise<import("./skills.js").SkillInfo[]>;
+  topicResearch(groupId:string,topicId:string,input:string,refresh?:boolean):Promise<import("./research.js").ResearchResult>;
   projectGraph(groupId:string, action:import("./graph.js").GraphAction, query?:string):Promise<import("./graph.js").GraphResult|null>;
   assignSkill(groupId:string, id:string, rule:import("./skills.js").SkillRule|null): Promise<void>;
   startBackground(groupId:string,input:BackgroundInput):Promise<string>;

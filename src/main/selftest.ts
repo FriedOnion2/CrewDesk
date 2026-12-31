@@ -189,6 +189,30 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       await sleep(200);
       log.push({step:"skillRemoval",ok:await js<boolean>("!document.querySelector('.skill-save button:not(.primary)')")});
     }
+    if(process.env.AIWG_TEST_REACH==="1"){
+      await js("Array.from(document.querySelectorAll('.skills-list button')).find(e=>e.querySelector('strong')?.textContent==='agent-reach')?.click()");
+      await sleep(180);
+      await click("团队调研 →");
+      await sleep(500);
+      const ready=await js<boolean>("!!document.querySelector('.reach-panel form')");
+      log.push({step:"researchOpen",ok:ready});
+      if(ready){
+        await js(`(()=>{const m=document.querySelector('.reach-panel select'); m.value='repo'; m.dispatchEvent(new Event('change',{bubbles:true}));
+          const q=document.querySelector('.reach-panel input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(q,'quarto-dev/quarto-cli');
+          q.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+        await sleep(200);
+        await js("document.querySelector('.reach-panel form button').click()");
+        for(let i=0;i<280&&!await js<boolean>("!!document.querySelector('.reach-url,.reach-panel [role=alert]')");i++)await sleep(100);
+        const ok=await js<boolean>("document.querySelector('.reach-url')?.textContent==='https://github.com/quarto-dev/quarto-cli'");
+        log.push({step:"researchPublic",ok});
+        if(ok){
+          await js("document.querySelector('.reach-panel form button').click()");
+          await sleep(350);
+          log.push({step:"researchReuse",ok:await js<boolean>("document.querySelector('.reach-status')?.textContent.includes('缓存命中')")});
+        }
+        await shot("3-research");
+      }
+    }
     if(savedHome===undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME=savedHome;
     if(process.env.AIWG_TEST_GRAPH==="1" && !process.env.AIWG_SELFTEST_PROJECT){

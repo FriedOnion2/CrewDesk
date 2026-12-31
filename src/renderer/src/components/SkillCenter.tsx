@@ -1,5 +1,5 @@
 import "../skills.css";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import type { GroupSnapshot } from "../../../shared/types.js";
 import { applies, type SkillInfo, type SkillRule } from "../../../shared/skills.js";
 import { tr } from "../../../shared/i18n.js";
@@ -7,6 +7,7 @@ import { hub } from "../actions";
 import { useApp } from "../store";
 import { roleLabel, roleName } from "../util";
 
+const ResearchPanel=lazy(()=>import("./ResearchPanel"));
 const research: Record<string,string[]> = {
   "Codex/graphify":["bio-pipeline","architect"],
   "Agents/agent-reach":["researcher"],
@@ -76,6 +77,7 @@ export function SkillCenter({snap,initial=""}:{snap:GroupSnapshot;initial?:strin
 }
 
 function SkillEditor({snap,item,rule}:{snap:GroupSnapshot;item:SkillInfo;rule?:SkillRule}) {
+  const [researchOpen,openResearch]=useState(false);
   const roles=useApp(s=>s.roles);
   const members=snap.members.filter(m=>!m.removed);
   const [draft,set]=useState<SkillRule>({id:item.id,name:item.name,version:item.version,hash:item.hash,
@@ -92,9 +94,12 @@ function SkillEditor({snap,item,rule}:{snap:GroupSnapshot;item:SkillInfo;rule?:S
     try {await hub("assignSkill",snap.group.id,item.id,clear?null:draft);fail("");}
     catch(e){fail(String(e));} finally {wait(false);}
   }
+  if(researchOpen)return <Suspense fallback={<span>…</span>}><ResearchPanel snap={snap} back={()=>openResearch(false)}/></Suspense>;
   return <section className="skill-editor">
     <div className="skill-details">
-    <h3>{item.name}</h3>
+    <div className="team-row"><h3>{item.name}</h3>
+      {item.name==="agent-reach"&&<button className="btn sm" onClick={()=>openResearch(true)}>{tr("团队调研","Team research")} →</button>}
+    </div>
     <div className="hint">{item.id} {item.version} {item.hash && " · #"+item.hash.slice(0,10)} · {labels[item.status]} {item.command && " · "+item.command}</div>
     {item.description && <p>{item.description}</p>}
     {changed && <p className="skill-warn">{tr("正文已变化，暂停读取。原版本","Reading paused. Previous version")} {rule.version} #{rule.hash.slice(0,10)}</p>}

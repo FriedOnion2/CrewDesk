@@ -31,7 +31,7 @@ const METHODS = [
   "setSpecFold",
   "specSnapshot",
   "restoreSpec",
-  "usageReport", "scanSkills", "assignSkill", "projectGraph",
+  "usageReport", "scanSkills", "assignSkill", "projectGraph", "topicResearch",
   "loadEarlier",
   "searchEvents",
   "updateGroup",
@@ -366,6 +366,13 @@ async function main(): Promise<void> {
     get bge(){return pack.runtime;},
     prioritize:facts=>pack.prioritize(facts),
     dbPath: join(DATA_DIR, "hub.db"),
+    confirmResearch: async detail=>{
+      if(!win||win.isDestroyed())return false;
+      const result=await dialog.showMessageBox(win,{type:"question",title:tr("公开调研","Public research"),
+        message:tr("允许这次公开检索？请确认内容不含样本、患者或未公开项目信息。","Send this query? Check for confidential data first."),
+        detail,buttons:[tr("取消","Cancel"),tr("仅本次允许","Allow once")],defaultId:0,cancelId:0,noLink:true});
+      return result.response===1;
+    },
     confirmBackground: async detail=>{
       if(!win||win.isDestroyed())return false;
       const result=await dialog.showMessageBox(win,{type:"warning",title:tr("后台计算","Background job"),

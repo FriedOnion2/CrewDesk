@@ -25,10 +25,12 @@ const box: SecretBox = {
   decrypt: (c) => Buffer.from([...Buffer.from(c, "base64")].map((b) => b ^ 0x5a)).toString("utf8"),
 };
 
-async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
+async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier,
+  research:Pick<import("../src/hub/hub.js").HubOptions,"confirmResearch"|"researchTransport">={}) {
   process.env.AIWG_WORKSPACES ??= tmp("awg-api-ws-");
   const dataDir = tmp("awg-api-db-");
   const hub = new Hub({
+    ...research,
     dbPath: join(dataDir, "hub.db"),
     adapters: [],
     modelsFile: join(tmp("awg-api-models-"), "models.json"),
@@ -57,6 +59,60 @@ async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
   const memberId = snap.members[0]!.id;
   return { hub, events, updates, view, root, group, topicId, memberId, dataDir };
 }
+
+test("团队调研：同话题只联一次网，拒绝外发、撤权及跨话题读取均生效",{skip:process.env.AIWG_TEST_REACH!=="1"},async()=>{
+  const llm=new FakeLlm({key:KEY,models:"none"});
+  await llm.listen();
+  const approvals:string[]=[];
+  let calls=0;
+  const {hub,group,memberId,view,topicId,events,dataDir}=await setupHub(llm,"openai","readonly",{
+    confirmResearch:async details=>{approvals.push(details);return !details.includes("forbidden")},
+    researchTransport:async req=>{
+      calls++;
+      assert.equal(req.backend,"github-api");
+      return {ok:true,backend:"github-api",items:[{title:"Quarto",url:"https://github.com/quarto-dev/quarto-cli",text:"source-only-483"}]};
+    },
+  });
+  const prior=process.env.CODEX_HOME;
+  try{
+    process.env.CODEX_HOME=dataDir;
+    const folder=join(dataDir,"skills","agent-reach");
+    mkdirSync(folder,{recursive:true});
+    const skill=join(folder,"SKILL.md");
+    writeFileSync(skill,"---\nname: agent-reach\ndescription: public\n---\nPRIVATE_BODY");
+    const peer=await hub.addMember(group.id,{providerId:view.id,name:"Peer",model:"m-1",effort:"medium",roleIds:["advisor"],roleExtra:"",permissionTier:"readonly"});
+    const info=(await hub.scanSkills()).find(i=>i.id==="Codex/agent-reach")!;
+    const rule={...info,roles:["advisor"],members:[],exclude:[]};
+    await hub.assignSkill(group.id,info.id,rule);
+    const other=await hub.createTopic(group.id,"restricted",[memberId]);
+    const ask=async(name:string,q:string,answer:string)=>{
+      llm.script.push({tools:[{name:"read_context",args:{research:q}}]},{text:answer});
+      await hub.sendMessage(group.id,topicId,"@"+name+" 查公开资料");
+      await waitFor(()=>events.some(e=>e.kind==="message"&&(e.payload as MessagePayload).text===answer),8000,answer);
+      return lastToolResults(llm.chats.at(-1)!.body).at(-1)!.content;
+    };
+    const input="repo:quarto-dev/quarto-cli";
+    assert.match(await ask("Api",input,"来源一"),/source-only-483/);
+    assert.doesNotMatch(JSON.stringify(llm.chats[0]!.body),/source-only-483|PRIVATE_BODY/);
+    assert.match(await ask("Peer",input,"来源二"),/source-only-483/);
+    assert.equal(approvals.length,1);
+    assert.equal(calls,1);
+    assert.ok(approvals[0]!.includes("quarto-dev/quarto-cli"));
+    assert.equal((await hub.topicResearch(group.id,other.id,"list")).items.length,0);
+    assert.doesNotMatch(await ask("Api","github:forbidden","拒绝外发"),/source-only-483/);
+    assert.equal(approvals.length,2);
+    await hub.assignSkill(group.id,info.id,{...rule,exclude:[peer.id]});
+    assert.doesNotMatch(await ask("Peer",input,"已排除"),/source-only-483/);
+    writeFileSync(skill,"changed");
+    assert.doesNotMatch(await ask("Api",input,"版本变化"),/source-only-483/);
+    assert.equal(calls,1);
+    await hub.topicResearch(group.id,topicId,"clear");
+    assert.equal((await hub.topicResearch(group.id,topicId,"list")).items.length,0);
+  }finally{
+    if(prior===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=prior;
+    await hub.close();await llm.close();
+  }
+});
 
 test("共享图谱：两名 API 成员复用同一索引，个人排除与版本变化阻止读取",{skip:process.env.AIWG_TEST_GRAPH!=="1"},async()=>{
   const llm=new FakeLlm({key:KEY,models:"none"});

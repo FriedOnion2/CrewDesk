@@ -15,6 +15,14 @@
 .skill-member { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .skill-member select { width:auto; }
 .skill-save { max-height:120px; overflow:auto; background:var(--surface); border-top:1px solid var(--line); padding:8px 16px 12px; display:grid; gap:6px; }
+.reach-panel { min-width:0; padding:14px; overflow:auto; overflow-wrap:anywhere; display:grid; align-content:start; gap:10px; }
+.reach-panel section { display:grid; justify-items:start; gap:5px; border-top:1px solid var(--line); padding:10px 0 0; }
+.reach-panel small { line-height:1.5; }
+.reach-panel select { width:auto; max-width:100%; }
+.reach-panel [role=alert] { color:var(--danger); }
+.reach-panel summary { cursor:pointer; color:var(--accent); }
+.reach-panel p,.reach-url { user-select:text; }
+.reach-url { font-size:var(--fs-sm); color:var(--ink-2); }
 @media (max-width:600px) {
   .skills-grid { grid-template-columns:1fr; grid-template-rows:100px 1fr; height:60vh; }
   .skills-list { border-bottom:1px solid var(--line); }

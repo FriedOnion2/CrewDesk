@@ -24,7 +24,9 @@ export function applies(rule: SkillRule, member: { id: string; roleIds: string[]
 export function skillHint(rules: SkillRule[] | undefined, member: Parameters<typeof applies>[1],graphEnabled=false) {
   const names = rules?.filter(r => applies(r, member)).map(r => r.name);
   const graph=graphEnabled&&names?.includes("graphify");
-  const other=names?.filter(name=>!graph||name!=="graphify");
+  const reach=names?.includes("agent-reach");
+  const other=names?.filter(name=>(!graph||name!=="graphify")&&name!=="agent-reach");
   return (graph?'项目关系用 read_context(graph="符号或路径")，核对源码。':"")+
+    (reach?'公开调研单用 read_context(research="list")，可填 papers:词/web:词/github:词/repo:作者/仓库/#编号:页。勿发私密数据。':"")+
     (other?.length ? `[可选技能] ${other.join(",")}，按需 member_guide(skill="名称",page=1)。` : "");
 }

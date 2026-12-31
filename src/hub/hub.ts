@@ -1,7 +1,9 @@
 import { TeamGraphs } from "./graph.js";
 import { graphText, type GraphAction } from "../shared/graph.js";
 import { applies } from "../shared/skills.js";
-import { verifyGraphSkill, readSkill, scanSkills, validateSkill } from "./skills.js";
+import { TeamResearch } from "./research.js";
+import { researchText } from "../shared/research.js";
+import { verifyToolSkill, readSkill, scanSkills, validateSkill } from "./skills.js";
 import type { SkillRule } from "../shared/skills.js";
 import {requestPlan} from "./compute-plan.js";
 import {Background} from "./background.js";
@@ -142,6 +144,8 @@ export interface HubOptions {
   /** 手动模型表的位置，默认 ~/.ai-workgroup/models.json */
   modelsFile?: string;
   pickDirectory?: () => Promise<string | null>;
+  confirmResearch?:(details:string)=>Promise<boolean>;
+  researchTransport?:typeof import("./research.js").runReach;
   confirmBackground?:(details:string)=>Promise<boolean>;
   confirmRules?: (group: string, before: string, after: string) => Promise<boolean>;
   exportRules?: (text: string) => Promise<boolean>;
@@ -348,16 +352,40 @@ export class Hub implements HubApi, RunnerHost {
   private readonly watched: ProviderAdapter[] = [];
   private readonly apiStore: ApiProviderStore;
 
+  private readonly research:TeamResearch;
   private readonly graphs:TeamGraphs;
   private readonly background:Background;
   constructor(private readonly opts: HubOptions) {
     this.store = new Store(opts.dbPath);
+    this.research=new TeamResearch(this.store,opts.researchTransport);
     this.graphs=new TeamGraphs(join(dirname(resolve(opts.dbPath)),"team-graphs"));
     this.background=new Background(this.store,join(dirname(resolve(opts.dbPath)),"jobs"),
       j=>this.system(j.groupId,j.topicId,"[后台] "+j.title+" · "+j.status+(j.code!=null?" · exit "+j.code:""),["failed","timeout","unknown"].includes(j.status)?"warn":"info"),
       (jobs,done)=>this.backgroundWake(jobs,done));
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
+      research:async(who,input)=>{
+        const runner=this.runnerOf(who),turn=runner.turn;
+        if(!turn)throw Error("当前没有活动任务");
+        const {groupId,id}=runner.member,topicId=turn.req.topicId;
+        const rule=this.group(groupId).skillRules?.find(r=>r.name==="agent-reach");
+        if(!rule)throw Error("请先给成员分配 Agent-Reach");
+        const allowed=async()=>{
+          await verifyToolSkill(rule,"agent-reach");
+          if(this.closed||runner.turn!==turn)return false;
+          const group=this.group(groupId),topic=this.topic(topicId),m=this.store.getMember(id);
+          return !!(group.status==="active"&&!group.frozen&&m&&!m.removed&&m.groupId===groupId&&
+            topic?.groupId===groupId&&(!topic.memberIds||topic.memberIds.includes(id))&&
+            group.skillRules?.some(s=>s.id===rule.id&&s.name===rule.name&&s.hash===rule.hash&&applies(s,m)));
+        };
+        const result=await this.research.read(groupId,topicId,input,allowed,async detail=>{
+          const context=[this.group(groupId).name,this.topic(topicId)?.name,runner.member.name]
+            .map(x=>String(x).replace(/[\r\n]/g," ").slice(0,48)).join(" / ");
+          return await this.opts.confirmResearch?.(detail+"\n\n"+context)??false;
+        });
+        if(!await allowed())throw Error("调研权限已变化");
+        return researchText(result);
+      },
       graph:async(who,query)=>{
         const runner=this.runnerOf(who), turn=runner.turn, root=runner.runtime.cwd;
         const {groupId,id}=runner.member;
@@ -371,9 +399,9 @@ export class Hub implements HubApi, RunnerHost {
             g.skillRules?.some(s=>s.id===rule.id&&s.hash===rule.hash&&s.name==="graphify"&&applies(s,m)));
         };
         if(!rule||!root||!valid())throw Error("本群未启用图谱或当前成员未获分配");
-        await verifyGraphSkill(rule);
+        await verifyToolSkill(rule,"graphify");
         const result=await this.graphs.run(groupId,root,query,valid);
-        await verifyGraphSkill(rule);
+        await verifyToolSkill(rule,"graphify");
         if(!valid())throw Error("图谱授权已变化");
         return graphText(result);
       },
@@ -728,6 +756,7 @@ export class Hub implements HubApi, RunnerHost {
   private closed=false;
   async close(): Promise<void> {
     this.closed=true;
+    this.research.close();
     this.graphs.close();
     this.background.close();
     for (const r of this.runners.values()) r.prepareShutdown();
@@ -1718,6 +1747,22 @@ export class Hub implements HubApi, RunnerHost {
       : tr("已恢复发送 SPEC 全文", "Sending the full SPEC again"));
   }
 
+  async topicResearch(groupId:string,topicId:string,input:string,refresh=false){
+    const allowed=async()=>{
+      if(this.closed)return false;
+      const group=this.group(groupId);
+      return group.status==="active"&&this.topic(topicId)?.groupId===groupId&&
+        (!group.frozen||input==="list"||input==="clear"||input.startsWith("#"));
+    };
+    if(!await allowed())throw Error("话题不存在或本群已冻结");
+    if(input==="clear"){
+      this.research.clear(groupId,topicId);
+      return {items:[],cached:false,omitted:0};
+    }
+    // A desktop search is explicitly submitted by the user. Members always take the approval path above.
+    return this.research.read(groupId,topicId,input,allowed,async()=>true,refresh);
+  }
+
   async projectGraph(groupId:string,action:GraphAction,query="") {
     const group=this.group(groupId);
     if(group.status!=="active"||!["enable","refresh","query","disable"].includes(action))throw Error("无效图谱请求");
@@ -1960,6 +2005,7 @@ export class Hub implements HubApi, RunnerHost {
     const next: Group = { ...g, graphEnabled:false, status: "archived" };
     this.store.saveGroup(next);
     this.emit({ type: "group", group: next });
+    this.research.clear(groupId);
     await this.graphs.clear(groupId);
   }
 
