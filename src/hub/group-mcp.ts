@@ -370,7 +370,7 @@ export const GROUP_TOOLS: GroupToolDef[] = [
     name: "read_context",
     description:"批量只读。graph 查符号、文件#符号、in:入边、out:出边、A->B。table 本地计算 CSV/TSV，如「统计 data.csv 的 value 总和」。queries 查本话题旧用户要求（新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册，assets 按相对路径或文件名查同名候选、来源和版本。",
     shape: {
-      research:z.string().trim().min(1).max(200).optional(),
+      research:z.string().trim().min(1).max(520).optional(),
       graph:z.string().trim().min(1).max(160).optional(),
       table:z.string().trim().min(1).max(440).optional(),
       assets:z.array(z.string().trim().min(1).max(480)).min(1).max(6).optional(),

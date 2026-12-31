@@ -27,6 +27,7 @@ export function SkillCenter({snap,initial=""}:{snap:GroupSnapshot;initial?:strin
   const [items,setItems]=useState<SkillInfo[]>([]);
   const [loading,setLoading]=useState(true);
   const [revision,refresh]=useState(0);
+  const [library,setLibrary]=useState(false);
   const [query,search]=useState(initial);
   const [filter,selectFilter]=useState("all");
   const [id,select]=useState("");
@@ -55,10 +56,12 @@ export function SkillCenter({snap,initial=""}:{snap:GroupSnapshot;initial?:strin
   const visible=rows.filter(x=>(filter==="all" || (filter==="assigned"?rule(x):issue(x))) &&
     (x.id+" "+x.name+" "+x.description).toLowerCase().includes(query.trim().toLowerCase()));
   const selected=visible.find(x=>x.id===id)??visible[0];
+  if(library)return <Suspense fallback={<span>…</span>}><ResearchPanel snap={snap} back={()=>setLibrary(false)}/></Suspense>;
   return <div className="skills">
     <div className="team-row">
       <input type="search" aria-label={tr("搜索技能","Search skills")} value={query} onChange={e=>search(e.target.value)}
         placeholder={tr("搜索名称、用途或来源","Find by name, use or source")}/>
+      {!loading&&!rows.some(x=>x.name==="agent-reach")&&<button className="btn sm" onClick={()=>setLibrary(true)}>{tr("文献检索","Literature")}</button>}
       {filters.map(([key,label,n])=><button key={key} className="btn sm" aria-pressed={filter===key}
         onClick={()=>selectFilter(key)}>{label} {n}</button>)}
       <button className="btn sm" disabled={loading} onClick={()=>refresh(v=>v+1)}>{loading?tr("检测中…","Scanning…"):tr("重新检测","Refresh")}</button>

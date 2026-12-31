@@ -211,6 +211,20 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
           log.push({step:"researchReuse",ok:await js<boolean>("document.querySelector('.reach-status')?.textContent.includes('缓存命中')")});
         }
         await shot("3-research");
+        if(process.env.AIWG_TEST_LITERATURE==="1"){
+          for(const [mode,term,expected] of [["pubmed","26978244[uid]","Erratum in"],["epmc","EXT_ID:26978244 AND SRC:MED","PMC4792175"],["verify","26978244","两库 PMID"],["verify","10.1038/sdata.2016.18 | Incorrect title","输入题名不符"]] as const){
+            await js(`(()=>{const m=document.querySelector('.reach-panel select');m.value='${mode}';m.dispatchEvent(new Event('change',{bubbles:true}));
+              const q=document.querySelector('.reach-panel input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(q,${JSON.stringify(term)});
+              q.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+            await sleep(180);
+            await js("document.querySelector('.reach-panel form button').click()");
+            await sleep(180);
+            for(let i=0;i<260&&await js<boolean>("!!document.querySelector('.reach-panel [role=status]')");i++)await sleep(100);
+            const body=await js<string>("document.querySelector('.reach-panel').innerText");
+            log.push({step:"literature-"+expected,ok:body.includes(expected)&&body.includes("26978244")});
+            if(term==="26978244")await shot("3-literature");
+          }
+        }
       }
     }
     if(savedHome===undefined) delete process.env.CODEX_HOME;

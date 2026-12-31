@@ -1,3 +1,4 @@
+import {literature,reference} from "./literature.js";
 import {createHash} from "node:crypto";
 import {execFile} from "node:child_process";
 import {access,mkdtemp,rm} from "node:fs/promises";
@@ -14,12 +15,16 @@ const tidy=(s:unknown,n:number)=>typeof s==="string"?s.replace(/[\u0000-\u001f\u
 const ttl=12*3600*1000;
 
 export function researchRequest(input:string):Request {
-  const m=/^(papers|web|github|repo):(.+)$/u.exec(input);
-  if(!m)throw Error("请用 papers:检索词、web:检索词、github:关键词 或 repo:作者/仓库");
+  const m=/^(pubmed|epmc|verify|papers|web|github|repo):(.+)$/u.exec(input);
+  if(!m)throw Error("请用 pubmed:词、epmc:词、verify:PMID或DOI、web:检索词、github:关键词 或 repo:作者/仓库");
   const mode=m[1] as ResearchMode, term=m[2]!.trim().replace(/ +/g," ");
-  if(!term||term.length>180||/\p{Cf}/u.test(term)||term.startsWith("-")||tidy(term,180)!==term||
+  const limit=["pubmed","epmc","verify"].includes(mode)?512:180;
+  if(!term||term.length>limit||/\p{Cf}/u.test(term)||term.startsWith("-")||tidy(term,limit)!==term||
     /(?:[\\@]|:\/\/|(?:^|\s)(?:[A-Za-z]:|\/|~\/)|\b(?:bearer|password|api[_-]?key|access[_-]?token)\b|gh[pousr]_|sk-[A-Za-z0-9]{12})/i.test(term))
     throw Error("请使用简短的公开检索词，勿含文件路径、账号、凭据或隐私信息");
+  if(mode==="verify")reference(term);
+  if(["pubmed","epmc","verify"].includes(mode))
+    return {mode,term,backend:mode==="verify"?"PubMed + Europe PMC":mode==="pubmed"?"PubMed":"Europe PMC",args:[]};
   if(mode==="repo"&&!/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9._-]{0,99}$/i.test(term))
     throw Error("仓库格式为 owner/repo");
   const gh=mode==="repo"||mode==="github";
@@ -102,7 +107,7 @@ export class TeamResearch {
   private pending=new Map<string,{group:string;topic:string;abort:AbortController;job:Promise<Entry>}>();
   private closed=false;
   private retryAt=new Map<string,number>();
-  constructor(private store:Pick<Store,"getSetting"|"setSetting">,private invoke=runReach,private now=Date.now){}
+  constructor(private store:Pick<Store,"getSetting"|"setSetting">,private invoke=runReach,private now=Date.now,private papers=literature){}
   private key(group:string){return "reach.v1:"+group}
   private entries(group:string){
     const all=this.store.getSetting<Entry[]>(this.key(group))??[];
@@ -124,7 +129,7 @@ export class TeamResearch {
       if(this.closed||signal?.aborted||!await allowed()||this.closed||signal?.aborted)throw Error("话题或调研授权已变化");
     };
     await check();
-    if(typeof input!=="string"||input.length>200)throw Error("无效检索");
+    if(typeof input!=="string"||input.length>520)throw Error("无效检索");
     const list=this.entries(group).filter(e=>e.topic===topic);
     if(input==="list"){
       const unique=new Map<string,Citation>();
@@ -150,8 +155,15 @@ export class TeamResearch {
       if(this.pending.size>=3)throw Error("调研请求较多，请稍后再试");
       const abort=new AbortController();
       const job=(async()=>{
-        if(!await confirm(`${req.backend==="exa"?"Exa":"GitHub API"} · ${req.mode}\n${req.term}`))throw Error("已取消外发");
+        if(!await confirm(`${req.backend==="exa"?"Exa":req.backend==="github-api"?"GitHub API":req.backend} · ${req.mode}\n${req.mode==="verify"?reference(req.term).id:req.term}`))throw Error("已取消外发");
         await check(abort.signal);
+        if(!req.args.length){
+          const result=await this.papers(req.mode,req.term,this.now(),abort.signal);
+          await check(abort.signal);
+          const entry={topic,key,at:this.now(),...result};
+          this.save(group,entry);
+          return entry;
+        }
         const raw=await this.invoke(req,abort.signal);
         await check(abort.signal);
         const at=this.now();
