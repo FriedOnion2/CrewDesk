@@ -800,7 +800,7 @@ export class MemberRunner {
         review: req.review, assigned: !!req.taskId && target?.ownerId===m.id,
         text: triggerText || req.reason, task: guideTask, topicId:req.topicId,
       });
-      const skills = session.hasGroupTools !== false && !req.quiet ? skillHint(group.skillRules,m) : "";
+      const skills = session.hasGroupTools !== false && !req.quiet ? skillHint(group.skillRules,m,group.graphEnabled) : "";
       const prompt = buildWakePrompt({
         boundCodexRules:m.providerId==="codex" && session.systemRole!==undefined && (sessionResult==="active"||sessionResult==="new") && !handoff && !rolled,
         guidance:skills ? (guide?.text ?? "[群匠] ") + skills : guide?.text,

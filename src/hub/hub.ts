@@ -1,4 +1,7 @@
-import { readSkill, scanSkills, validateSkill } from "./skills.js";
+import { TeamGraphs } from "./graph.js";
+import { graphText, type GraphAction } from "../shared/graph.js";
+import { applies } from "../shared/skills.js";
+import { verifyGraphSkill, readSkill, scanSkills, validateSkill } from "./skills.js";
 import type { SkillRule } from "../shared/skills.js";
 import {requestPlan} from "./compute-plan.js";
 import {Background} from "./background.js";
@@ -345,14 +348,35 @@ export class Hub implements HubApi, RunnerHost {
   private readonly watched: ProviderAdapter[] = [];
   private readonly apiStore: ApiProviderStore;
 
+  private readonly graphs:TeamGraphs;
   private readonly background:Background;
   constructor(private readonly opts: HubOptions) {
     this.store = new Store(opts.dbPath);
+    this.graphs=new TeamGraphs(join(dirname(resolve(opts.dbPath)),"team-graphs"));
     this.background=new Background(this.store,join(dirname(resolve(opts.dbPath)),"jobs"),
       j=>this.system(j.groupId,j.topicId,"[后台] "+j.title+" · "+j.status+(j.code!=null?" · exit "+j.code:""),["failed","timeout","unknown"].includes(j.status)?"warn":"info"),
       (jobs,done)=>this.backgroundWake(jobs,done));
     // 成员经群聊 MCP 调用的工具：和界面的同名方法（updateTask/createTask）含义不同，单独包一层
     const backend: GroupBackend = {
+      graph:async(who,query)=>{
+        const runner=this.runnerOf(who), turn=runner.turn, root=runner.runtime.cwd;
+        const {groupId,id}=runner.member;
+        const group=this.group(groupId);
+        const rule=group.skillRules?.find(s=>s.name==="graphify");
+        const valid=()=>{
+          if(this.closed||!rule||!turn||runner.turn!==turn||!root||root!==runner.runtime.cwd)return false;
+          const g=this.group(groupId), m=this.store.getMember(id), t=this.topic(turn.req.topicId);
+          return !!(g.graphEnabled&&g.status==="active"&&!g.frozen&&g.rootDir===group.rootDir&&
+            m&&!m.removed&&m.groupId===groupId&&t?.groupId===groupId&&(!t.memberIds||t.memberIds.includes(id))&&
+            g.skillRules?.some(s=>s.id===rule.id&&s.hash===rule.hash&&s.name==="graphify"&&applies(s,m)));
+        };
+        if(!rule||!root||!valid())throw Error("本群未启用图谱或当前成员未获分配");
+        await verifyGraphSkill(rule);
+        const result=await this.graphs.run(groupId,root,query,valid);
+        await verifyGraphSkill(rule);
+        if(!valid())throw Error("图谱授权已变化");
+        return graphText(result);
+      },
       readSkill: (who,name,page) => readSkill(()=>{
         const runner=this.runnerOf(who);
         if (!runner.turn) throw Error("当前没有活动任务");
@@ -704,6 +728,7 @@ export class Hub implements HubApi, RunnerHost {
   private closed=false;
   async close(): Promise<void> {
     this.closed=true;
+    this.graphs.close();
     this.background.close();
     for (const r of this.runners.values()) r.prepareShutdown();
     this.watcher.stop();
@@ -1693,6 +1718,33 @@ export class Hub implements HubApi, RunnerHost {
       : tr("已恢复发送 SPEC 全文", "Sending the full SPEC again"));
   }
 
+  async projectGraph(groupId:string,action:GraphAction,query="") {
+    const group=this.group(groupId);
+    if(group.status!=="active"||!["enable","refresh","query","disable"].includes(action))throw Error("无效图谱请求");
+    const set=(enabled:boolean)=>{
+      const updated={...this.group(groupId),graphEnabled:enabled};
+      this.store.saveGroup(updated);
+      this.clearPrompts(groupId);
+      this.emit({type:"group",group:updated});
+    };
+    if(action==="disable") {
+      set(false);
+      await this.graphs.clear(groupId);
+      return null;
+    }
+    const valid=()=>{
+      if(this.closed)return false;
+      const g=this.group(groupId);
+      return g.status==="active"&&!g.frozen&&g.rootDir===group.rootDir&&
+        (action==="enable"?g.graphEnabled===group.graphEnabled:!!g.graphEnabled);
+    };
+    if(!valid())throw Error("请先解除冻结并开启本群图谱");
+    const result=await this.graphs.run(groupId,group.rootDir,query,valid);
+    if(!valid())throw Error("项目状态已变化");
+    if(action==="enable")set(true);
+    return result;
+  }
+
   async scanSkills() { return scanSkills(); }
 
   async assignSkill(groupId:string,id:string,rule:SkillRule|null) {
@@ -1794,7 +1846,7 @@ export class Hub implements HubApi, RunnerHost {
       if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi) throw new Error(tr(`${what}要在 ${lo.toLocaleString("en-US")} 到 ${hi.toLocaleString("en-US")} 之间`, `${what} must be between ${lo.toLocaleString("en-US")} and ${hi.toLocaleString("en-US")}`));
       return Math.round(v);
     };
-    const next: Group = { ...g, ...patch, skillRules:g.skillRules, foldedSpecVersion: patch.requireFullSpec ? undefined : g.foldedSpecVersion };
+    const next: Group = { ...g, ...patch, skillRules:g.skillRules, graphEnabled:g.graphEnabled, foldedSpecVersion: patch.requireFullSpec ? undefined : g.foldedSpecVersion };
     if (patch.teamNotes !== undefined) {
       if (!Array.isArray(patch.teamNotes) || patch.teamNotes.length > 40) throw new Error(tr("每群最多 40 条记忆", "A group can have at most 40 memory entries"));
       const ids = new Set<string>();
@@ -1905,9 +1957,10 @@ export class Hub implements HubApi, RunnerHost {
       this.mcp.revokeToken(r.token);
       this.runners.delete(m.id);
     }
-    const next: Group = { ...g, status: "archived" };
+    const next: Group = { ...g, graphEnabled:false, status: "archived" };
     this.store.saveGroup(next);
     this.emit({ type: "group", group: next });
+    await this.graphs.clear(groupId);
   }
 
   async pickDirectory(): Promise<string | null> {

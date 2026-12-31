@@ -22,11 +22,11 @@ const labels = {
   assigned:tr("已分配","Assigned"),
 };
 
-export function SkillCenter({snap}:{snap:GroupSnapshot}) {
+export function SkillCenter({snap,initial=""}:{snap:GroupSnapshot;initial?:string}) {
   const [items,setItems]=useState<SkillInfo[]>([]);
   const [loading,setLoading]=useState(true);
   const [revision,refresh]=useState(0);
-  const [query,search]=useState("");
+  const [query,search]=useState(initial);
   const [filter,selectFilter]=useState("all");
   const [id,select]=useState("");
   const [error,fail]=useState("");

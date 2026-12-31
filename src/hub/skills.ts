@@ -101,6 +101,12 @@ export async function validateSkill(rule:SkillRule, members:Target[], roles:stri
   return {id:info.id,name:info.name,hash:info.hash,version:info.version,roles:check(rule.roles,roles),members:include,exclude};
 }
 
+export async function verifyGraphSkill(rule:SkillRule) {
+  const {info}=await lookup(rule.id,skillRoots());
+  if(info.name!=="graphify"||info.status!=="ready"||info.hash!==rule.hash)
+    throw Error("请在技能中心核对 Graphify 版本及依赖");
+}
+
 export async function readSkill(get:()=>{rules?:SkillRule[];member:Target}, name:string,page:number,roots=skillRoots()) {
   function current() {
     const {rules,member}=get();

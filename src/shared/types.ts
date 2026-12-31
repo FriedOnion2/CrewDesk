@@ -122,6 +122,7 @@ export interface UsageReport {
 
 /** 群 = 项目 */
 export interface Group {
+  graphEnabled?: boolean;
   skillRules?: import("./skills.js").SkillRule[];
   id: string;
   name: string;
@@ -860,6 +861,7 @@ export interface BackgroundJob {
 }
 export interface HubApi {
   scanSkills(): Promise<import("./skills.js").SkillInfo[]>;
+  projectGraph(groupId:string, action:import("./graph.js").GraphAction, query?:string):Promise<import("./graph.js").GraphResult|null>;
   assignSkill(groupId:string, id:string, rule:import("./skills.js").SkillRule|null): Promise<void>;
   startBackground(groupId:string,input:BackgroundInput):Promise<string>;
   backgroundJobs(groupId:string):Promise<BackgroundJob[]>;

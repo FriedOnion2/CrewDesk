@@ -58,6 +58,48 @@ async function setupHub(llm: FakeLlm, kind: ApiKind, tier: PermissionTier) {
   return { hub, events, updates, view, root, group, topicId, memberId, dataDir };
 }
 
+test("共享图谱：两名 API 成员复用同一索引，个人排除与版本变化阻止读取",{skip:process.env.AIWG_TEST_GRAPH!=="1"},async()=>{
+  const llm=new FakeLlm({key:KEY,models:"none"});
+  await llm.listen();
+  const {hub,root,view,group,topicId,events,dataDir}=await setupHub(llm,"openai","readonly");
+  const prior=process.env.CODEX_HOME;
+  try{
+    process.env.CODEX_HOME=dataDir;
+    const folder=join(dataDir,"skills","graphify");
+    mkdirSync(folder,{recursive:true});
+    const skill=join(folder,"SKILL.md");
+    writeFileSync(skill,"---\nname: graphify\ndescription: test\n---\nPRIVATE_BODY");
+    writeFileSync(join(root,"report.R"),"validate_rows <- function(x) x\nbuild_summary <- function(x) validate_rows(x)\n");
+    const b=await hub.addMember(group.id,{providerId:view.id,name:"Peer",model:"m-1",effort:"medium",roleIds:["advisor"],roleExtra:"",permissionTier:"readonly"});
+    const info=(await hub.scanSkills()).find(i=>i.id==="Codex/graphify")!;
+    const rule={...info,roles:["advisor"],members:[],exclude:[]};
+    await hub.assignSkill(group.id,info.id,rule);
+    await assert.rejects(hub.projectGraph(group.id,"query","build_summary"));
+    const first=await hub.projectGraph(group.id,"enable");
+    assert.ok(first?.nodes);
+    async function ask(name:string,answer:string){
+      llm.script.push({tools:[{name:"read_context",args:{graph:"validate_rows"}}]},{text:answer});
+      await hub.sendMessage(group.id,topicId,"@"+name+" 查询函数关系");
+      await waitFor(()=>events.some(e=>e.kind==="message"&&(e.payload as MessagePayload).text===answer),10000,answer);
+      return lastToolResults(llm.chats.at(-1)!.body).at(-1)!.content;
+    }
+    assert.match(await ask("Api","甲完成"),/build_summary/);
+    assert.doesNotMatch(JSON.stringify(llm.chats[0]?.body),/PRIVATE_BODY|build_summary/);
+    assert.match(await ask("Peer","乙完成"),/build_summary/);
+    const metric=await hub.projectGraph(group.id,"refresh");
+    assert.equal(metric?.repeat,1);
+    await hub.assignSkill(group.id,info.id,{...rule,exclude:[b.id]});
+    assert.doesNotMatch(await ask("Peer","排除完成"),/build_summary/);
+    writeFileSync(skill,"updated");
+    assert.doesNotMatch(await ask("Api","变化完成"),/build_summary/);
+    await hub.projectGraph(group.id,"disable");
+    assert.equal((await hub.getSnapshot(group.id)).group.graphEnabled,false);
+  }finally{
+    if(prior===undefined) delete process.env.CODEX_HOME;else process.env.CODEX_HOME=prior;
+    await hub.close();await llm.close();
+  }
+});
+
 test("技能按需交付：唤醒不带正文，角色授权可读，个人排除立即阻止后续读取", async () => {
   const llm = new FakeLlm({key:KEY,models:"none"});
   await llm.listen();

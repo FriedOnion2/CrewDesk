@@ -21,7 +21,10 @@ export function applies(rule: SkillRule, member: { id: string; roleIds: string[]
   return !rule.exclude.includes(member.id) && (rule.members.includes(member.id) ||
     member.roleIds.some(id => rule.roles.includes(id)));
 }
-export function skillHint(rules: SkillRule[] | undefined, member: Parameters<typeof applies>[1]) {
+export function skillHint(rules: SkillRule[] | undefined, member: Parameters<typeof applies>[1],graphEnabled=false) {
   const names = rules?.filter(r => applies(r, member)).map(r => r.name);
-  return names?.length ? `[可选技能] ${names.join(",")}，按需 member_guide(skill="名称",page=1)。` : "";
+  const graph=graphEnabled&&names?.includes("graphify");
+  const other=names?.filter(name=>!graph||name!=="graphify");
+  return (graph?'项目关系用 read_context(graph="符号或路径")，核对源码。':"")+
+    (other?.length ? `[可选技能] ${other.join(",")}，按需 member_guide(skill="名称",page=1)。` : "");
 }

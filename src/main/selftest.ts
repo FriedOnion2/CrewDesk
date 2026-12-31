@@ -191,6 +191,25 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     }
     if(savedHome===undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME=savedHome;
+    if(process.env.AIWG_TEST_GRAPH==="1" && !process.env.AIWG_SELFTEST_PROJECT){
+      writeFileSync(join(projectDir,"demo.R"),"clean_rows <- function(x) x\nrender_report <- function(x) clean_rows(x)\n",{flag:"wx"});
+      writeFileSync(join(projectDir,"notes.md"),"# Report\n",{flag:"wx"});
+      await click("知识图谱");
+      await click("开启并建图");
+      for(let i=0;i<180 && !await js<boolean>("!!document.querySelector('.graph-metrics')");i++)await sleep(100);
+      log.push({step:"graphBuilt",ok:await js<boolean>("!!document.querySelector('.graph-metrics')")});
+      await js(`(()=>{const q=document.querySelector('.project-graph input');if(!q)return;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(q,'in:clean_rows');
+        q.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+      await sleep(150);
+      await click("查关系");
+      for(let i=0;i<80 && !await js<boolean>("!!document.querySelector('.graph-edge')");i++)await sleep(100);
+      log.push({step:"graphCall",ok:await js<boolean>("Array.from(document.querySelectorAll('.graph-edge')).some(e=>e.textContent.includes('render_report')&&e.textContent.includes('demo.R:L2'))")});
+      await shot("3-graph");
+      await click("关闭并清除缓存");
+      await sleep(500);
+      log.push({step:"graphClear",ok:await js<boolean>("!!document.querySelector('.project-graph')&&!document.querySelector('.project-graph form')")});
+    }
     await click("上下文");
     await sleep(300);
     log.push({ step: "teamContext", ok: await js<boolean>("document.querySelector('.team-panel article')?.textContent.includes('附验证步骤') ?? false") });

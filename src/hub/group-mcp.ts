@@ -41,6 +41,7 @@ export interface CreateTaskArgs {
  * 方法返回给成员看的一句话结果；抛错时成员会看到错误信息。
  */
 export interface GroupBackend {
+  graph?(who:Identity,query:string):Promise<string>;
   readSkill?(who:Identity,name:string,page:number):Promise<string>;
   table?(who:Identity,query:string):Promise<unknown>;
   assets?(who:Identity,paths:string[]):Promise<unknown>;
@@ -285,7 +286,7 @@ export interface GroupToolDef {
 const inFlight=new WeakMap<object,Map<string,Promise<string>>>();
 function runGroupTool(tool:GroupToolDef,b:GroupBackend,who:Identity,args:Record<string,unknown>){
   const eligible=tool.name==="read_history"||tool.name==="search_history"||
-    (tool.name==="read_context"&&args.queries&&!args.assets&&!args.spec&&!args.table);
+    (tool.name==="read_context"&&args.queries&&!args.assets&&!args.spec&&!args.table&&!args.graph);
   const scope=eligible?b.readScope?.(who):undefined;
   if(!scope)return tool.run(b,who,args);
   const key=JSON.stringify([who.memberId,scope.revision,tool.name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]);
@@ -366,17 +367,19 @@ export const GROUP_TOOLS: GroupToolDef[] = [
   },
   {
     name: "read_context",
-    description:"批量只读。table 本地计算 CSV/TSV，如「统计 data.csv 的 value 总和」。queries 查本话题旧用户要求（新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册，assets 按相对路径或文件名查同名候选、来源和版本。",
+    description:"批量只读。graph 查符号、文件#符号、in:入边、out:出边、A->B。table 本地计算 CSV/TSV，如「统计 data.csv 的 value 总和」。queries 查本话题旧用户要求（新优先，weak 需核对），spec 查 SPEC 关键词，section 查手册，assets 按相对路径或文件名查同名候选、来源和版本。",
     shape: {
+      graph:z.string().trim().min(1).max(160).optional(),
       table:z.string().trim().min(1).max(440).optional(),
       assets:z.array(z.string().trim().min(1).max(480)).min(1).max(6).optional(),
       queries:z.array(z.string().trim().min(1).max(120)).min(1).max(4).optional(),
       spec:z.array(z.string().trim().min(1).max(120)).min(1).max(2).optional(),
       section:z.enum(guideSections).optional(),
     },
-    run:async(b,who,{queries,spec,section,assets,table}:{table?:string;assets?:string[];queries?:string[];spec?:string[];section?:GuideSection})=>{
+    run:async(b,who,{queries,spec,section,assets,table,graph}:{graph?:string;table?:string;assets?:string[];queries?:string[];spec?:string[];section?:GuideSection})=>{
+      if(graph&&!b.graph)throw Error("当前环境不支持图谱");
       if(table&&!b.table)throw Error("当前环境不支持表格统计");
-      if(!queries&&!spec&&!section&&!assets&&!table)throw Error("请提供 queries、spec、assets 或 section");
+      if(!queries&&!spec&&!section&&!assets&&!table&&!graph)throw Error("请提供 queries、spec、assets 或 section");
       if(assets&&!b.assets)throw Error("当前环境不支持成果查询");
       if(queries&&!b.historyBatch)throw Error("当前环境不支持批量历史");
       if(spec&&!b.readSpec)throw Error("当前环境没有 SPEC");
@@ -384,7 +387,7 @@ export const GROUP_TOOLS: GroupToolDef[] = [
       const history=queries?await b.historyBatch!(who,queries):undefined;
       const matches=spec?await Promise.all([...new Set(spec)].map(async query=>({query,result:await b.readSpec!(who,0,undefined,query)}))):undefined;
       const calculated=table?await b.table!(who,table):undefined;
-      return JSON.stringify({table:calculated,assets:files,history,spec:matches,guide:section?memberGuide(section):undefined});
+      return JSON.stringify({graph:graph?await b.graph!(who,graph):undefined,table:calculated,assets:files,history,spec:matches,guide:section?memberGuide(section):undefined});
     },
   },
   {
