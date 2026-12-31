@@ -870,6 +870,8 @@ export interface HubApi {
   backgroundLog(groupId:string,id:string):Promise<string>;
   getImportantRules(groupId: string): Promise<ImportantRules>;
   saveImportantRules(groupId: string, revision: number, text: string): Promise<ImportantRules | null>;
+  saveFigure(f:import("./figure.js").FigureExport):Promise<boolean>;
+  volcano(groupId:string,path:string,fold:number,alpha:number):Promise<import("./figure.js").Volcano>;
   exportImportantRules(groupId: string): Promise<boolean>;
   // 群
   listGroups(): Promise<Group[]>;

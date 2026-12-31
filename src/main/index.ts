@@ -27,7 +27,7 @@ const METHODS = [
   "lastPrompt",
   "getImportantRules",
   "saveImportantRules",
-  "exportImportantRules",
+  "saveFigure","volcano","exportImportantRules",
   "setSpecFold",
   "specSnapshot",
   "restoreSpec",
@@ -392,6 +392,10 @@ async function main(): Promise<void> {
       });
       return result.response === 1;
     },
+    saveFigure: async f => {
+      if(!win)return false;
+      return (await import("./figure.js")).saveFigure(win,f);
+    },
     exportRules: async text => {
       if (!win) return false;
       const result = await dialog.showSaveDialog(win, { defaultPath: "RULES.md", filters: [{ name: "Markdown", extensions: ["md"] }] });
@@ -447,7 +451,7 @@ async function main(): Promise<void> {
   });
 
   ipcMain.handle("aiwg:call", async (_e, method: string, args: unknown[]) => {
-    if (method.endsWith("ImportantRules") && (!win || _e.senderFrame !== win.webContents.mainFrame))
+    if ((method==="saveFigure"||method.endsWith("ImportantRules")) && (!win || _e.senderFrame !== win.webContents.mainFrame))
       throw new Error("RULES.md is only accessible from the main window");
     if (!hub) throw new Error(tr("Hub 还没启动", "The hub hasn't started yet"));
     if (!ALLOWED.has(method)) throw new Error(tr(`不允许调用 ${method}`, `Calling ${method} is not allowed`));

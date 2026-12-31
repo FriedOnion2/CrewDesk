@@ -106,6 +106,46 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     });
     await sleep(800);
     await shot("3-group");
+    if(process.env.AIWG_TEST_FIGURE==="1"&&!process.env.AIWG_SELFTEST_PROJECT){
+      const rows=["gene,log2FoldChange,padj","M,NA,NA","Z,2.8,0"];
+      let seed=17;
+      const rnd=()=>((seed=seed*16807%2147483647)/2147483647);
+      for(let i=0;i<750;i++){
+        const x=(rnd()+rnd()+rnd()-1.5)*2.6;
+        rows.push(["test"+i,x,10**(-Math.abs(x)*rnd()*3)].join(","));
+      }
+      const showFile=async(name:string,body:string)=>{
+        writeFileSync(join(projectDir,name),body,{flag:"wx"});
+        await js(`window.dispatchEvent(new CustomEvent('aiwg:preview-file',{detail:${JSON.stringify({groupId:group.id,path:name,title:name})}}))`);
+        await sleep(500);
+      };
+      await showFile("synthetic.csv",rows.join("\n"));
+      await js("document.querySelector('[data-paper]')?.click()");
+      await sleep(500);await click("读取全表绘图");await sleep(650);
+      await shot("3-volcano");
+      for(const ext of ["svg","pdf","png"]){
+        await js(`document.querySelector('[data-export=${ext}]')?.click()`);
+        for(let i=0;i<100&&!existsSync(join(outDir,"figure."+ext));i++)await sleep(100);
+        await sleep(250);
+        log.push({step:"figure-"+ext,ok:existsSync(join(outDir,"figure."+ext)),error:await js("document.querySelector('.paper-figure [role=alert]')?.textContent")});
+      }
+      await esc();await sleep(300);
+      if(existsSync(join(outDir,"figure.svg"))){
+        await showFile("diagram.html","<html><body>"+readFileSync(join(outDir,"figure.svg"),"utf8")+"</body></html>");
+        await js("document.querySelector('[data-paper]')?.click()");await sleep(500);
+        log.push({step:"diagram-inline",ok:await js("!!document.querySelector('.paper-canvas img')?.naturalWidth")});
+        await esc();await sleep(300);
+      }
+      if(process.env.AIWG_DIAGRAM_SAMPLE){
+        await showFile("heatmap.html",readFileSync(process.env.AIWG_DIAGRAM_SAMPLE,"utf8"));
+        await js("document.querySelector('[data-paper]')?.click()");await sleep(600);
+        log.push({step:"diagram-design-sample",ok:await js("!!document.querySelector('.paper-canvas img')?.naturalWidth")});
+        await shot("3-diagram");await esc();await sleep(300);
+      }
+      await showFile("blocked.svg",'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>throw 1</script></svg>');
+      log.push({step:"diagram-blocked",ok:await js("!!document.querySelector('.paper-figure [role=alert]')")});
+      await esc();await sleep(300);
+    }
     await click("重要规则");
     await sleep(350);
     log.push({ step: "importantRules", ok: await js<boolean>(`!!document.querySelector('.rules-panel textarea:not(:disabled)') && !!document.querySelector('.rules-panel button.primary:disabled,.rules-panel button.danger:disabled')`) });

@@ -5299,6 +5299,13 @@ select.ctx-limit {
   max-height: 62vh;
   overflow: auto;
 }
+.paper-figure {display:grid;gap:10px;min-width:0}
+.paper-figure .team-row {flex-wrap:wrap}
+.paper-figure .team-row input {width:84px}
+.paper-figure .team-row select {width:auto}
+.paper-figure small {color:var(--muted);overflow-wrap:anywhere}
+.paper-canvas {background:white;max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:6px}
+.paper-canvas img {display:block;margin:auto}
 .fp-image {
   display: flex;
   justify-content: center;

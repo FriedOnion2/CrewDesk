@@ -11,6 +11,7 @@ const ResearchPanel=lazy(()=>import("./ResearchPanel"));
 const research: Record<string,string[]> = {
   "Codex/graphify":["bio-pipeline","architect"],
   "Agents/agent-reach":["researcher"],
+  "Agents/diagram-design":["bio-viz","bio-figure-qa"],
   "Codex/diagram-design-zh":["bio-viz","bio-figure-qa"],
   "Codex/humanizer":["writer"],
   "Codex/technical-writing":["writer","delivery-qa"],
@@ -103,6 +104,7 @@ function SkillEditor({snap,item,rule}:{snap:GroupSnapshot;item:SkillInfo;rule?:S
     <div className="team-row"><h3>{item.name}</h3>
       {item.name==="agent-reach"&&<button className="btn sm" onClick={()=>openResearch(true)}>{tr("团队调研","Team research")} →</button>}
     </div>
+    {/^diagram-design(-zh)?$/.test(item.name)&&<p className="hint">{tr("文件预览内可打开独立 SVG、内嵌 SVG 的 HTML 或差异表，按版宽导出 SVG、PDF 和 PNG。","Preview SVG, HTML with inline SVG or a differential expression table in Files to export at print width.")}</p>}
     <div className="hint">{item.id} {item.version} {item.hash && " · #"+item.hash.slice(0,10)} · {labels[item.status]} {item.command && " · "+item.command}</div>
     {item.description && <p>{item.description}</p>}
     {changed && <p className="skill-warn">{tr("正文已变化，暂停读取。原版本","Reading paused. Previous version")} {rule.version} #{rule.hash.slice(0,10)}</p>}

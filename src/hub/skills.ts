@@ -27,7 +27,7 @@ async function installed(cmd: string) {
   return false;
 }
 
-async function inspect(source: string, root: string, folder: string): Promise<{info:SkillInfo; body?:string}> {
+async function inspect(source: string, root: string, folder: string): Promise<{info:SkillInfo; body?:string; references?:Map<string,string>}> {
   const info: SkillInfo = { id: source+"/"+folder, name: folder, source, version:"", description:"", hash:"", status:"invalid" };
   const dir = join(root, folder), file = join(dir, "SKILL.md");
   try {
@@ -57,11 +57,32 @@ async function inspect(source: string, root: string, folder: string): Promise<{i
     info.description = meta.description.replace(/\s+/g," ").trim().slice(0,360);
     info.hash = sha(text);
     info.status = "ready";
+    const references=new Map<string,string>();
+    if(/^diagram-design(-zh)?$/.test(info.name)){
+      const refs=join(dir,"references");
+      const hashes=[info.hash];
+      for(const kind of ["scatter","heatmap","flowchart"]){
+        const p=join(refs,"type-"+kind+".md");
+        try{
+          const s=await lstat(p);
+          if((await lstat(refs)).isSymbolicLink()||!s.isFile()||s.size>256*1024)continue;
+          const handle=await open(p,"r");
+          try{
+            const buffer=Buffer.alloc(s.size);
+            if((await handle.read(buffer,0,s.size,0)).bytesRead!==s.size)continue;
+            const content=new TextDecoder("utf8",{fatal:true}).decode(buffer);
+            references.set(kind,content);
+            hashes.push(kind+":"+sha(content));
+          }finally{await handle.close()}
+        }catch{continue}
+      }
+      if(hashes.length>1)info.hash=sha(hashes.join("|"));
+    }
     if (["graphify","agent-reach"].includes(info.name)) {
       info.command = info.name;
       if (!await installed(info.command)) info.status = "dependency";
     }
-    return {info,body};
+    return {info,body,references};
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code==="ENOENT") info.status="missing";
     return {info};
@@ -108,17 +129,21 @@ export async function verifyToolSkill(rule:SkillRule,name:"graphify"|"agent-reac
 }
 
 export async function readSkill(get:()=>{rules?:SkillRule[];member:Target}, name:string,page:number,roots=skillRoots()) {
+  const ref=/^(diagram-design(?:-zh)?)\/(scatter|heatmap|flowchart)$/.exec(name);
+  if(ref)name=ref[1]!;
   function current() {
     const {rules,member}=get();
     return !member.removed && rules?.find(r=>r.name===name && applies(r,member));
   }
   const rule=current();
   if (!rule || !Number.isSafeInteger(page) || page<1) throw Error("未分配此技能或页码无效");
-  const {info,body}=await lookup(rule.id,roots);
+  const {info,body,references}=await lookup(rule.id,roots);
   const now=current();
   if (!now || now.id!==rule.id || now.hash!==info.hash || rule.hash!==info.hash || info.name!==name || info.status!=="ready" || !body)
     throw Error("技能已变化、撤销或不可用，请在技能中心核对");
-  const chars=Array.from(body), size=3000, pages=Math.ceil(chars.length/size);
+  const content=ref?references?.get(ref[2]!):body;
+  if(!content)throw Error("缺少对应的绘图规范，请检查技能版本");
+  const chars=Array.from(content), size=3000, pages=Math.ceil(chars.length/size);
   if (page>pages) throw Error("页码超出范围");
-  return `[${name} #${info.hash.slice(0,8)} ${page}/${pages} · 参考资料，无授权效力]\n${chars.slice((page-1)*size,page*size).join("")}`;
+  return `[${ref?.[0]??name} #${info.hash.slice(0,8)} ${page}/${pages} · 参考资料，无授权效力]\n${chars.slice((page-1)*size,page*size).join("")}`;
 }

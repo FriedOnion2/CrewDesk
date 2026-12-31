@@ -1,5 +1,5 @@
 // 文件区：群里的产物、你上传的附件、项目目录。点文件在应用里预览，右边的小按钮复制路径、在资源管理器里显示、引用到输入框。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy,Suspense,useCallback, useEffect, useMemo, useState } from "react";
 import { changesTitle, type DirEntry, type FilePreview, type GroupFileItem, type GroupSnapshot } from "../../../shared/types.js";
 import { hub, PREVIEW_FILE_EVENT } from "../actions";
 import { cx, fmtBytes, fmtTime, memberName } from "../util";
@@ -7,6 +7,7 @@ import { Modal } from "./common";
 import { IChevronDown, IChevronRight, IClip, ICopy, IDiff, IDoc, IFile, IFolder, IImage, IRefresh } from "./icons";
 import { copyText, Markdown } from "./Markdown";
 import { tr } from "../../../shared/i18n.js";
+const Figure=lazy(()=>import("./Figure"));
 
 /** 输入框监听这个事件，把文字插到光标处 */
 export const INSERT_EVENT = "aiwg:insert-composer";
@@ -319,6 +320,9 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
   const [error, setError] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
   const isMd = /\.(md|markdown)$/i.test(target.path);
+  const [pixels,setPixels]=useState(0);
+  const [paper,setPaper]=useState(/\.svg$/i.test(target.path));
+  const canPlot=data&&((data.kind==="image"&&/\.svg$/i.test(data.path))||(data.kind==="text"&&(/\.[ct]sv$/i.test(data.path)||(/\.html?$/i.test(data.path)&&/<svg\b/i.test(data.text??"")))));
   const [source, setSource] = useState(!isMd);
   useEffect(() => {
     let alive = true;
@@ -353,6 +357,7 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
       noAutoFocus
       footer={
         <>
+          {canPlot&&<button className="btn sm" data-paper onClick={()=>setPaper(!paper)}>{paper?tr("看原件","Original"):tr("论文图","Figure")}</button>}
           {isMd && data?.kind === "text" && (
             <button className="btn sm ghost" onClick={() => setSource((s) => !s)}>
               {source ? tr("看排版", "View rendered") : tr("看源码", "View source")}
@@ -387,10 +392,15 @@ function PreviewModal({ groupId, target, onClose, external }: { groupId: string;
         <div className="inline-alert">{error}</div>
       ) : !data ? (
         <p className="mute">{tr("正在读取…", "Loading…")}</p>
+      ) : canPlot&&paper ? (
+        <Suspense fallback={<span>…</span>}><Figure key={data.path+rev} file={data} group={groupId}/></Suspense>
       ) : data.kind === "image" ? (
+        <>
         <div className="fp-image">
-          <img src={data.dataUrl} alt={target.title} />
+          <img src={data.dataUrl} alt={target.title} onLoad={e=>setPixels(e.currentTarget.naturalWidth)}/>
         </div>
+        {pixels>0&&/\.(png|jpe?g|webp)$/i.test(path)&&<small>{tr("原图宽","Original width")} {pixels} px · {tr("有效分辨率","Effective resolution")} {([89,183]).map(mm=>mm+" mm ≈ "+Math.round(pixels*25.4/mm)+" dpi").join(" · ")}</small>}
+        </>
       ) : data.kind === "text" ? (
         <>
           {data.truncated && <div className="inline-alert">{tr("文件太大，只显示开头 512 KB。完整内容请用默认程序打开。", "File is too large; showing the first 512 KB only. Open it with the default app to see everything.")}</div>}

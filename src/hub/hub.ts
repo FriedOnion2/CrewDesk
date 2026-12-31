@@ -148,6 +148,7 @@ export interface HubOptions {
   researchTransport?:typeof import("./research.js").runReach;
   confirmBackground?:(details:string)=>Promise<boolean>;
   confirmRules?: (group: string, before: string, after: string) => Promise<boolean>;
+  saveFigure?:(f:import("../shared/figure.js").FigureExport)=>Promise<boolean>;
   exportRules?: (text: string) => Promise<boolean>;
   /** 用系统程序打开文件，或在文件夹里显示（Electron 的 shell）；不给就不能从界面打开附件 */
   openPath?: (path: string, reveal: boolean) => Promise<void>;
@@ -1835,6 +1836,15 @@ export class Hub implements HubApi, RunnerHost {
   async getImportantRules(groupId: string): Promise<ImportantRules> {
     this.group(groupId);
     return this.store.importantRules(groupId);
+  }
+
+  async saveFigure(f:import("../shared/figure.js").FigureExport){
+    if(!this.opts.saveFigure)throw Error("桌面导出不可用");
+    return this.opts.saveFigure(f);
+  }
+  async volcano(groupId:string,path:string,fold:number,alpha:number){
+    const {volcanoFile}=await import("./volcano.js");
+    return volcanoFile(path,this.fileRoots(groupId),fold,alpha);
   }
 
   async exportImportantRules(groupId: string): Promise<boolean> {
