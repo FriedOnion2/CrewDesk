@@ -157,10 +157,15 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
       log.push({step:"figure-stale",ok:!existsSync(join(outDir,"figure.svg"))&&await js("document.querySelector('.paper-figure [role=alert]')?.textContent.includes('已变化')")});
       writeFileSync(b,second.join("\n"));
       for(const ext of ["svg","pdf","png","cjs"]){
-        await js(`document.querySelector('[data-export=${ext}]')?.click()`);
-        for(let i=0;i<100&&!existsSync(join(outDir,"figure."+ext));i++)await sleep(100);
-        await sleep(250);
-        log.push({step:"figure-"+ext,ok:existsSync(join(outDir,"figure."+ext)),error:await js("document.querySelector('.paper-figure [role=alert]')?.textContent")});
+        const clicked=await js<boolean>(`(()=>{const btn=document.querySelector('[data-export=${ext}]:enabled');btn?.click();return !!btn})()`);
+        const started=Date.now();
+        let saved=false;
+        while(clicked&&Date.now()-started<35000){
+          await sleep(100);
+          saved=await js<boolean>(`!!document.querySelector('.paper-figure [role=status]')?.textContent.startsWith('${ext.toUpperCase()}') && !!document.querySelector('[data-export=${ext}]:enabled')`);
+          if(saved||await js("!!document.querySelector('.paper-figure [role=alert]')"))break;
+        }
+        log.push({step:"figure-"+ext,clicked,waitMs:Date.now()-started,ok:saved&&existsSync(join(outDir,"figure."+ext)),error:await js("document.querySelector('.paper-figure [role=alert]')?.textContent")});
       }
       await esc();await sleep(300);
       if(existsSync(join(outDir,"figure.svg"))){
