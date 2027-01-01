@@ -17,7 +17,7 @@ export async function verifySources(sources:{path:string;hash:string}[],roots:st
   }
 }
 
-export async function volcanoFile(path:string,roots:string[],fold:number,alpha:number){
+export async function volcanoFile(path:string,roots:string[],fold:number,alpha:number,strict=false){
   const real=await resolveAllowed(path,roots);
   if(!/\.[ct]sv$/i.test(real))throw Error("请选择 CSV / TSV");
   const file=await open(real,"r");
@@ -26,6 +26,6 @@ export async function volcanoFile(path:string,roots:string[],fold:number,alpha:n
     if(!s.isFile()||s.size>8*1024*1024)throw Error("限 8 MiB 以内的差异分析表");
     const bytes=Buffer.alloc(s.size);
     if((await file.read(bytes,0,s.size,0)).bytesRead!==s.size)throw Error("请刷新后重试");
-    return volcano(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),/\.tsv$/i.test(real)?"\t":",",fold,alpha);
+    return volcano(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes),/\.tsv$/i.test(real)?"\t":",",fold,alpha,strict);
   }finally{await file.close()}
 }

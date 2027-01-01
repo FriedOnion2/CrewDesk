@@ -34,17 +34,54 @@ const TASK_STATUS: Record<string, string> = {
 };
 
 /** 每轮记录（v0.1.29 起）按任务、按天汇总 */
+function ResourceView({snap,report,refresh}:{snap:GroupSnapshot;report:UsageReport;refresh:()=>void}){
+  const g=snap.group, daily=report.today, cap=g.dailyTokens??0;
+  const [value,setValue]=useState(String(cap));
+  useEffect(()=>setValue(String(cap)),[cap]);
+  const history=report.history??[];
+  const label=(id:string)=>memberName(snap.members,id);
+  return <section className="resource-view">
+    <h3>{tr("今日 Token 预算","Daily token budget")} · {(daily?.used??0).toLocaleString()} / {cap?cap.toLocaleString():tr("不限","Unlimited")}</h3>
+    <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+      {cap>0&&<progress max={cap} value={daily?.used??0}/>}
+      <input aria-label="Daily token budget" type="number" min="0" max="1000000000000" style={{width:145}} value={value} onChange={e=>setValue(e.target.value)}/>
+      <button disabled={!/^\d+$/.test(value)||Number(value)>1e12||Number(value)===cap}
+        onClick={()=>fire("updateGroup",g.id,{dailyTokens:Number(value),deferCheckins:!!Number(value)&&!!g.deferCheckins})}>{tr("保存预算","Save budget")}</button>
+      <label className="check"><input type="checkbox" disabled={!cap} checked={!!cap&&!!g.deferCheckins}
+        onChange={e=>fire("updateGroup",g.id,{deferCheckins:e.target.checked})}/>{tr("用尽后普通定时回访延至次日","Defer routine check-ins when exhausted")}</label>
+    </div>
+    <p className="hint">{tr("0 关闭。按群时区和轮次开始日累计输入与输出，缓存不重复相加。80% 和 100% 提醒，不中断任务或验收。报告不完整轮次","0 disables. Input + output by turn start in group time, cache not added. Alerts at 80% and 100%, no interruption. Incomplete turns")} {daily?.unknown??0} · {g.workTimeZone||tr("本机时区","Local time")}</p>
+    <details><summary>{tr("数据版本与跨成员复用","Data versions and reuse")} · {history.length}</summary>
+      <p className="hint">{tr("最近 160 条。同话题、同版本和条件下，5 分钟内的跨成员查询标为复用候选。点击行查看 SHA-256。","Last 160 observations. Same topic, version and query by different members in five minutes. Expand for SHA-256.")}</p>
+      <button onClick={refresh}>{tr("刷新记录","Refresh")}</button>
+      {history.map((r,i)=><details key={r.at+"-"+i} style={{overflowWrap:"anywhere"}}>
+        <summary>{new Date(r.at).toLocaleString()} · {r.task} {r.path} · {r.previous&&<strong>{tr("变更","Changed")} {r.previous.slice(0,10)} → </strong>}{r.hash.slice(0,10)}
+          {r.repeat&&" · "+tr("可复用","Reuse candidate")+" "+label(r.repeat)}</summary>
+        {r.member&&label(r.member)} · {({table:tr("统计","Table"),plot:tr("绘图","Plot"),input:tr("任务输入","Input"),output:tr("任务输出","Output")})[r.source]} {r.rows!==undefined&&r.rows+tr(" 行"," rows")}<br/>{r.previous&&<>{r.previous} →<br/></>}{r.hash}
+      </details>)}
+    </details>
+  </section>;
+}
+
 function TurnLogView({ snap }: { snap: GroupSnapshot }) {
+  const [revision,setRevision]=useState(0);
   const [report, setReport] = useState<UsageReport | null>(null);
   const turns = snap.runtimes.map((r) => `${r.turns}/${r.state}`).join(",");
+  useEffect(()=>{
+    if(!report?.today)return;
+    const timer=setTimeout(()=>setRevision(n=>n+1),Math.max(1000,report.today.end-Date.now()+100));
+    return ()=>clearTimeout(timer);
+  },[report]);
   const taskChanges = snap.tasks.map((t) => t.updatedAt).join(",");
   useEffect(() => {
     let live = true;
     const timer = setTimeout(() => void hub("usageReport", snap.group.id).then((r) => { if (live) setReport(r); }).catch(() => {}), 150);
     return () => { live = false; clearTimeout(timer); };
-  }, [snap.group.id, turns, taskChanges]);
+  }, [snap.group.id, snap.group.workTimeZone, revision, turns, taskChanges]);
   if (!report) return null;
+  const controls=<ResourceView key={snap.group.id} snap={snap} report={report} refresh={()=>setRevision(n=>n+1)}/>;
   if (!report.since) return <>
+    {controls}
     <h3>{tr("按任务", "By task")}</h3>
     <p className="hint">{tr("每轮记一条用量（v0.1.29 起）。还没有记录，完成一轮后自动更新。", "Usage is recorded per turn (since v0.1.29). No records yet; updates after each turn.")}</p>
   </>;
@@ -58,6 +95,7 @@ function TurnLogView({ snap }: { snap: GroupSnapshot }) {
   const since = new Date(report.since).toLocaleString(locale());
   const onTaskTurns = report.total.turns - report.untasked.turns;
   return <>
+    {controls}
     {!!report.cliCosts?.length && <>
       <h3>{tr("CLI 上下文开销 · 每轮平均", "CLI context · per-turn averages")}</h3>
       <table className="team-table"><thead><tr>
@@ -171,7 +209,7 @@ function UsageView({ snap }: { snap: GroupSnapshot }) {
       {missing > 0 && tr(`其中 ${missing} 轮没有完整用量，合计仅含已上报部分。`, ` ${plural(missing, "turn")} lacked full usage; totals include only what was reported.`)}
     </p>
     <UsageTable rows={[...byReason]} />
-    <TurnLogView snap={snap} />
+    <TurnLogView key={snap.group.id} snap={snap} />
   </>;
 }
 

@@ -1,6 +1,7 @@
 export interface ReplayInput {
   hash:string;
   delimiter:string;
+  strict?:boolean;
   fold:number;
   alpha:number;
 }
@@ -20,7 +21,7 @@ export interface FigureExport {
   group?:string;
   sources?:{path:string;hash:string}[];
 }
-export type Volcano={svg:string;hash:string;missing:number;zeros:number;rows:number};
+export type Volcano={svg:string;hash:string;missing:number;zeros:number;quality:{quoted:number;mismatches:number;unrecognized:number;hasDirection:boolean};rows:number};
 export type Panel={svg:string;box:number[]};
 
 export function layout(panels:Panel[],width:number,columns:number){

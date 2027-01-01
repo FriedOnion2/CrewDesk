@@ -395,6 +395,11 @@ export class Store {
       .run(r.groupId, r.memberId, r.taskId, r.taskVia, r.reason, r.startedAt, r.endedAt, r.outcome, r.input, r.output, r.cached, r.reported ? 1 : 0, r.promptChars, r.tools, r.providerId ?? null, r.approvalMs ?? null, r.queueMs ?? null, r.contextTokens ?? null);
   }
 
+  tokenTotals(groupId:string,start:number,end:number){
+    return this.db.prepare(`SELECT coalesce(sum(input+output),0) used, coalesce(sum(1-reported),0) unknown
+      FROM turn_log WHERE group_id=? AND started_at>=? AND started_at<?`).get(groupId,start,end) as {used:number;unknown:number};
+  }
+
   usageSummary(groupId: string) {
     if (this.recentSummary?.groupId !== groupId) this.recentSummary = { groupId, value: this.queryUsage(groupId) };
     return this.recentSummary.value;

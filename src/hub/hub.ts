@@ -88,6 +88,7 @@ import { collectHistory } from "./context-batch.js";
 import { localEmbedder, searchTaskMemory, ollamaIdentity } from "./memory-search.js";
 import { taskMemory } from "./task-memory.js";
 import {Workflows,compileWorkflow} from "./workflow.js";
+import {dayWindow,overlap,recordData} from "./stewardship.js";
 import {TableEngine,tableCSV,tablePlan,type Plan} from "./table.js";
 import {inspectProject,auditSummary,auditIntent,findings,recommendation} from "./inspect.js";
 import type {Findings,Advice} from "../main/local-triage.js";
@@ -294,6 +295,7 @@ interface ReplyCollect {
 
 /** 存在设置里的定时回来（重启后接着算） */
 interface ScheduledWake {
+  deferred?:boolean;
   untilFile?: string;
   memberId: string;
   topicId: string;
@@ -457,7 +459,8 @@ export class Hub implements HubApi, RunnerHost {
         const result=await this.tables.run(groupId,root,plan);
         if(!valid())throw Error("会话已变化");
         if(JSON.stringify(result).length>8000)throw Error("请先用条件缩小范围");
-        return result;
+        const notice=this.observeTable(groupId,topicId!,id,root,plan,result);
+        return notice?{...result,notice}:result;
       },
       assets:(who,paths)=>{
         const r=this.runnerOf(who), turn=r.turn, topicId=turn?.req.topicId;
@@ -1024,6 +1027,7 @@ export class Hub implements HubApi, RunnerHost {
     return true;
   }
 
+  private readonly approvingPlans=new Set<string>();
   private async compute(groupId:string,topicId:string,file:string,minutes:number,memberId?:string,active:()=>boolean=()=>true,target?:string){
     const root=this.group(groupId).rootDir;
     const valid=()=>{
@@ -1031,7 +1035,13 @@ export class Hub implements HubApi, RunnerHost {
       const g=this.store.getGroup(groupId),t=this.store.getTopic(topicId);
       return g?.rootDir===root&&g.status==="active"&&!g.frozen&&t?.groupId===groupId&&!t.discussionId&&(!t.memberIds||!!memberId&&t.memberIds.includes(memberId));
     };
-    const out=await requestPlan({root,file,target,minutes,groupId,topicId,memberId,valid,dir:join(dirname(resolve(this.opts.dbPath)),"compute"),background:this.background,confirm:this.opts.confirmBackground});
+    const key=JSON.stringify([groupId,topicId,process.platform==="win32"?file.toLowerCase():file]);
+    if(this.approvingPlans.has(key))throw Error("同一计划正在核对或等待审批，请勿重复提交");
+    this.approvingPlans.add(key);
+    let out;
+    try{
+      out=await requestPlan({root,file,target,minutes,groupId,topicId,memberId,valid,dir:join(dirname(resolve(this.opts.dbPath)),"compute"),background:this.background,confirm:this.opts.confirmBackground});
+    }finally{this.approvingPlans.delete(key)}
     const text="[计算计划] "+file+" · "+out.id.slice(0,8)+"，运行目录 "+out.run+"。完成后核对 complete.json 及成果。";
     this.system(groupId,topicId,text);return text;
   }
@@ -1111,6 +1121,18 @@ export class Hub implements HubApi, RunnerHost {
   }
 
   private fireScheduledWake(memberId: string, ready = false): void {
+    const pending=this.loadScheduledWakes()[memberId];
+    const owner=this.runners.get(memberId)?.member;
+    const group=owner&&this.store.getGroup(owner.groupId);
+    if(pending&&!pending.untilFile&&group?.dailyTokens&&group.deferCheckins&&!group.frozen&&group.status==="active"){
+      const {used,end}=this.daily(group);
+      if(used>=group.dailyTokens){
+        const next={...pending,at:end,deferred:true};
+        this.saveScheduledWake(memberId,next);
+        this.armScheduledWake(next);
+        return;
+      }
+    }
     const w = this.clearScheduledWake(memberId);
     const r = this.runners.get(memberId);
     if (!w || !r) return;
@@ -1812,6 +1834,45 @@ export class Hub implements HubApi, RunnerHost {
     this.emit({type:"group",group:next});
   }
 
+  private budgetWindow?:ReturnType<typeof dayWindow>&{zone:string|undefined};
+  private daily(g:Group){
+    const now=Date.now();
+    const zone=g.workTimeZone||Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if(!this.budgetWindow||now<this.budgetWindow.start||now>=this.budgetWindow.end||this.budgetWindow.zone!==zone)
+      this.budgetWindow={...dayWindow(now,zone),zone};
+    const {start,end,day}=this.budgetWindow;
+    return {day,end,...this.store.tokenTotals(g.id,start,end)};
+  }
+  checkBudget(groupId:string){
+    const g=this.group(groupId);
+    if(!g.dailyTokens)return;
+    const {day,used,unknown}=this.daily(g);
+    const level=used>=g.dailyTokens?100:used>=g.dailyTokens*.8?80:0;
+    if(!level)return;
+    const key="budget:"+groupId;
+    const prior=this.store.getSetting<{day:number;limit:number;level:number}>(key);
+    if(prior?.day===day&&prior.limit===g.dailyTokens&&prior.level>=level)return;
+    this.system(groupId,undefined,`今日 Token 预算已达 ${level}%（已记录 ${used.toLocaleString()} / ${g.dailyTokens.toLocaleString()}，${unknown} 轮报告不完整）。`+
+      (level===100&&g.deferCheckins?"普通定时回访将延至次日。":"继续正常工作。"),"warn");
+    this.store.setSetting(key,{day,limit:g.dailyTokens,level});
+  }
+
+  observeTable(group:string,topic:string,member:string,root:string,plan:Plan,result:{version:string;rows:number}){
+    const t=this.store.getTopic(topic);
+    if(!t||t.groupId!==group||t.memberIds||t.discussionId||resolve(root)!==resolve(this.group(group).rootDir))return "";
+    const {previous,repeat}=recordData(this.store,group,{path:plan.path,hash:result.version,rows:result.rows,
+      member:member||undefined,at:Date.now(),source:"table"},topic,plan);
+    return (previous?"源表已变更，旧版 "+previous.slice(0,12)+" 的结果需要复验。":"")+
+      (repeat?"其他成员刚核对过同一版本和条件，优先复用，保留独立复核。":"");
+  }
+
+  private trackChecks(task:Task){
+    const topic=this.store.getTopic(task.topicId);
+    if(!topic||topic.memberIds||topic.discussionId)return;
+    for(const f of task.fileChecks??[])recordData(this.store,task.groupId,{path:f.path.replaceAll("\\","/"),
+      hash:f.sha256,at:Date.now(),source:f.input?"input":"output",task:task.code,member:task.ownerId??undefined});
+  }
+
   async usageReport(groupId: string): Promise<UsageReport> {
     this.group(groupId);
     const { rows, ...summary } = this.store.usageSummary(groupId);
@@ -1831,7 +1892,9 @@ export class Hub implements HubApi, RunnerHost {
     }
     const report = structuredClone(summary);
     for (const p of report.providers) p.label = this.providerViews.get(p.provider)?.label ?? p.provider;
-    return { ...report, untasked, tasks: results };
+    const history=(this.store.getSetting<import("../shared/types.js").DataRecord[]>("dataHistory:"+groupId)??[])
+      .map(({path,hash,previous,source,member,repeat,at,task,rows})=>({path,hash,previous,source,member,repeat,at,task,rows}));
+    return { ...report, untasked, tasks: results,history,today:this.daily(this.group(groupId)) };
   }
 
   async getImportantRules(groupId: string): Promise<ImportantRules> {
@@ -1849,9 +1912,14 @@ export class Hub implements HubApi, RunnerHost {
       await verifySources(f.sources,this.fileRoots(f.group));
     });
   }
-  async volcano(groupId:string,path:string,fold:number,alpha:number){
+  async volcano(groupId:string,path:string,fold:number,alpha:number,strict=false){
     const {volcanoFile}=await import("./volcano.js");
-    return volcanoFile(path,this.fileRoots(groupId),fold,alpha);
+    const root=this.group(groupId).rootDir;
+    const plot=await volcanoFile(path,this.fileRoots(groupId),fold,alpha,strict);
+    const name=relative(root,path).replaceAll("\\","/");
+    if(!name.startsWith("..")&&!/^[A-Za-z]:/.test(name)&&this.group(groupId).rootDir===root)
+      recordData(this.store,groupId,{path:name,hash:plot.hash,at:Date.now(),source:"plot",rows:plot.rows});
+    return plot;
   }
 
   async exportImportantRules(groupId: string): Promise<boolean> {
@@ -1894,13 +1962,15 @@ export class Hub implements HubApi, RunnerHost {
   async updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "dailyTokens" | "deferCheckins" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group> {
     const g = this.group(groupId);
     if (patch.autoApprove && g.frozen) throw new Error(tr("群冻结中，先解除冻结再打开自动通过", "The group is frozen. Unfreeze it before turning on auto-approve"));
     if ("sessionPolicy" in patch && !["smart", "isolated", "fresh"].includes(patch.sessionPolicy!)) throw new Error(tr("续接策略无效", "Invalid resume policy"));
     if ("checkpointRenewal" in patch && typeof patch.checkpointRenewal !== "boolean") throw Error(tr("检查点续做设置无效","Invalid checkpoint renewal setting"));
+    if("dailyTokens" in patch&&(!Number.isSafeInteger(patch.dailyTokens)||patch.dailyTokens!<0||patch.dailyTokens!>1e12))throw Error("每日预算应为 0 至一万亿的整数");
+    if("deferCheckins" in patch&&typeof patch.deferCheckins!=="boolean")throw Error("回访设置无效");
     if ("localTaskSearch" in patch && typeof patch.localTaskSearch !== "boolean") throw new Error(tr("本地检索设置无效", "Invalid local retrieval setting"));
     if ("requireFullSpec" in patch && typeof patch.requireFullSpec !== "boolean") throw new Error(tr("SPEC 设置无效", "Invalid SPEC setting"));
     if ("specCompact" in patch && !["auto", "suggest", "off"].includes(patch.specCompact!)) throw new Error(tr("SPEC 压缩方式无效", "Invalid SPEC compaction mode"));
@@ -1966,6 +2036,15 @@ export class Hub implements HubApi, RunnerHost {
     if (patch.turnTimeoutMin !== undefined) next.turnTimeoutMin = Math.max(1, Math.round(patch.turnTimeoutMin));
     if (patch.hostMemberId !== undefined && patch.hostMemberId !== null) this.member(patch.hostMemberId);
     this.store.saveGroup(next);
+    if("dailyTokens" in patch||"deferCheckins" in patch||"workTimeZone" in patch){
+      this.checkBudget(groupId);
+      for(const w of Object.values(this.loadScheduledWakes())){
+        if(!w.deferred||this.store.getMember(w.memberId)?.groupId!==groupId)continue;
+        const resumed={...w,at:Date.now(),deferred:false};
+        this.saveScheduledWake(w.memberId,resumed);
+        this.armScheduledWake(resumed);
+      }
+    }
     if (patch.coordinateWrites === false && g.coordinateWrites) this.writes.releaseGroup(groupId);
     if (patch.dispatchMode || patch.requireFullSpec !== undefined || patch.specCompact || patch.specLimit !== undefined) this.specSized.delete(groupId);
     if (patch.teamNotes) this.clearPrompts(groupId);
@@ -2085,12 +2164,16 @@ export class Hub implements HubApi, RunnerHost {
     try{
       const result=await this.tables.run(groupId,root,plan);
       if(!current())return;
+      const notice=this.observeTable(groupId,topicId,"",root,plan,result);
       const csv=tableCSV(result);
       const attachments=plan.exportCSV||result.values.length>12?this.saveAttachments(groupId,[{name:"summary-"+ev.id+".csv",mime:"text/csv",data:Buffer.from(csv)}]):undefined;
       const text=plan.scalar?result.values[0]![0]!:"[本地统计] "+result.rows+" 行，"+result.values.length+" 组，来源 SHA256 "+result.version.slice(0,12)+"。"+(result.values.length>12?"完整结果见附件。":"\n"+JSON.stringify([result.columns,...result.values]));
-      this.appendEvent({groupId,topicId,memberId:null,kind:"system",payload:{text,level:"info",attachments},rootId:ev.id,hops:0});
+      this.appendEvent({groupId,topicId,memberId:null,kind:"system",payload:{text:notice+text,level:"info",attachments},rootId:ev.id,hops:0});
     }catch{
-      if(current())this.routeMessage(ev,[]);
+      if(current()){
+        if(plan.volcano)this.system(groupId,topicId,"本地核对未完成，请检查项目相对路径、列名、阈值与大小限制。未转交模型。","warn");
+        else this.routeMessage(ev,[]);
+      }
     }
   }
 
@@ -3442,6 +3525,12 @@ export class Hub implements HubApi, RunnerHost {
 
   private wakeTaskOwner(task: Task, why: string, rootId: number | null, hops: number): void {
     if (!task.ownerId || task.proposed || task.cancelled || task.waitingForDeps || task.status === "done") return;
+    const other=overlap(task,this.store.listTasks(task.groupId));
+    if(other){
+      const note="与另一成员的 "+other.code+" 可能重复。先核对分工与版本，保留独立复核。";
+      why+= " "+note;
+      this.system(task.groupId,task.topicId,task.code+" "+note,"warn");
+    }
     this.runners.get(task.ownerId)?.wake({
       kind: "task",
       topicId: task.topicId,
@@ -3583,6 +3672,7 @@ export class Hub implements HubApi, RunnerHost {
     if((patch.status||patch.acceptance!==undefined)&&(t.fileChecks?.length||declarations(next.acceptance).length||next.dependsOn?.length))
       await this.validateDelivery(t,next);
     this.store.saveTask(next, next.ownerId !== t.ownerId);
+    if(next.fileChecks&&next.fileChecks!==t.fileChecks)this.trackChecks(next);
     this.emit({ type: "task", task: next });
     if (patch.status && patch.status !== t.status) {
       this.appendEvent({
@@ -4402,6 +4492,7 @@ export class Hub implements HubApi, RunnerHost {
       if(r.turn!==turn)throw Error("验收期间会话已变化");
     }
     this.store.saveTask(next, rework);
+    if(next.fileChecks&&next.fileChecks!==t.fileChecks)this.trackChecks(next);
     this.emit({ type: "task", task: next });
     if (r.turn) (r.turn.touched ??= []).push(t.id);
     const req = r.turn?.req;

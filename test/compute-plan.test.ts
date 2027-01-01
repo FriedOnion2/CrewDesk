@@ -105,7 +105,8 @@ test("真实进程：审批、故障续跑、缓存损坏与输入版本变化",
     writeFileSync(file("pack.cjs"), pack);
     writeFileSync(file("unpack.cjs"), "process.exit(9)");
     writeFileSync(file("plan.json"), JSON.stringify({ steps: [b, a] }));
-    await send();
+    await Promise.all([send(),send()]);
+    assert.equal(approved,1,"simultaneous requests must show a single approval");
     assert.equal((await h.backgroundJobs(g.id)).length, 0);
     opts.adapters[0]!.scripts.set("A", async (c) => {
       await c.tool("schedule_wake", { plan: "plan.json", minutes: 5 });

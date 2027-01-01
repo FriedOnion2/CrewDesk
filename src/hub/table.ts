@@ -1,3 +1,4 @@
+import {classify} from "./volcano-stats.js";
 import { parse } from "csv-parse/sync";
 import { Decimal } from "decimal.js";
 import { createHash } from "node:crypto";
@@ -13,11 +14,17 @@ export type Plan = {
   group?: string;
   where?: [string, string];
   metric: Metric | "统计";
+  volcano?:{strict:boolean;fold:number;alpha:number};
   scalar: boolean;
   exportCSV: boolean;
 };
 export function tablePlan(text: string): Plan | undefined {
   if (text.length > 440 || /[\r\n@]/.test(text)) return;
+  const v=/^核对火山图\s+([\p{L}\p{N}_.()/-]{1,220}\.[ct]sv)\s+\|log2FC\|\s*(>=|≥|>)\s*(\d*\.?\d+)\s+padj\s*<\s*(\d*\.?\d+)$/iu.exec(text.trim());
+  if(v&&!v[1]!.split("/").some(x=>!x||x.startsWith(".")))return {
+    path:v[1]!,field:"log2FC",metric:"统计",scalar:false,exportCSV:false,
+    volcano:{strict:v[2]===">",fold:Number(v[3]),alpha:Number(v[4])}
+  };
   const normalized = text
     .trim()
     .replace(
@@ -58,6 +65,20 @@ type Table = {
   results: Map<string, Result>;
 };
 function summarize(table: Table, q: Plan) {
+  if(q.volcano){
+    const {fold,alpha,strict}=q.volcano;
+    const key=JSON.stringify(["volcano",strict,fold,alpha]);
+    const found=table.results.get(key);
+    if(found)return structuredClone(found);
+    const {counts,quality,missing,zeros}=classify(table.header.map(v=>v.trim().toLowerCase()),table.data,fold,alpha,strict);
+    const result={version:table.version,rows:table.data.length,
+      columns:["|log2FC|","padj","Up","Down","Other","缺失","零值","direction不符","未识别方向","可疑引号"],
+      values:[[(strict?">":"≥")+fold,"<"+alpha,counts[2],counts[1],counts[0],missing,zeros,
+        quality.hasDirection?quality.mismatches:"未提供",quality.hasDirection?quality.unrecognized:"未提供",quality.quoted].map(String)]};
+    if(table.results.size>=8)table.results.clear();
+    table.results.set(key,result);
+    return structuredClone(result);
+  }
   const key = JSON.stringify([q.field, q.group, q.where]);
   let result = table.results.get(key);
   if (!result) {

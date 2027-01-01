@@ -106,7 +106,28 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     });
     await sleep(800);
     await shot("3-group");
-    if(process.env.AIWG_TEST_FIGURE==="1"&&!process.env.AIWG_SELFTEST_PROJECT){
+    const externalTable=process.env.AIWG_SELFTEST_TABLE;
+    if(externalTable&&process.env.AIWG_TEST_FIGURE==="1"&&!process.env.AIWG_SELFTEST_PROJECT){
+      if(!/\.[ct]sv$/i.test(externalTable))throw Error("CSV or TSV required");
+      const name=/\.tsv$/i.test(externalTable)?"input.tsv":"input.csv";
+      writeFileSync(join(projectDir,name),readFileSync(externalTable),{flag:"wx"});
+      await js(`window.dispatchEvent(new CustomEvent("aiwg:preview-file",{detail:${JSON.stringify({groupId:group.id,path:name,title:name})}}))`);
+      for(let n=0;n<100&&!await js("!!document.querySelector('[data-paper]')");n++)await sleep(100);
+      await js("document.querySelector('[data-paper]').click()");
+      await sleep(500);
+      await js("(()=>{const s=document.querySelector('select[aria-label=\"FC comparison\"]');s.value='gt';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+      await sleep(150);
+      await click("读取全表绘图");
+      for(let n=0;n<150&&!await js("!!document.querySelector('.paper-canvas img')?.naturalWidth");n++)await sleep(100);
+      await shot("real-figure");
+      for(const ext of ["svg","pdf","png","cjs"]){
+        await js(`document.querySelector('[data-export=${ext}]:enabled').click()`);
+        for(let i=0;i<350&&!await js(`document.querySelector('.paper-figure [role=status]')?.textContent.startsWith('${ext.toUpperCase()}')`);i++)await sleep(100);
+        if(!existsSync(join(outDir,"figure."+ext)))throw Error("Missing "+ext);
+      }
+      log.push({step:"table-replay",ok:true});
+      await esc();await sleep(300);
+    }else if(process.env.AIWG_TEST_FIGURE==="1"&&!process.env.AIWG_SELFTEST_PROJECT){
       const rows=["gene,log2FoldChange,padj","M,NA,NA","Z,2.8,0"];
       let seed=17;
       const rnd=()=>((seed=seed*16807%2147483647)/2147483647);
@@ -336,6 +357,7 @@ export async function runSelfTest(win: BrowserWindow, outDir: string, projectDir
     await js("document.querySelector('.feature-usage summary')?.click()");
     await sleep(250);
     log.push({step:"featureUsage",ok:await js<boolean>("!!document.querySelector('.feature-usage[open] [title=member_guide]') && document.querySelectorAll('.feature-usage tbody tr').length>=17 && !!document.querySelector('.feature-usage [title=read_context]')")});
+    log.push({step:"budget",ok:await js<boolean>("!!document.querySelector('.resource-view input[type=number]') && !!document.querySelector('.resource-view details')")});
     await shot("3-usage");
     await esc();
     await sleep(300);

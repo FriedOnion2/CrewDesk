@@ -154,6 +154,13 @@ test("真实 Hub 生成独立附件，点名时预取与 MCP 复算一致，输�
       .attachments[0]!.path;
     assert.match(readFileSync(path, "utf8"), /"a","2","3","1.5"/);
     assert.equal(a.log.starts.length, 0);
+    writeFileSync(join(g.rootDir,"d.tsv"),"logFC\tFDR\tdirection\n1\t0.01\tNS");
+    const audit="核对火山图 d.tsv |log2FC|>1 padj<0.05";
+    await h.sendMessage(g.id,topicId,audit);
+    const local=h.store.listEvents(g.id,{topicId,kinds:["system"]}).at(-1)!;
+    assert.match(JSON.stringify(local.payload),/direction不符/);
+    await h.sendMessage(g.id,topicId,audit.replace("d.tsv","missing.tsv"));
+    assert.equal(a.log.starts.length,0);
     let ok = false;
     a.scripts.set("A", async (c) => {
       const r = JSON.parse(await c.tool("read_context", { table: q }));
@@ -163,7 +170,7 @@ test("真实 Hub 生成独立附件，点名时预取与 MCP 复算一致，输�
     await h.sendMessage(g.id, topicId, "@A " + q + "。请解释。");
     await waitFor(() => h.store.listTurnLogs(g.id).length > 0, 8000, "result");
     assert.ok(ok);
-    assert.equal(h.tables.reads, 1);
+    assert.equal(h.tables.reads, 2);
     assert.equal(readFileSync(file, "utf8"), raw);
   } finally {
     await h.close();

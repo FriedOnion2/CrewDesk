@@ -105,7 +105,13 @@ export interface TaskUsageRow extends UsageBucket {
 }
 
 /** 用量分析（每轮记录汇总） */
+export interface DataRecord {
+  path:string; hash:string; at:number; source:"table"|"plot"|"input"|"output";
+  task?:string; member?:string; previous?:string; repeat?:string; rows?:number;
+}
 export interface UsageReport {
+  today?:{day:number;end:number;used:number;unknown:number};
+  history?:DataRecord[];
   cliCosts?: {provider:string;turns:number;promptChars:number;input:number;cached:number;output:number;contexts:number;contextTokens:number|null}[];
   recent?: (UsageBucket & { tools: number; errors: number })[];
   /** 最早一条记录的时间；还没有记录时为 null */
@@ -149,6 +155,8 @@ export interface Group {
   coordinateWrites?: boolean;
   adaptive?: boolean;
   compactDigest?: boolean;
+  dailyTokens?: number;
+  deferCheckins?: boolean;
   localTaskSearch?: boolean;
   /** Opt in to a fresh CLI session only at an explicit task checkpoint. */
   checkpointRenewal?: boolean;
@@ -872,7 +880,7 @@ export interface HubApi {
   saveImportantRules(groupId: string, revision: number, text: string): Promise<ImportantRules | null>;
   pickPanels():Promise<string[]>;
   saveFigure(f:import("./figure.js").FigureExport):Promise<boolean>;
-  volcano(groupId:string,path:string,fold:number,alpha:number):Promise<import("./figure.js").Volcano>;
+  volcano(groupId:string,path:string,fold:number,alpha:number,strict?:boolean):Promise<import("./figure.js").Volcano>;
   exportImportantRules(groupId: string): Promise<boolean>;
   // 群
   listGroups(): Promise<Group[]>;
@@ -892,7 +900,7 @@ export interface HubApi {
   updateGroup(
     groupId: string,
     patch: Partial<
-      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
+      Pick<Group, "name" | "goal" | "dispatchMode" | "hostMemberId" | "hopLimit" | "turnTimeoutMin" | "wakeHostOnTaskDone" | "hostCollect" | "coordinateWrites" | "adaptive" | "compactDigest" | "dailyTokens" | "deferCheckins" | "localTaskSearch" | "checkpointRenewal" | "sessionPolicy" | "requireFullSpec" | "specCompact" | "specLimit" | "specTarget" | "userMessageCap" | "teamNotes" | "autoApprove" | "notify" | "worktreeCopy" | "worktreeSetup" | "workTimeZone" | "autoFreshAt" | "autoFreshTokens" | "codexContextCap">
     >,
   ): Promise<Group>;
   archiveGroup(groupId: string): Promise<void>;

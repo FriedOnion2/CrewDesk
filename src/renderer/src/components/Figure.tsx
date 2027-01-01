@@ -64,6 +64,7 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
   const [zoom,setZoom]=useState(false),[index,pick]=useState(0);
   const [busy,wait]=useState(false),[error,fail]=useState(""),[saved,done]=useState("");
   const [result,setResult]=useState<Volcano>(),[fold,setFold]=useState("1"),[alpha,setAlpha]=useState("0.05");
+  const [strict,setStrict]=useState(false);
   const table=/\.[ct]sv$/i.test(file.path);
   const [extra,add]=useState<Input[]>([]),[columns,setColumns]=useState(2);
   const [report,status]=useState("");
@@ -79,7 +80,7 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
   const w=Math.round(width*dpi/25.4),h=Math.round((f?.height??0)*dpi/25.4);
   async function plot(){
     wait(true);fail("");done("");status("");setResult(undefined);add([]);
-    try{setResult(await hub("volcano",group,file.path,Number(fold),Number(alpha)))}
+    try{setResult(await hub("volcano",group,file.path,Number(fold),Number(alpha),strict))}
     catch(e){fail(String(e))}finally{wait(false)}
   }
   async function append(){
@@ -94,7 +95,7 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
         let input:Input;
         if(/\.[ct]sv$/i.test(path)){
           if(!table)throw Error("请先打开差异表作为面板 A，再添加差异表或 SVG");
-          const plot=await hub("volcano",group,path,Number(fold),Number(alpha));
+          const plot=await hub("volcano",group,path,Number(fold),Number(alpha),strict);
           input={path,plot,hash:plot.hash,svg:plot.svg};
         }else{
           const p=await hub("previewGroupFile",group,path);
@@ -117,7 +118,7 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
     for(const [i,p] of f.inputs.entries()){
       const changed=()=>Error("面板 "+"ABCDEF"[i]+" 已变化，请刷新并重新绘图");
       if(p.plot){
-        const current=await hub("volcano",group,p.path,Number(fold),Number(alpha));
+        const current=await hub("volcano",group,p.path,Number(fold),Number(alpha),strict);
         if(current.hash!==p.hash||current.svg!==p.svg)throw changed();
         sources.push({path:p.path,hash:current.hash});
       }else{
@@ -141,7 +142,7 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
       const sources=await check();
       if(format==="check")return;
       const recipe=format==="cjs"?{width,columns,output:await digest(f.xml),
-        inputs:f.inputs.map(p=>({hash:p.hash,fold:Number(fold),alpha:Number(alpha),delimiter:/\.tsv$/i.test(p.path)?"\t":","}))}:undefined;
+        inputs:f.inputs.map(p=>({hash:p.hash,strict,fold:Number(fold),alpha:Number(alpha),delimiter:/\.tsv$/i.test(p.path)?"\t":","}))}:undefined;
       let data=format==="cjs"?"":f.xml;
       if(format==="png"){
         if(w*h>32_000_000)throw Error("超过 3200 万像素，请缩小版宽或选择 300 dpi");
@@ -157,12 +158,20 @@ export default function Figure({file,group}:{file:FilePreview;group:string}){
   return <div className="paper-figure" onChange={()=>{done("");fail("");status("")}}>
     {table&&<div className="team-row">
       <strong>{tr("火山图","Volcano plot")}</strong>
-      <label>|log₂FC| ≥ <input type="number" step="any" disabled={busy} value={fold} onChange={e=>{setFold(e.target.value);setResult(undefined);add([])}}/></label>
+      <span>|log₂FC|</span><select aria-label="FC comparison" disabled={busy} value={strict?"gt":"ge"} onChange={e=>{setStrict(e.target.value==="gt");setResult(undefined);add([])}}><option value="ge">≥</option><option value="gt">&gt;</option></select><label><input aria-label="FC" type="number" step="any" disabled={busy} value={fold} onChange={e=>{setFold(e.target.value);setResult(undefined);add([])}}/></label>
       <label>adj. P &lt; <input type="number" step="any" disabled={busy} value={alpha} onChange={e=>{setAlpha(e.target.value);setResult(undefined);add([])}}/></label>
       <button className="btn sm primary" disabled={busy} onClick={()=>void plot()}>{tr("读取全表绘图","Plot full table")}</button>
       {!result&&<small>log2FoldChange / logFC / log2FC ＋ padj / adj.P.Val / FDR</small>}
     </div>}
     {result&&<small title={result.hash}>{result.rows} {tr("行，跳过缺失","rows, missing skipped")} {result.missing} · P = 0 {tr("置顶","at top")} {result.zeros} · SHA256 {result.hash.slice(0,12)}</small>}
+    {f?.inputs.map((p,i)=>{
+      const q=p.plot?.quality;
+      if(!q||(!q.quoted&&!q.hasDirection))return null;
+      return <small key={i} className={q.quoted||q.mismatches||q.unrecognized?"inline-alert":""}>
+        {"ABCDEF"[i]} {q.hasDirection?"direction · 与当前阈值不符 "+q.mismatches+" · 未识别 "+q.unrecognized:""}
+        {q.quoted>0&&" · "+q.quoted+" 行 gene 或 direction 带额外引号，请检查表格转换"}
+      </small>;
+    })}
     {f&&<>
       <div className="team-row">
         <button className="btn sm" disabled={busy||extra.length>=5} onClick={()=>void append()}>{tr("添加面板","Add panel")}</button>
